@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Stop the setup wizard only. The installed stack and its data stay in place.
+set -euo pipefail
+
+if [[ "${1:-}" != "remove" && "${1:-}" != "upgrade" ]]; then
+  exit 0
+fi
+
+if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+  systemctl disable --now localdesk-setup.service || true
+fi
+
+if [[ -f /run/localdesk-setup.pid ]]; then
+  kill "$(cat /run/localdesk-setup.pid)" >/dev/null 2>&1 || true
+  rm -f /run/localdesk-setup.pid
+fi

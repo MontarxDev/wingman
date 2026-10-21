@@ -1,0 +1,20 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Debian package
+        run: bash packaging/build-deb.sh
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/localdesk_*_amd64.deb

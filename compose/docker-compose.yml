@@ -1,0 +1,205 @@
+name: localdesk
+
+networks:
+  web:
+  sandbox:
+    internal: true
+
+volumes:
+  pgdata:
+  ollama:
+  webui:
+  caddy-data:
+  caddy-config:
+  n8n:
+  searxng:
+
+services:
+  caddy:
+    image: ${CADDY_IMAGE}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ACME_EMAIL: ${WEBUI_ADMIN_EMAIL}
+    volumes:
+      - ${LOCALDESK_STATE_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [web]
+    depends_on:
+      - open-webui
+
+  db:
+    image: ${POSTGRES_IMAGE}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [web]
+
+  ollama:
+    image: ${OLLAMA_IMAGE}
+    restart: unless-stopped
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_HOST: 0.0.0.0:11434
+    volumes:
+      - ollama:/root/.ollama
+    networks: [web]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 20s
+
+  open-webui:
+    image: ${OPEN_WEBUI_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ${LOCALDESK_ENV_FILE}
+    volumes:
+      - webui:/app/backend/data
+      - ${LOCALDESK_STATE_DIR}/ldap-ca.crt:/etc/localdesk/ldap-ca.crt:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [web, sandbox]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+
+  ingest:
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ${LOCALDESK_ENV_FILE}
+    environment:
+      LOCALDESK_SHARED: /shared
+      LOCALDESK_INGEST_STATE: /state/ingested.json
+      LOCALDESK_WEBUI_INTERNAL: http://open-webui:8080
+      PYTHONPATH: /opt/localdesk
+    volumes:
+      - ${LOCALDESK_INSTALL_DIR}:/opt/localdesk:ro
+      - ${LOCALDESK_SHARED_DIR}:/shared
+      - ${LOCALDESK_STATE_DIR}/ingest:/state
+    command: ["python", "/opt/localdesk/ingest/ingest.py"]
+    depends_on:
+      open-webui:
+        condition: service_healthy
+    networks: [web]
+
+  docling:
+    profiles: ["docling"]
+    image: ${DOCLING_IMAGE}
+    restart: unless-stopped
+    environment:
+      DOCLING_SERVE_ENABLE_UI: "0"
+      DOCLING_SERVE_API_KEY: ${DOCLING_API_KEY}
+    networks: [web]
+
+  code-runner:
+    profiles: ["code"]
+    build:
+      context: ${LOCALDESK_INSTALL_DIR}/sandbox
+      args:
+        OPEN_TERMINAL_IMAGE: ${OPEN_TERMINAL_IMAGE}
+    image: localdesk-code-runner:0.14.2
+    restart: unless-stopped
+    environment:
+      OPEN_TERMINAL_API_KEY: ${OPEN_TERMINAL_API_KEY}
+      # Empty and set: the image blocks every new outbound connection.
+      OPEN_TERMINAL_ALLOWED_DOMAINS: ""
+    networks: [sandbox]
+    mem_limit: 2g
+    pids_limit: 256
+    cap_add:
+      - NET_ADMIN
+
+  searxng:
+    profiles: ["searxng"]
+    image: ${SEARXNG_IMAGE}
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET}
+    volumes:
+      - ${LOCALDESK_INSTALL_DIR}/compose/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    networks: [web]
+
+  n8n:
+    profiles: ["n8n"]
+    image: ${N8N_IMAGE}
+    restart: unless-stopped
+    environment:
+      N8N_HOST: localhost
+      N8N_PROTOCOL: http
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      WEBHOOK_URL: http://127.0.0.1:5678/
+    ports:
+      - "127.0.0.1:5678:5678"
+    volumes:
+      - n8n:/home/node/.n8n
+    networks: [web]
+
+  ms365:
+    profiles: ["m365"]
+    image: ${MS365_IMAGE}
+    restart: unless-stopped
+    environment:
+      MS365_MCP_CLIENT_ID: ${MS365_CLIENT_ID}
+      MS365_MCP_CLIENT_SECRET: ${MS365_CLIENT_SECRET}
+      MS365_MCP_TENANT_ID: ${MS365_TENANT_ID}
+      MS365_MCP_ORG_MODE: "true"
+    # HTTP mode uses the caller's own bearer token. Do not add a shared token.
+    command:
+      - --http
+      - "3000"
+      - --org-mode
+      - --read-only
+      - --allowed-scopes
+      - ${MS365_SCOPES}
+      - --no-dynamic-registration
+      - --public-url
+      - ${MS365_PUBLIC_URL}
+    networks: [web]
+
+  vllm:
+    profiles: ["vllm"]
+    image: ${VLLM_IMAGE}
+    restart: unless-stopped
+    environment:
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    command: ["--model", "${VLLM_MODEL:-openai/gpt-oss-20b}"]
+    networks: [web]
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

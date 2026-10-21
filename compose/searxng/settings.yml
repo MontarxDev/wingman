@@ -1,0 +1,12 @@
+use_default_settings: true
+server:
+  secret_key: "replaced-at-runtime-by-env"
+  limiter: false
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json
+general:
+  instance_name: "LocalDesk search"
+  donation_url: false

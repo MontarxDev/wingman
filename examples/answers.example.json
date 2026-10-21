@@ -1,0 +1,8 @@
+{
+  "org_name": "Example University",
+  "admin_email": "admin@example.edu",
+  "auth": "later",
+  "model": "qwen2.5:0.5b",
+  "groups": ["staff"],
+  "addons": []
+}

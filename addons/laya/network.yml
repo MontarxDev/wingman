@@ -1,0 +1,10 @@
+# Attaches upstream laya-serve to the LocalDesk network and does not publish it on the LAN.
+services:
+  laya-serve:
+    ports: []
+    networks:
+      - localdesk
+networks:
+  localdesk:
+    external: true
+    name: localdesk_web

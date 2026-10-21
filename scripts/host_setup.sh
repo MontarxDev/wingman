@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Host packages for LocalDesk. Idempotent. Called only from lib/setup.py.
+set -euo pipefail
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "LocalDesk setup must run as root." >&2
+  exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+
+if [[ -r /etc/os-release ]]; then
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  if [[ "${VERSION_ID:-}" != "24.04" && "${LOCALDESK_ALLOW_OTHER_OS:-}" != "1" ]]; then
+    echo "LocalDesk supports Ubuntu 24.04. This system is ${PRETTY_NAME:-unknown}." >&2
+    echo "Set LOCALDESK_ALLOW_OTHER_OS=1 to continue anyway." >&2
+    exit 1
+  fi
+fi
+
+apt-get update
+apt-get install -y ca-certificates curl gnupg ldap-utils
+
+install_docker() {
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    if docker info >/dev/null 2>&1; then
+      echo "Docker is already installed."
+      return
+    fi
+  fi
+  install -m 0755 -d /etc/apt/keyrings
+  if [[ ! -f /etc/apt/keyrings/docker.asc ]]; then
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+    chmod a+r /etc/apt/keyrings/docker.asc
+  fi
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  arch="$(dpkg --print-architecture)"
+  echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
+    > /etc/apt/sources.list.d/docker.list
+  apt-get update
+  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+    systemctl enable --now docker || true
+  fi
+  if ! docker info >/dev/null 2>&1 && command -v service >/dev/null 2>&1; then
+    service docker start || true
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    mkdir -p /var/log
+    nohup dockerd >/var/log/dockerd.log 2>&1 &
+    for _ in $(seq 1 60); do
+      if docker info >/dev/null 2>&1; then
+        break
+      fi
+      sleep 1
+    done
+  fi
+  docker info >/dev/null
+  echo "Docker is ready."
+}
+
+install_docker
+
+if [[ "${LOCALDESK_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>&1; then
+  if ! dpkg -s nvidia-container-toolkit >/dev/null 2>&1; then
+    curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+      | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+    curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+      | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+      > /etc/apt/sources.list.d/nvidia-container-toolkit.list
+    apt-get update
+    apt-get install -y nvidia-container-toolkit
+    nvidia-ctk runtime configure --runtime=docker
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl restart docker || service docker restart || true
+    fi
+  fi
+elif [[ "${LOCALDESK_SKIP_GPU:-}" != "1" ]] && lspci 2>/dev/null | grep -qi nvidia; then
+  echo "An NVIDIA GPU is present but nvidia-smi does not work yet."
+  apt-get install -y ubuntu-drivers-common || true
+  ubuntu-drivers install || true
+  echo "If a driver was just installed, reboot and run LocalDesk setup again. Continuing on CPU for now."
+fi
+
+if [[ "${LOCALDESK_SKIP_FIREWALL:-}" == "1" || -f /.dockerenv ]]; then
+  echo "Skipping the firewall."
+else
+  apt-get install -y ufw
+  ufw allow OpenSSH
+  ufw allow 80/tcp
+  ufw allow 443/tcp
+  ufw allow 8787/tcp comment "localdesk-setup"
+  ufw --force enable
+  echo "Firewall allows SSH, HTTP, and HTTPS."
+fi
+
+if ! getent group localdesk >/dev/null; then
+  groupadd --system localdesk
+fi
+install -d -m 2770 -o root -g localdesk /srv/localdesk/shared /srv/localdesk/backups /etc/localdesk /etc/localdesk/ingest
+chmod 750 /etc/localdesk
+echo "Host preparation finished."

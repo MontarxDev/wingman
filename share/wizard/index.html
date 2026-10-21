@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LocalDesk setup</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1c1915;
+      --muted: #5c564c;
+      --paper: #f4f1ea;
+      --card: #fffdf8;
+      --line: #d9d2c5;
+      --accent: #0b3a5b;
+      --accent-2: #14527f;
+      --ok: #1f6b4a;
+      --bad: #8d2a2a;
+      --focus: #0b3a5b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", Ubuntu, "Noto Sans", sans-serif;
+      color: var(--ink);
+      background: var(--paper);
+      line-height: 1.45;
+    }
+    header, main { width: min(920px, calc(100% - 2rem)); margin: 0 auto; }
+    header { padding: 1.5rem 0 0.5rem; }
+    h1 { font-size: 1.8rem; margin: 0; letter-spacing: -0.02em; }
+    .lede { color: var(--muted); margin: 0.35rem 0 0; }
+    ol.steps {
+      display: flex; flex-wrap: wrap; gap: 0.4rem;
+      list-style: none; padding: 0; margin: 1rem 0;
+    }
+    ol.steps li {
+      border: 1px solid var(--line); background: var(--card);
+      border-radius: 999px; padding: 0.2rem 0.7rem; font-size: 0.85rem; color: var(--muted);
+    }
+    ol.steps li[aria-current="step"] { background: var(--accent); color: white; border-color: var(--accent); }
+    section {
+      background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+      padding: 1.25rem 1.3rem 1.4rem; margin-bottom: 1rem;
+    }
+    h2 { margin: 0 0 0.6rem; font-size: 1.35rem; }
+    label { display: block; font-weight: 650; margin: 0.8rem 0 0.25rem; }
+    input, select, textarea {
+      width: 100%; font: inherit; color: inherit; background: white;
+      border: 1px solid #b7b0a4; border-radius: 8px; padding: 0.55rem 0.65rem;
+    }
+    textarea { min-height: 6rem; }
+    input:focus, select:focus, textarea:focus, button:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
+    .check { display: flex; gap: 0.55rem; align-items: flex-start; font-weight: 500; margin: 0.7rem 0; }
+    .check input { width: 1.15rem; height: 1.15rem; margin-top: 0.2rem; }
+    fieldset { border: 1px solid var(--line); border-radius: 12px; margin: 0.8rem 0; }
+    legend { font-weight: 700; padding: 0 0.3rem; }
+    button, .button {
+      font: inherit; border-radius: 8px; border: 1px solid var(--accent);
+      background: var(--accent); color: white; padding: 0.55rem 0.9rem; cursor: pointer;
+    }
+    button.secondary { background: white; color: var(--accent); }
+    .actions { display: flex; gap: 0.6rem; justify-content: flex-end; margin-top: 1rem; }
+    .note { color: var(--muted); font-size: 0.95rem; }
+    .stat { display: grid; grid-template-columns: 9rem 1fr; gap: 0.3rem 1rem; margin: 0.4rem 0; }
+    .stat b { font-weight: 650; }
+    .banner { border-radius: 10px; padding: 0.7rem 0.8rem; margin: 0.6rem 0; }
+    .banner.ok { background: #e7f4ec; color: var(--ok); }
+    .banner.bad { background: #fdecec; color: var(--bad); }
+    pre {
+      white-space: pre-wrap; background: #1c1915; color: #f4f1ea;
+      border-radius: 10px; padding: 0.8rem; min-height: 8rem; max-height: 18rem; overflow: auto;
+    }
+    dl { display: grid; grid-template-columns: 11rem 1fr; gap: 0.35rem 1rem; }
+    dt { color: var(--muted); }
+    dd { margin: 0; }
+    a { color: var(--accent-2); }
+    @media (max-width: 700px) { .row, dl, .stat { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1 id="title">LocalDesk</h1>
+    <p class="lede" id="lede">A private assistant for this server. Nothing here is sent to a model vendor.</p>
+    <ol class="steps" id="step-list" aria-label="Setup steps"></ol>
+  </header>
+  <main>
+    <section id="gate">
+      <h2 id="gate-title">Enter the setup code</h2>
+      <p class="note" id="gate-help">The code was printed in the terminal and saved in a root-only file on the server.</p>
+      <label for="code">Setup code</label>
+      <input id="code" name="code" autocomplete="one-time-code" required>
+      <p id="gate-error" class="banner bad" hidden></p>
+      <div class="actions"><button id="unlock" type="button">Continue</button></div>
+    </section>
+
+    <section id="step-welcome" hidden>
+      <h2>Welcome</h2>
+      <p>This wizard installs a local chat assistant for your staff. People sign in with their work accounts. Files stay on this machine.</p>
+      <p class="note">You will choose a model that fits this computer, how people sign in, which groups get a shared folder, and any optional tools. You can change these later with <code>sudo localdesk settings</code> or the <code>localdesk</code> command.</p>
+      <div class="actions"><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-hardware" hidden>
+      <h2>This computer</h2>
+      <div class="stat"><b>Memory</b><span id="ram">Checking…</span></div>
+      <div class="stat"><b>Graphics</b><span id="gpu">Checking…</span></div>
+      <label for="model">Chat model</label>
+      <select id="model">
+        <option value="qwen2.5:0.5b">qwen2.5:0.5b — small, for CPU or a test</option>
+        <option value="qwen2.5:3b">qwen2.5:3b — modest CPU server</option>
+        <option value="qwen3:8b">qwen3:8b — about 8 GB of GPU memory</option>
+        <option value="qwen3:14b">qwen3:14b — about 16 GB of GPU memory</option>
+        <option value="gpt-oss:20b">gpt-oss:20b — recommended office model, about 16–24 GB</option>
+        <option value="gpt-oss:120b">gpt-oss:120b — one large GPU</option>
+      </select>
+      <p class="note" id="model-note"></p>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-org" hidden>
+      <h2>Organization and break-glass admin</h2>
+      <label for="org-name">Organization name</label>
+      <input id="org-name" autocomplete="organization" required>
+      <label for="admin-email">Admin email</label>
+      <input id="admin-email" type="email" autocomplete="email" required>
+      <p class="note">A password is generated and stored in <code>/etc/localdesk/admin-credentials</code>. It is not shown here. Keep this account for emergencies. Everyday staff use their directory sign-in.</p>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-auth" hidden>
+      <h2>How people sign in</h2>
+      <fieldset>
+        <legend>Directory</legend>
+        <label class="check"><input type="radio" name="auth" value="entra" checked> Microsoft Entra ID (work accounts, including AD synced with Entra Connect)</label>
+        <label class="check"><input type="radio" name="auth" value="ldap"> On-premises Active Directory (LDAP or LDAPS)</label>
+        <label class="check"><input type="radio" name="auth" value="later"> Not yet — break-glass admin only, connect the directory later</label>
+      </fieldset>
+      <div id="entra-fields">
+        <div class="row">
+          <div><label for="entra-tenant">Tenant ID</label><input id="entra-tenant" spellcheck="false"></div>
+          <div><label for="entra-client">Client ID</label><input id="entra-client" spellcheck="false"></div>
+        </div>
+        <label for="entra-secret">Client secret</label>
+        <input id="entra-secret" type="password" autocomplete="new-password">
+        <button id="test-entra" class="secondary" type="button">Test Entra connection</button>
+        <p id="entra-result" class="banner" hidden></p>
+      </div>
+      <div id="ldap-fields" hidden>
+        <div class="row">
+          <div><label for="ldap-host">Domain controller</label><input id="ldap-host" spellcheck="false"></div>
+          <div><label for="ldap-port">Port</label><input id="ldap-port" inputmode="numeric" value="636"></div>
+        </div>
+        <label class="check"><input id="ldap-tls" type="checkbox" checked> Use LDAPS (TLS on port 636)</label>
+        <label for="ldap-bind">Bind DN</label>
+        <input id="ldap-bind" spellcheck="false" placeholder="CN=localdesk,OU=Service,DC=example,DC=edu">
+        <label for="ldap-password">Bind password</label>
+        <input id="ldap-password" type="password" autocomplete="new-password">
+        <label for="ldap-base">Search base</label>
+        <input id="ldap-base" spellcheck="false" placeholder="OU=Staff,DC=example,DC=edu">
+        <button id="test-ldap" class="secondary" type="button">Test LDAP connection</button>
+        <p id="ldap-result" class="banner" hidden></p>
+      </div>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-groups" hidden>
+      <h2>Groups and shared folders</h2>
+      <p class="note">One folder per directory group. A file dropped in <code>/srv/localdesk/shared/&lt;group&gt;</code> is searchable only by members of that group. There is no everyone access.</p>
+      <label for="groups">Group names, one per line</label>
+      <textarea id="groups">staff</textarea>
+      <p class="note">Use the Entra group display name, or the Active Directory group CN. Example: <code>Admissions</code>.</p>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-m365" hidden>
+      <h2>Microsoft 365 <span class="note">(optional)</span></h2>
+      <label class="check"><input id="m365-enabled" type="checkbox"> Let people read their own Outlook, calendar, and files</label>
+      <p class="note">Read-only scopes: Mail.Read, Calendars.Read, Files.Read, User.Read. Each person approves their own account. One user cannot use another user's token. Leave the groups blank to keep the tool off until you grant it.</p>
+      <div class="row">
+        <div><label for="m365-client">App client ID</label><input id="m365-client" spellcheck="false"></div>
+        <div><label for="m365-tenant">Tenant ID</label><input id="m365-tenant" spellcheck="false"></div>
+      </div>
+      <label for="m365-secret">Client secret</label>
+      <input id="m365-secret" type="password" autocomplete="new-password">
+      <label for="m365-groups">Groups allowed to use it (blank means nobody yet)</label>
+      <input id="m365-groups" placeholder="Admissions">
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-addons" hidden>
+      <h2>Optional add-ons</h2>
+      <label class="check"><input id="addon-searxng" type="checkbox"> Private web search (SearXNG). Off for everyone until you grant a group.</label>
+      <label class="check"><input id="addon-n8n" type="checkbox"> Workflows (n8n), bound to this server only, on port 5678 of localhost.</label>
+      <label class="check"><input id="addon-laya" type="checkbox"> Laya router. Off by default. It may only pick a knowledge base the person's groups already allow.</label>
+      <p class="note">The code runner is included and has no outbound network. It is admin-only until you grant a group with <code>sudo localdesk grant &lt;group&gt; code</code>.</p>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-review" hidden>
+      <h2>Review</h2>
+      <dl id="review"></dl>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button id="install" type="button">Install</button></div>
+    </section>
+
+    <section id="step-progress" hidden>
+      <h2>Installing</h2>
+      <p class="note">This can take a while the first time. The log stays on this page.</p>
+      <pre id="log" role="log" aria-live="polite"></pre>
+      <p id="progress-error" class="banner bad" hidden></p>
+    </section>
+
+    <section id="step-done" hidden>
+      <h2>LocalDesk is ready</h2>
+      <p>Open <a id="done-url" href=""></a></p>
+      <div class="stat"><b>Server IP</b><span id="done-ip"></span></div>
+      <div class="stat"><b>Admin</b><span id="done-admin"></span></div>
+      <p class="note">The admin password is in <code id="done-creds"></code>. It was not printed.</p>
+      <h3>A domain and HTTPS</h3>
+      <p id="done-domain"></p>
+      <p class="note">Shared folders are under <code>/srv/localdesk/shared</code>. This setup page will close itself.</p>
+    </section>
+  </main>
+  <script>
+    const steps = ["welcome", "hardware", "org", "auth", "groups", "m365", "addons", "review"];
+    const labels = ["Welcome", "Hardware", "Organization", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Review"];
+    let index = 0;
+    let mode = "setup";
+
+    const $ = (id) => document.getElementById(id);
+
+    async function api(path, body) {
+      const response = await fetch(path, {
+        method: body ? "POST" : "GET",
+        headers: body ? {"Content-Type": "application/json"} : {},
+        body: body ? JSON.stringify(body) : undefined
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok && response.status !== 202) {
+        throw new Error(payload.error || payload.message || response.statusText);
+      }
+      return payload;
+    }
+
+    function show(id) {
+      document.querySelectorAll("main > section").forEach((node) => { node.hidden = node.id !== id; });
+    }
+
+    function paintSteps() {
+      const list = $("step-list");
+      list.replaceChildren();
+      labels.forEach((label, position) => {
+        const item = document.createElement("li");
+        item.textContent = label;
+        if (position === index) item.setAttribute("aria-current", "step");
+        list.append(item);
+      });
+    }
+
+    function authMode() {
+      return document.querySelector('input[name="auth"]:checked').value;
+    }
+
+    function syncAuth() {
+      const mode = authMode();
+      $("entra-fields").hidden = mode !== "entra";
+      $("ldap-fields").hidden = mode !== "ldap";
+    }
+
+    function collect() {
+      const groups = $("groups").value.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+      const addons = [];
+      if ($("addon-searxng").checked) addons.push("searxng");
+      if ($("addon-n8n").checked) addons.push("n8n");
+      if ($("addon-laya").checked) addons.push("laya");
+      return {
+        org_name: $("org-name").value.trim(),
+        admin_email: $("admin-email").value.trim(),
+        auth: authMode(),
+        entra_tenant_id: $("entra-tenant").value.trim(),
+        entra_client_id: $("entra-client").value.trim(),
+        entra_client_secret: $("entra-secret").value,
+        ldap_host: $("ldap-host").value.trim(),
+        ldap_port: $("ldap-port").value.trim(),
+        ldap_use_tls: $("ldap-tls").checked,
+        ldap_bind_dn: $("ldap-bind").value.trim(),
+        ldap_bind_password: $("ldap-password").value,
+        ldap_search_base: $("ldap-base").value.trim(),
+        groups,
+        model_groups: groups,
+        m365: $("m365-enabled").checked,
+        ms365_client_id: $("m365-client").value.trim(),
+        ms365_tenant_id: $("m365-tenant").value.trim(),
+        ms365_client_secret: $("m365-secret").value,
+        tool_groups: $("m365-groups").value.split(",").map((part) => part.trim()).filter(Boolean),
+        model: $("model").value,
+        addons
+      };
+    }
+
+    function banner(node, ok, message) {
+      node.hidden = false;
+      node.className = "banner " + (ok ? "ok" : "bad");
+      node.textContent = message;
+    }
+
+    function review() {
+      const data = collect();
+      const rows = [
+        ["Organization", data.org_name],
+        ["Admin", data.admin_email],
+        ["Sign-in", data.auth === "entra" ? "Microsoft Entra ID" : data.auth === "ldap" ? "Active Directory LDAP" : "Break-glass only for now"],
+        ["Model", data.model],
+        ["Groups", data.groups.join(", ")],
+        ["Microsoft 365", data.m365 ? "Read-only, per user" : "Off"],
+        ["Add-ons", data.addons.length ? data.addons.join(", ") : "None"]
+      ];
+      const root = $("review");
+      root.replaceChildren();
+      rows.forEach(([term, detail]) => {
+        const dt = document.createElement("dt");
+        dt.textContent = term;
+        const dd = document.createElement("dd");
+        dd.textContent = detail;
+        root.append(dt, dd);
+      });
+    }
+
+    function go(next) {
+      if (next > index && !validate(steps[index])) return;
+      index = next;
+      paintSteps();
+      if (steps[index] === "review") review();
+      show("step-" + steps[index]);
+      const heading = document.querySelector("#step-" + steps[index] + " h2");
+      if (heading) {
+        heading.setAttribute("tabindex", "-1");
+        heading.focus();
+      }
+    }
+
+    function validate(step) {
+      if (step === "org" && (!$("org-name").value.trim() || !$("admin-email").value.includes("@"))) {
+        $("admin-email").focus();
+        return false;
+      }
+      if (step === "groups" && !$("groups").value.trim()) {
+        $("groups").focus();
+        return false;
+      }
+      return true;
+    }
+
+    document.querySelectorAll("[data-next]").forEach((button) => button.addEventListener("click", () => go(index + 1)));
+    document.querySelectorAll("[data-back]").forEach((button) => button.addEventListener("click", () => go(index - 1)));
+    document.querySelectorAll('input[name="auth"]').forEach((input) => input.addEventListener("change", syncAuth));
+    $("ldap-tls").addEventListener("change", () => {
+      if ($("ldap-port").value === "636" || $("ldap-port").value === "389") {
+        $("ldap-port").value = $("ldap-tls").checked ? "636" : "389";
+      }
+    });
+
+    $("unlock").addEventListener("click", async () => {
+      try {
+        await api("/api/session", mode === "settings" ? {password: $("code").value} : {code: $("code").value});
+        const state = await api("/api/state");
+        $("ram").textContent = state.hardware.ram_gb + " GB";
+        $("gpu").textContent = state.hardware.gpu_name
+          ? state.hardware.gpu_name + " (" + state.hardware.gpu_vram_gb + " GB)"
+          : "No NVIDIA GPU detected — CPU mode";
+        $("model").value = state.hardware.recommended_model;
+        $("model-note").textContent = "Recommended for this computer: " + state.hardware.recommended_model + ".";
+        if (state.answers.org_name) $("org-name").value = state.answers.org_name;
+        if (state.answers.admin_email) $("admin-email").value = state.answers.admin_email;
+        if (state.answers.groups) $("groups").value = state.answers.groups.join("\n");
+        show("step-welcome");
+        paintSteps();
+      } catch (error) {
+        banner($("gate-error"), false, error.message);
+      }
+    });
+
+    $("test-entra").addEventListener("click", async () => {
+      const result = await api("/api/test/entra", {tenant_id: $("entra-tenant").value, client_id: $("entra-client").value});
+      banner($("entra-result"), result.ok, result.message);
+    });
+    $("test-ldap").addEventListener("click", async () => {
+      const result = await api("/api/test/ldap", {
+        host: $("ldap-host").value,
+        port: Number($("ldap-port").value),
+        use_tls: $("ldap-tls").checked,
+        bind_dn: $("ldap-bind").value,
+        password: $("ldap-password").value,
+        search_base: $("ldap-base").value
+      });
+      banner($("ldap-result"), result.ok, result.message);
+    });
+
+    $("install").addEventListener("click", async () => {
+      $("install").disabled = true;
+      show("step-progress");
+      await api("/api/install", collect());
+      const timer = setInterval(async () => {
+        const progress = await api("/api/progress");
+        $("log").textContent = progress.lines.join("\n");
+        $("log").scrollTop = $("log").scrollHeight;
+        if (!progress.done) return;
+        clearInterval(timer);
+        if (progress.error) {
+          banner($("progress-error"), false, progress.error);
+          $("install").disabled = false;
+          return;
+        }
+        const result = progress.result;
+        $("done-url").textContent = result.url;
+        $("done-url").href = result.url;
+        $("done-ip").textContent = result.ip;
+        $("done-admin").textContent = result.admin_email;
+        $("done-creds").textContent = result.credentials_file;
+        $("done-domain").textContent = result.domain_help;
+        show("step-done");
+      }, 1000);
+    });
+
+    api("/api/meta").then((meta) => {
+      mode = meta.mode;
+      if (mode === "settings") {
+        $("title").textContent = "LocalDesk settings";
+        $("gate-title").textContent = "Admin sign-in";
+        $("gate-help").textContent = "Use the break-glass admin password from /etc/localdesk/admin-credentials.";
+        $("code").type = "password";
+        document.querySelector("label[for=code]").textContent = "Admin password";
+        $("install").textContent = "Save";
+      }
+    });
+    syncAuth();
+  </script>
+</body>
+</html>

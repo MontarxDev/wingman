@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Shellcheck
+        run: shellcheck install.sh scripts/host_setup.sh bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -t . -p 'test_*.py'
+      - name: Build the Debian package
+        run: bash packaging/build-deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: localdesk-deb
+          path: dist/localdesk_*_amd64.deb
+
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the package and complete the wizard
+        run: sudo bash tests/e2e_deb.sh

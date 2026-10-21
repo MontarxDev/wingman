@@ -1,2 +1,91 @@
-# localdesk-ai
-One-command local AI server: Open WebUI + Ollama + Docling + M365, for Ubuntu
+# LocalDesk
+
+LocalDesk turns an Ubuntu 24.04 server into a private chat assistant for a team of about 10 to 50 people. Models run on the machine you install it on. Staff sign in with Microsoft Entra ID or on-premises Active Directory. A shared folder for each directory group is searchable only by that group.
+
+Two installers share one setup program (`lib/setup.py`):
+
+- `curl … | sudo bash`, or `sudo localdesk install --config answers.json`
+- `sudo apt install ./localdesk_<version>_amd64.deb`, then a browser wizard at `http://<server-ip>:8787/setup`
+
+## Quick start
+
+On the Ubuntu server:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MontarxDev/localdesk-ai/main/install.sh | sudo bash
+```
+
+Or build and install the package (GitHub Releases also attaches `localdesk_<version>_amd64.deb` when a `v*` tag is pushed):
+
+```bash
+sudo apt install ./localdesk_0.1.0_amd64.deb
+```
+
+The package prints a one-time setup code and this line:
+
+```text
+Open http://<server-ip>:8787/setup
+```
+
+The code is also written to `/etc/localdesk/setup-code` (root can read it; other users cannot). If the server has a desktop, the page opens on its own. The wizard asks for the organization, a break-glass admin, Entra ID or on-premises LDAP, group folders, optional Microsoft 365, and optional add-ons. When setup finishes, the wizard turns itself off.
+
+You can skip the prompts with a config file. Copy `examples/answers.example.json`, then:
+
+```bash
+sudo localdesk install --config /root/answers.json
+```
+
+When it finishes, open the printed `http://<server-ip>` address. The break-glass admin password is in `/etc/localdesk/admin-credentials` and is not printed.
+
+To use a hostname and HTTPS later, point a DNS A record at the server and run:
+
+```bash
+sudo localdesk domain assistant.example.edu
+```
+
+Caddy requests a certificate by itself. Leave ports 80 and 443 open.
+
+## What you get
+
+- Open WebUI and Ollama, with versions pinned in `VERSIONS`
+- Postgres with pgvector
+- Caddy for HTTP and, once a domain is set, automatic HTTPS
+- Docling for office documents, and a code runner with no outbound network
+- A drop folder per group at `/srv/localdesk/shared/<group>`
+- Optional SearXNG, n8n, Microsoft 365 (read-only, each person's own sign-in), and Laya
+
+Laya is off unless you enable it. It cannot attach a knowledge base outside the signed-in person's groups.
+
+CPU-only servers get a small model. A machine with an NVIDIA GPU is offered a larger one. The first run installs Docker. An NVIDIA driver is installed when a GPU is present and `nvidia-smi` does not work yet; reboot if it says so, then run setup again.
+
+## After setup
+
+Changes go through the admin page or the `localdesk` command, not the first-run wizard:
+
+```bash
+sudo localdesk settings          # http://127.0.0.1:8787/settings
+sudo localdesk status
+sudo localdesk add-user person@example.edu "Ada Lovelace"
+sudo localdesk group Admissions
+sudo localdesk grant Admissions model
+sudo localdesk enable searxng
+sudo localdesk backup
+sudo localdesk logs open-webui
+sudo localdesk update
+sudo localdesk uninstall --yes
+```
+
+`sudo localdesk sync-groups --map snapshot.json` replaces managed group membership from a JSON object of email to group names. An empty list removes that person from every managed group.
+
+Everyday use is in [docs/USER.md](docs/USER.md). Directory setup, folders, Microsoft 365, and backups are in [docs/ADMIN.md](docs/ADMIN.md).
+
+## Develop
+
+```bash
+python3 -m unittest discover -s tests -t . -p 'test_*.py'
+shellcheck install.sh scripts/host_setup.sh bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm
+bash packaging/build-deb.sh
+sudo bash tests/e2e_deb.sh
+```
+
+The end-to-end script installs the `.deb` on Ubuntu 24.04, completes the wizard with a headless browser, and checks that a user in one group cannot read another group's files.

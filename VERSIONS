@@ -1,0 +1,16 @@
+# Pinned upstream images. localdesk update pulls these tags and does not float to :latest.
+OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.12.3-slim
+OLLAMA_IMAGE=ollama/ollama:0.40.7
+POSTGRES_IMAGE=pgvector/pgvector:0.8.7-pg16
+CADDY_IMAGE=caddy:2.11.7
+DOCLING_IMAGE=quay.io/docling-project/docling-serve-cpu:v1.37.0
+OPEN_TERMINAL_IMAGE=ghcr.io/open-webui/open-terminal:0.14.2
+PYTHON_IMAGE=python:3.12.12-slim-bookworm
+SEARXNG_IMAGE=searxng/searxng:2026.10.19-81371861f
+N8N_IMAGE=n8nio/n8n:2.44.5
+MS365_IMAGE=ghcr.io/softeria/ms-365-mcp-server:0.170.2
+VLLM_IMAGE=vllm/vllm-openai:v0.32.0
+# Laya is cloned from this commit (release 0.4.13) only when the add-on is enabled.
+LAYA_GIT=https://github.com/NandhaKishorM/laya.git
+LAYA_REF=6f0496f797dc7127265d62e1543a62de507d943c
+MS365_SCOPES=Mail.Read Calendars.Read Files.Read User.Read
