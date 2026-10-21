@@ -108,17 +108,19 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     for key in SECRET_KEYS:
         env[key] = existing.get(key) or secrets.token_hex(32)
 
-    # Secrets the wizard collected override a generated placeholder, but a
-    # re-run with an empty prompt keeps the value already on disk.
-    if answers.get("entra_client_secret"):
-        env["ENTRA_CLIENT_SECRET"] = answers["entra_client_secret"]
-    if answers.get("ldap_bind_password"):
-        env["LDAP_BIND_PASSWORD"] = answers["ldap_bind_password"]
-    if answers.get("ms365_client_secret"):
-        env["MS365_CLIENT_SECRET"] = answers["ms365_client_secret"]
-
     groups = _csv(answers.get("groups") or "staff")
     addons = set(_csv(answers.get("addons")))
+    if answers.get("m365"):
+        addons.add("m365")
+    # Secrets the wizard collected override a generated placeholder, but a
+    # re-run with an empty prompt keeps the value already on disk. Leftover
+    # fields from another sign-in method must not replace them.
+    if auth == "entra" and answers.get("entra_client_secret"):
+        env["ENTRA_CLIENT_SECRET"] = answers["entra_client_secret"]
+    if auth == "ldap" and answers.get("ldap_bind_password"):
+        env["LDAP_BIND_PASSWORD"] = answers["ldap_bind_password"]
+    if "m365" in addons and answers.get("ms365_client_secret"):
+        env["MS365_CLIENT_SECRET"] = answers["ms365_client_secret"]
     domain = (answers.get("domain") or "").strip()
     webui_url = (answers.get("webui_url") or "").strip()
     if domain:
@@ -244,7 +246,9 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     env["ENABLE_LDAP_GROUP_CREATION"] = _flag(auth == "ldap")
     env["LDAP_SERVER_LABEL"] = "Active Directory"
     env["LDAP_SERVER_HOST"] = answers.get("ldap_host", "") if auth == "ldap" else ""
-    env["LDAP_SERVER_PORT"] = str(answers.get("ldap_port") or ("636" if use_tls else "389"))
+    env["LDAP_SERVER_PORT"] = (
+        str(answers.get("ldap_port") or ("636" if use_tls else "389")) if auth == "ldap" else "389"
+    )
     env["LDAP_USE_TLS"] = _flag(auth == "ldap" and use_tls)
     env["LDAP_VALIDATE_CERT"] = _flag(auth == "ldap" and use_tls and bool(answers.get("ldap_ca_cert")))
     env["LDAP_CA_CERT_FILE"] = answers.get("ldap_ca_cert", "") if auth == "ldap" else ""
