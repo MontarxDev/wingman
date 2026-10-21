@@ -90,7 +90,7 @@ Register the redirect against `https://<your hostname>/m365` as the public URL s
 
 1. Create a DNS A record from the hostname to the server's LAN or public IP.
 2. Run `sudo localdesk domain assistant.example.edu`.
-3. Open ports 80 and 443. The installer allows OpenSSH, 80, and 443 with ufw unless `LOCALDESK_SKIP_FIREWALL=1` is set. Port 8787 is allowed only while the wizard is running, then removed.
+3. Open ports 80 and 443. The installer allows OpenSSH, 80, and 443 with ufw unless `LOCALDESK_SKIP_FIREWALL=1` is set. Port 8790 (or `LOCALDESK_SETUP_PORT`) is allowed only while the wizard is running, then removed. Open WebUI itself is not published on 5173, 8787, or 8790; Caddy is the only public HTTP listener, on 80 and 443.
 4. Caddy obtains a certificate. Update the Entra redirect URI to `https://assistant.example.edu/oauth/microsoft/callback`.
 
 ## Add-ons

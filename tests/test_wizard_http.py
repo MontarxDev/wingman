@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -119,6 +120,47 @@ class WizardHttpTests(unittest.TestCase):
         self.assertEqual(progress["result"]["url"], "http://10.0.0.8")
         self.assertEqual(self.seen["raw"]["admin_email"], "admin@example.edu")
         self.assertIn("install started", progress["lines"])
+
+
+class SetupPortTests(unittest.TestCase):
+    def tearDown(self):
+        os.environ.pop("LOCALDESK_SETUP_PORT", None)
+
+    def test_default_port_is_8790(self):
+        os.environ.pop("LOCALDESK_SETUP_PORT", None)
+        self.assertEqual(setup.setup_port(), 8790)
+
+    def test_port_comes_from_the_environment(self):
+        os.environ["LOCALDESK_SETUP_PORT"] = "8791"
+        self.assertEqual(setup.setup_port(), 8791)
+        os.environ["LOCALDESK_SETUP_PORT"] = "0"
+        with self.assertRaises(SystemExit):
+            setup.setup_port()
+        os.environ["LOCALDESK_SETUP_PORT"] = "nope"
+        with self.assertRaises(SystemExit) as caught:
+            setup.setup_port()
+        self.assertIn("LOCALDESK_SETUP_PORT", str(caught.exception))
+
+    def test_busy_port_stops_with_a_clear_message(self):
+        held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        port = held.getsockname()[1]
+        state = Path("/tmp") / f"localdesk-busy-{os.getpid()}"
+        state.mkdir(parents=True, exist_ok=True)
+        previous = wizard.STATE_DIR
+        wizard.STATE_DIR = state
+        os.environ["LOCALDESK_NO_BROWSER"] = "1"
+        try:
+            with self.assertRaises(SystemExit) as caught:
+                wizard.serve("setup", host="127.0.0.1", port=port)
+            message = str(caught.exception)
+            self.assertIn(str(port), message)
+            self.assertIn("already in use", message)
+            self.assertIn("LOCALDESK_SETUP_PORT", message)
+        finally:
+            wizard.STATE_DIR = previous
+            held.close()
 
 
 if __name__ == "__main__":

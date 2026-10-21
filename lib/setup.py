@@ -20,10 +20,22 @@ SHARED = Path(os.environ.get("LOCALDESK_SHARED_DIR", "/srv/localdesk/shared"))
 COMPOSE = ROOT / "compose" / "docker-compose.yml"
 VERSIONS = ROOT / "VERSIONS"
 GROUP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}")
+DEFAULT_SETUP_PORT = 8790
 
 
 def log_print(line: str) -> None:
     print(line, flush=True)
+
+
+def setup_port() -> int:
+    raw = os.environ.get("LOCALDESK_SETUP_PORT", "").strip() or str(DEFAULT_SETUP_PORT)
+    try:
+        port = int(raw)
+    except ValueError:
+        raise SystemExit(f"LOCALDESK_SETUP_PORT must be a TCP port from 1 to 65535, not {raw!r}.") from None
+    if not 1 <= port <= 65535:
+        raise SystemExit(f"LOCALDESK_SETUP_PORT must be a TCP port from 1 to 65535, not {port}.")
+    return port
 
 
 def normalize(raw: dict) -> dict:
@@ -204,6 +216,7 @@ def prepare_host(answers: dict, log=log_print) -> None:
         env["LOCALDESK_SKIP_FIREWALL"] = "1"
     if answers.get("skip_gpu") or answers.get("e2e"):
         env["LOCALDESK_SKIP_GPU"] = "1"
+    env["LOCALDESK_SETUP_PORT"] = str(setup_port())
     _run(["bash", str(ROOT / "scripts" / "host_setup.sh")], log, env=env)
 
 
@@ -338,7 +351,7 @@ def _close_setup_port() -> None:
     if os.environ.get("LOCALDESK_SKIP_FIREWALL") == "1" or os.environ.get("LOCALDESK_E2E") == "1":
         return
     if shutil.which("ufw"):
-        subprocess.run(["ufw", "delete", "allow", "8787/tcp"], check=False, capture_output=True)
+        subprocess.run(["ufw", "delete", "allow", f"{setup_port()}/tcp"], check=False, capture_output=True)
 
 
 def _ensure_laya(env: dict, log) -> None:

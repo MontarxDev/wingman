@@ -97,10 +97,15 @@ if [[ "${LOCALDESK_SKIP_FIREWALL:-}" == "1" || -f /.dockerenv ]]; then
   echo "Skipping the firewall."
 else
   apt-get install -y ufw
+  setup_port="${LOCALDESK_SETUP_PORT:-8790}"
+  if [[ ! "${setup_port}" =~ ^[0-9]+$ ]] || (( 10#${setup_port} < 1 || 10#${setup_port} > 65535 )); then
+    echo "LOCALDESK_SETUP_PORT must be a TCP port from 1 to 65535, not '${setup_port}'." >&2
+    exit 1
+  fi
   ufw allow OpenSSH
   ufw allow 80/tcp
   ufw allow 443/tcp
-  ufw allow 8787/tcp comment "localdesk-setup"
+  ufw allow "${setup_port}/tcp" comment "localdesk-setup"
   ufw --force enable
   echo "Firewall allows SSH, HTTP, and HTTPS."
 fi

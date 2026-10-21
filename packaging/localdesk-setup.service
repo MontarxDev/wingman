@@ -6,9 +6,11 @@ ConditionPathExists=!/etc/localdesk/env
 
 [Service]
 Type=simple
-EnvironmentFile=-/etc/localdesk/setup.env
+Environment=LOCALDESK_SETUP_PORT=8790
 Environment=LOCALDESK_ROOT=/opt/localdesk
 Environment=PYTHONPATH=/opt/localdesk
+# setup.env overrides the port when LOCALDESK_SETUP_PORT is set there.
+EnvironmentFile=-/etc/localdesk/setup.env
 ExecStart=/usr/bin/localdesk setup
 Restart=no
 

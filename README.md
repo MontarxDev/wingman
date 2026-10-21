@@ -5,7 +5,7 @@ LocalDesk turns an Ubuntu 24.04 server into a private chat assistant for a team 
 Two installers share one setup program (`lib/setup.py`):
 
 - `curl … | sudo bash`, or `sudo localdesk install --config answers.json`
-- `sudo apt install ./localdesk_<version>_amd64.deb`, then a browser wizard at `http://<server-ip>:8787/setup`
+- `sudo apt install ./localdesk_<version>_amd64.deb`, then a browser wizard at `http://<server-ip>:8790/setup`
 
 ## Quick start
 
@@ -24,8 +24,10 @@ sudo apt install ./localdesk_0.1.0_amd64.deb
 The package prints a one-time setup code and this line:
 
 ```text
-Open http://<server-ip>:8787/setup
+Open http://<server-ip>:8790/setup
 ```
+
+The wizard uses port 8790. Set `LOCALDESK_SETUP_PORT` before install (for example in `/etc/localdesk/setup.env`) to choose another one. If the port is already taken, setup stops and names the port instead of continuing.
 
 The code is also written to `/etc/localdesk/setup-code` (root can read it; other users cannot). If the server has a desktop, the page opens on its own. The wizard asks for the organization, a break-glass admin, Entra ID or on-premises LDAP, group folders, optional Microsoft 365, and optional add-ons. When setup finishes, the wizard turns itself off.
 
@@ -63,7 +65,7 @@ CPU-only servers get a small model. A machine with an NVIDIA GPU is offered a la
 Changes go through the admin page or the `localdesk` command, not the first-run wizard:
 
 ```bash
-sudo localdesk settings          # http://127.0.0.1:8787/settings
+sudo localdesk settings          # http://127.0.0.1:8790/settings
 sudo localdesk status
 sudo localdesk add-user person@example.edu "Ada Lovelace"
 sudo localdesk group Admissions

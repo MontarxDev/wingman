@@ -71,6 +71,9 @@ services:
     volumes:
       - webui:/app/backend/data
       - ${LOCALDESK_STATE_DIR}/ldap-ca.crt:/etc/localdesk/ldap-ca.crt:ro
+    environment:
+      # Container-only listener. This service publishes no host port.
+      PORT: "8080"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

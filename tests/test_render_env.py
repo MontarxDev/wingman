@@ -130,6 +130,16 @@ class RenderEnvTests(unittest.TestCase):
         self.assertIn("--read-only", compose)
         self.assertNotIn("MS365_MCP_OAUTH_TOKEN", compose)
 
+    def test_stack_does_not_publish_the_wizard_or_vite_port(self):
+        compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+        self.assertNotIn("8787", compose)
+        self.assertNotIn("5173", compose)
+        self.assertNotIn("8790", compose)
+        self.assertIn('PORT: "8080"', compose)
+        self.assertIn('"80:80"', compose)
+        self.assertIn('"443:443"', compose)
+        self.assertIn('"127.0.0.1:5678:5678"', compose)
+
     def test_public_groups_need_an_explicit_opt_in(self):
         answers = normalize(
             {

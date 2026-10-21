@@ -19,6 +19,7 @@ if [[ -f /etc/localdesk/setup.env ]]; then
   . /etc/localdesk/setup.env
   set +a
 fi
+export LOCALDESK_SETUP_PORT="${LOCALDESK_SETUP_PORT:-8790}"
 
 if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload

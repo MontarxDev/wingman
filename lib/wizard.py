@@ -266,15 +266,24 @@ def _open_desktop(url: str) -> None:
             continue
 
 
-def serve(mode: str = "setup", host: str | None = None, port: int = 8787) -> None:
+def serve(mode: str = "setup", host: str | None = None, port: int | None = None) -> None:
     if mode == "setup" and (STATE_DIR / "env").exists() and os.environ.get("LOCALDESK_FORCE_SETUP") != "1":
         print("LocalDesk is already set up. Run: sudo localdesk settings", flush=True)
         return
+    if port is None:
+        port = setup.setup_port()
     code = _setup_code(mode)
     if not code:
         raise SystemExit("No admin password is available for settings.")
     address = host or ("0.0.0.0" if mode == "setup" else "127.0.0.1")
-    server = WizardServer((address, port), WizardState(mode, code))
+    try:
+        server = WizardServer((address, port), WizardState(mode, code))
+    except OSError as exc:
+        raise SystemExit(
+            f"LocalDesk setup cannot listen on {address}:{port} ({exc.strerror or exc}). "
+            "That port is already in use. Stop the other program, or set LOCALDESK_SETUP_PORT "
+            "to a free port and run sudo localdesk setup again."
+        ) from exc
     ip = setup.lan_ip() if mode == "setup" else "127.0.0.1"
     url = f"http://{ip}:{port}/{'setup' if mode == 'setup' else 'settings'}"
     if mode == "setup":
