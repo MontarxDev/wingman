@@ -58,6 +58,15 @@ install_docker() {
     done
   fi
   docker info >/dev/null
+  # Docker programs nftables. A previous daemon can leave iptables-legacy
+  # FORWARD policy DROP, which silently blocks Compose networks.
+  if [[ -x /usr/sbin/iptables-legacy ]] && iptables-legacy -S FORWARD 2>/dev/null | grep -q '^-P FORWARD DROP'; then
+    if iptables -S FORWARD 2>/dev/null | grep -q DOCKER-FORWARD; then
+      iptables-legacy -F FORWARD || true
+      iptables-legacy -P FORWARD ACCEPT || true
+      echo "Cleared stale iptables-legacy rules so containers can reach each other."
+    fi
+  fi
   echo "Docker is ready."
 }
 

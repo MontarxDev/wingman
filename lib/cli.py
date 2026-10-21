@@ -14,7 +14,7 @@ from pathlib import Path
 from lib import setup, wizard
 from lib.access import membership_edits
 from lib.render_env import parse_env
-from lib.webui import WebUI, WebUIError
+from lib.webui import WebUI
 
 
 def _tty():
@@ -242,22 +242,13 @@ def cmd_sync_groups(args) -> None:
                 {"name": name, "description": f"Directory group {name}"},
             )
             by_name[name] = created
-    for name, group in list(by_name.items()):
-        try:
-            by_name[name] = client.request("GET", f"/api/v1/groups/id/{group['id']}")
-        except WebUIError:
-            continue
     users = _as_list(client.request("GET", "/api/v1/users/"), ("users", "items", "data"))
     by_email = {user.get("email", "").lower(): user for user in users}
+
     def member_ids(group: dict) -> set[str]:
-        raw = group.get("user_ids") or group.get("members") or []
-        found = set()
-        for item in raw:
-            if isinstance(item, str):
-                found.add(item)
-            elif isinstance(item, dict) and item.get("id"):
-                found.add(item["id"])
-        return found
+        payload = client.request("GET", f"/api/v1/groups/id/{group['id']}/members")
+        items = payload.get("items", []) if isinstance(payload, dict) else payload
+        return {item["id"] for item in items if isinstance(item, dict) and item.get("id")}
 
     members = {name: member_ids(group) for name, group in by_name.items()}
     for email, names in snapshot.items():

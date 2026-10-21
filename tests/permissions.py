@@ -76,6 +76,12 @@ def knowledge_named(client: WebUI, name: str) -> dict | None:
     return next((item for item in items if item.get("name") == name), None)
 
 
+def knowledge_has_file(client: WebUI, knowledge_id: str) -> bool:
+    payload = client.request("GET", f"/api/v1/knowledge/{knowledge_id}/files")
+    items = payload.get("items", payload if isinstance(payload, list) else [])
+    return bool(items)
+
+
 def drop_and_wait(client: WebUI) -> dict[str, dict]:
     for name, text in (("staff", f"The staff office code is {STAFF_CANARY}.\n"), ("finance", f"The finance office code is {FINANCE_CANARY}.\n")):
         folder = SHARED / name
@@ -83,11 +89,11 @@ def drop_and_wait(client: WebUI) -> dict[str, dict]:
         os.chmod(folder, 0o2770)
         (folder / "note.txt").write_text(text)
     found: dict[str, dict] = {}
-    deadline = time.time() + 240
+    deadline = time.time() + 300
     while time.time() < deadline:
         for name in ("staff", "finance"):
             item = knowledge_named(client, name)
-            if item:
+            if item and knowledge_has_file(client, item["id"]):
                 found[name] = item
         if len(found) == 2:
             return found
@@ -175,13 +181,26 @@ def main() -> None:
             fail(f"Group {name} was not created")
 
     password = "staff-user-pass-1"
-    created = admin.request(
-        "POST",
-        "/api/v1/auths/add",
-        {"name": "Staff User", "email": "staff.user@example.edu", "password": password, "role": "user"},
-    )
-    user_id = created["id"]
-    admin.request("POST", f"/api/v1/groups/id/{by_name['staff']['id']}/users/add", {"user_ids": [user_id]})
+    try:
+        created = admin.request(
+            "POST",
+            "/api/v1/auths/add",
+            {"name": "Staff User", "email": "staff.user@example.edu", "password": password, "role": "user"},
+        )
+        user_id = created["id"]
+    except WebUIError:
+        existing = as_list(admin.request("GET", "/api/v1/users/"), ("users", "items", "data"))
+        user_id = next(user["id"] for user in existing if user.get("email") == "staff.user@example.edu")
+    try:
+        admin.request("POST", f"/api/v1/groups/id/{by_name['staff']['id']}/users/add", {"user_ids": [user_id]})
+    except WebUIError as exc:
+        if exc.status not in {400, 409}:
+            fail(f"Could not add the staff user to the staff group: {exc}")
+    try:
+        admin.request("POST", f"/api/v1/groups/id/{by_name['finance']['id']}/users/remove", {"user_ids": [user_id]})
+    except WebUIError as exc:
+        if exc.status not in {400, 404}:
+            fail(f"Could not clear a stale finance membership: {exc}")
 
     staffer = WebUI("http://127.0.0.1", "staff.user@example.edu", password)
     staffer.signin()
