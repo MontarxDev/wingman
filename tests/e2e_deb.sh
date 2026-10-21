@@ -37,7 +37,7 @@ chmod 600 /etc/localdesk/setup.env
 
 bash "${ROOT}/packaging/build-deb.sh"
 apt-get update
-apt-get install -y "${ROOT}/dist/localdesk_"*"_amd64.deb"
+apt-get install -y python3-venv python3-pip "${ROOT}/dist/localdesk_"*"_amd64.deb"
 
 python3 -m venv /opt/localdesk-e2e-venv
 /opt/localdesk-e2e-venv/bin/pip install --upgrade pip
