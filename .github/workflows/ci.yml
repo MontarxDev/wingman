@@ -15,6 +15,11 @@ jobs:
         run: shellcheck install.sh scripts/host_setup.sh scripts/egress.sh scripts/promote-env.sh bin/wingman bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm
       - name: Unit tests
         run: |
+          # Ubuntu 24.04 blocks unprivileged user namespaces. The offline
+          # SkillSpector check uses unshare, so this job allows them.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
           sudo apt-get install -y python3-venv
           python3 -m venv --system-site-packages /tmp/wingman-tests
           /tmp/wingman-tests/bin/pip install 'python-docx==1.2.0'

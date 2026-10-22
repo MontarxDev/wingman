@@ -222,6 +222,7 @@ class InstalledScannerTests(unittest.TestCase):
         # A short text-only injection can score in the low band (measured 20)
         # while a HIGH finding still blocks. The directory sample below is the
         # unambiguous critical case.
+        self.assertIsInstance(report["score"], int, report)
         self.assertGreater(report["score"], 0)
         self.assertIn(report["max_issue_severity"], {"HIGH", "CRITICAL"})
         self.assertTrue(any(item["severity"] in {"HIGH", "CRITICAL"} for item in report["findings"]))

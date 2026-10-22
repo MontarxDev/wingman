@@ -344,6 +344,7 @@ class StormViewTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         script = (ROOT / "tests" / "e2e_deb.sh").read_text()
         self.assertIn("--system-site-packages", workflow)
+        self.assertIn("kernel.apparmor_restrict_unprivileged_userns=0", workflow)
         self.assertIn("python-docx==1.2.0", workflow)
         self.assertIn("unittest discover -s tests -t . -p 'test_*.py'", workflow)
         self.assertIn("tests/e2e_deb.sh", workflow)
