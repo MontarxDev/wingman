@@ -176,18 +176,23 @@ def bcrypt_hash(password: str) -> str:
     return hashed
 
 
-def admin_password_update(email: str, password: str) -> list[str]:
-    """psql argv that sets the Open WebUI auth hash. The plaintext password is not an argument."""
-    from lib.security.chats import psql_argv
+def admin_password_update(email: str, password: str) -> tuple[list[str], str]:
+    """psql argv and stdin that set the Open WebUI auth hash.
+
+    The plaintext password is not an argument and is not in the script.
+    The hash travels as a psql variable, which is substituted only because the
+    statement is read from stdin.
+    """
+    from lib.security.chats import psql_script
 
     hashed = bcrypt_hash(password)
-    argv = psql_argv(
+    argv, script = psql_script(
         "UPDATE auth SET password = :'wingman_hash' WHERE lower(email) = lower(:'wingman_email')",
         {"wingman_hash": hashed, "wingman_email": email},
     )
-    if password and password in argv:
+    if password and (password in argv or password in script):
         raise RuntimeError("The admin password was not passed to the database.")
-    return argv
+    return argv, script
 
 
 def push_user_password(client, email: str, password: str) -> str:

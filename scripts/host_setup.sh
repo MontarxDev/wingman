@@ -210,6 +210,12 @@ else
   echo "Firewall allows SSH, HTTP, and HTTPS. Wizard port ${setup_port} stays on localhost."
 fi
 
+# The code runner calls iptables on the default runtime. Load the filter
+# modules it needs. A kernel that does not have one is not a failed install.
+modprobe ip_tables >/dev/null 2>&1 || true
+modprobe iptable_filter >/dev/null 2>&1 || true
+modprobe nf_tables >/dev/null 2>&1 || true
+
 if ! getent group wingman >/dev/null; then
   groupadd --system wingman
 fi

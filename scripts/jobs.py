@@ -83,9 +83,10 @@ def retention(run=None) -> int:
         except ValueError:
             window = 0
         if window > 0:
-            from lib.security.chats import DELETE_OLD, holds_value, psql_argv
+            from lib.security.chats import DELETE_OLD, holds_value, psql_script
 
             cutoff = int((datetime.now(timezone.utc) - timedelta(days=window)).timestamp())
+            tail, script = psql_script(DELETE_OLD, {"wingman_cutoff": str(cutoff), "wingman_holds": holds_value(holds)})
             argv = [
                 "docker",
                 "compose",
@@ -98,10 +99,10 @@ def retention(run=None) -> int:
                 "exec",
                 "-T",
                 "db",
-                *psql_argv(DELETE_OLD, {"wingman_cutoff": str(cutoff), "wingman_holds": holds_value(holds)}),
+                *tail,
             ]
             runner = run or subprocess.run
-            completed = runner(argv, capture_output=True, text=True, check=False)
+            completed = runner(argv, capture_output=True, text=True, check=False, input=script)
             postgres = "deleted" if getattr(completed, "returncode", 1) == 0 else "failed"
             if postgres == "failed":
                 _note("retention.purge", {"count": plan["count"], "copilot": removed, "postgres": postgres})

@@ -29,7 +29,8 @@ class Recorder:
     def __init__(self):
         self.calls = []
 
-    def __call__(self, argv, capture_output=True, text=True, check=False):
+    def __call__(self, argv, capture_output=True, text=True, check=False, **kwargs):
+        del kwargs
         self.calls.append(list(argv))
         if any(not isinstance(part, str) for part in argv):
             raise AssertionError(argv)

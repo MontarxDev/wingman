@@ -161,6 +161,7 @@ def cmd_status(_args) -> None:
     from lib.webui import knowledge_status_lines
 
     _compose("ps")
+    print(setup.code_runner_health())
     env_path = setup.STATE / "env"
     env = parse_env(env_path.read_text()) if env_path.exists() else {}
     for line in knowledge_status_lines(env, setup.STATE):

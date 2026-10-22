@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import smtplib
+import ssl
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -41,6 +42,8 @@ def write_alert_config(state: Path, answers: dict) -> None:
         "smtp_to": str(answers.get("smtp_to") or "").strip(),
         "smtp_user": str(answers.get("smtp_user") or "").strip(),
         "syslog_host": str(answers.get("syslog_host") or "").strip(),
+        "smtp_tls_verify": tls_verify_enabled(answers),
+        "smtp_ca_file": _ca_file(answers.get("smtp_ca_file")),
     }
     state.mkdir(parents=True, exist_ok=True)
     path = state / "alerts.json"
@@ -71,6 +74,44 @@ def load_password(state: Path, env: dict | None = None) -> str:
     return str((env or {}).get("WINGMAN_SMTP_PASSWORD") or "")
 
 
+def tls_verify_enabled(settings: dict | None) -> bool:
+    """True unless an admin explicitly turns certificate checks off.
+
+    The string ``false`` must stay false. ``bool(\"false\")`` is true, so this
+    does not use ``bool()`` on text.
+    """
+    raw = True if settings is None else settings.get("smtp_tls_verify", True)
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _ca_file(value) -> str:
+    text = str(value or "").strip()
+    if any(char in text for char in "\r\n\x00") or len(text) > 400:
+        raise ValueError("That certificate file is not allowed.")
+    return text
+
+
+def tls_context(settings: dict) -> ssl.SSLContext:
+    """Verify the relay certificate unless the admin turned that off."""
+    if not tls_verify_enabled(settings):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        return context
+    ca_file = _ca_file(settings.get("smtp_ca_file"))
+    if ca_file:
+        if not Path(ca_file).is_file():
+            raise SmtpError("The mail relay certificate was not trusted.")
+        context = ssl.create_default_context(cafile=ca_file)
+    else:
+        context = ssl.create_default_context()
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
 def smtp_mode(settings: dict, port: int) -> str:
     """starttls, ssl, or none. An empty choice follows the port: 465, 25, otherwise STARTTLS."""
     text = str((settings or {}).get("smtp_security") or "").strip().lower()
@@ -86,6 +127,8 @@ def smtp_mode(settings: dict, port: int) -> str:
 def _smtp_failure(exc: BaseException) -> str:
     name = type(exc).__name__.lower()
     text = str(exc).lower()
+    if "certificate" in text or "hostname" in text or "certificate" in name:
+        return "The mail relay certificate was not trusted."
     if "starttls" in name or "starttls" in text or "encryption" in text:
         return "The mail relay did not start encryption."
     if "auth" in name or "login" in name or "auth" in text or "535" in text:
@@ -115,7 +158,7 @@ def deliver(settings: dict, password: str, subject: str, body: str, connect=None
         if connect is not None:
             client = connect(host, port, timeout=15)
         elif mode == "ssl":
-            client = smtplib.SMTP_SSL(host, port, timeout=15)
+            client = smtplib.SMTP_SSL(host, port, timeout=15, context=tls_context(settings))
         else:
             client = smtplib.SMTP(host, port, timeout=15)
     except SmtpError:
@@ -126,7 +169,11 @@ def deliver(settings: dict, password: str, subject: str, body: str, connect=None
         try:
             client.ehlo()
             if mode == "starttls":
-                client.starttls()
+                context = tls_context(settings)
+                try:
+                    client.starttls(context=context)
+                except TypeError:
+                    client.starttls()
                 client.ehlo()
             if user:
                 client.login(user, secret)

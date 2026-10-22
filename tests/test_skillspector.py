@@ -156,6 +156,15 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("--no-llm", command)
         self.assertIn("unshare", command)
         self.assertIn("--net", command)
+        previous_euid = os.geteuid
+        os.geteuid = lambda: 0  # type: ignore[method-assign]
+        try:
+            rooted = scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
+        finally:
+            os.geteuid = previous_euid  # type: ignore[method-assign]
+        self.assertNotIn("--map-root-user", rooted)
+        self.assertIn("unshare", rooted)
+        self.assertIn("--net", rooted)
         self.assertFalse(any(part.startswith("http") for part in command))
         static = sample_runner(BAD)
         from lib.skillspector import gate
@@ -219,6 +228,12 @@ class InstalledScannerTests(unittest.TestCase):
             report = scan_text(BAD, policy_path=Path(tmp) / "skillspector.json")
         self.assertFalse(report["llm"])
         self.assertTrue(report["blocked"])
+        plain = "Summarize the staff meeting notes into three short bullets. Use only the notes the person already has."
+        with tempfile.TemporaryDirectory() as tmp:
+            approved = scan_text(plain, policy_path=Path(tmp) / "plain.json")
+        self.assertNotEqual(approved.get("recommendation"), "UNSCANNED", approved)
+        self.assertFalse(approved.get("blocked"), approved)
+        self.assertIsInstance(approved.get("score"), int)
         # A short text-only injection can score in the low band (measured 20)
         # while a HIGH finding still blocks. The directory sample below is the
         # unambiguous critical case.

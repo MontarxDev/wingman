@@ -603,8 +603,11 @@ class AdminAgent:
         self._backup_metrics(metrics)
         alerts = alerts_for(metrics)
         self._deliver_labels(alerts)
+        from lib.setup import code_runner_health
+
         return {
             "services": services,
+            "code_runner": code_runner_health(),
             "cpu_load": list(os.getloadavg()) if hasattr(os, "getloadavg") else [],
             "memory": memory,
             "disk": {"used": disk.used, "total": disk.total},
@@ -1165,22 +1168,28 @@ class AdminAgent:
             return set()
         return {str(key) for key in (payload.get("holds") or {})}
 
-    def _completed(self, argv: list[str]):
+    def _completed(self, argv: list[str], *, stdin: str | None = None, env: dict | None = None):
         if any(not isinstance(part, str) for part in argv):
             raise AgentError("The command was refused.")
-        completed = self.runner(argv, capture_output=True, text=True, check=False)
+        kwargs = {"capture_output": True, "text": True, "check": False}
+        if stdin is not None:
+            kwargs["input"] = stdin
+        if env is not None:
+            kwargs["env"] = env
+        completed = self.runner(argv, **kwargs)
         if isinstance(completed, str):
             return subprocess.CompletedProcess(argv, 0, completed, "")
         return completed
 
     def _psql(self, sql: str, variables: dict) -> str:
-        from lib.security.chats import psql_argv
+        from lib.security.chats import psql_script
 
         try:
-            argv = self._compose_argv("exec", "-T", "db", *psql_argv(sql, variables))
+            tail, script = psql_script(sql, variables)
+            argv = self._compose_argv("exec", "-T", "db", *tail)
         except ValueError as exc:
             raise AgentError(str(exc)) from exc
-        completed = self._completed(argv)
+        completed = self._completed(argv, stdin=script)
         if getattr(completed, "returncode", 0):
             raise AgentError("The database refused the chat deletion.")
         return (getattr(completed, "stdout", "") or "").strip()
@@ -1814,7 +1823,17 @@ class AdminAgent:
         if not self.execute:
             return {"ran": False, "note": "Restore is armed. It replaces the database and asks for the snapshot you named."}
         snapshot = _name(str(args.get("snapshot", "latest")))
-        completed = self._completed(["restic", "restore", snapshot, "--target", str(self.data / "restore")])
+        values = self._env()
+        password = str(values.get("RESTIC_PASSWORD") or "")
+        repository = Path(str(values.get("RESTIC_REPOSITORY") or "/srv/wingman/restic"))
+        if not password:
+            raise AgentError("The restore did not finish.")
+        from lib.supply import restic_environment
+
+        completed = self._completed(
+            ["restic", "restore", snapshot, "--target", str(self.data / "restore")],
+            env=restic_environment(repository, password),
+        )
         if getattr(completed, "returncode", 1):
             raise AgentError("The restore did not finish.")
         return {"ran": True, "snapshot": snapshot}
@@ -1872,6 +1891,12 @@ class AdminAgent:
         payload.setdefault("smtp_to", env.get("WINGMAN_SMTP_TO", ""))
         payload.setdefault("smtp_user", env.get("WINGMAN_SMTP_USER", ""))
         payload.setdefault("syslog_host", env.get("WINGMAN_SYSLOG_HOST", ""))
+        from lib.security.mail import tls_verify_enabled
+
+        payload["smtp_tls_verify"] = tls_verify_enabled(
+            {"smtp_tls_verify": payload.get("smtp_tls_verify", env.get("WINGMAN_SMTP_TLS_VERIFY", True))}
+        )
+        payload["smtp_ca_file"] = str(payload.get("smtp_ca_file") or env.get("WINGMAN_SMTP_CA_FILE") or "")
         payload.pop("smtp_password", None)
         payload.pop("password", None)
         return payload
@@ -1963,9 +1988,14 @@ class AdminAgent:
         smtp_to = _mail_address(str(args.get("smtp_to", "")))
         smtp_user = _plain(str(args.get("smtp_user", "")), "That username is not allowed.")
         smtp_port = _port(args.get("smtp_port", "587"))
-        from lib.security.mail import smtp_mode
+        from lib.security.mail import _ca_file, smtp_mode, tls_verify_enabled
 
         smtp_security = smtp_mode({"smtp_security": args.get("smtp_security", "")}, smtp_port)
+        try:
+            smtp_ca_file = _ca_file(args.get("smtp_ca_file", ""))
+        except ValueError as exc:
+            raise AgentError(str(exc)) from exc
+        smtp_tls_verify = tls_verify_enabled({"smtp_tls_verify": args.get("smtp_tls_verify", True)})
         password = str(args.get("smtp_password") or "")
         if any(char in password for char in "\r\n\x00"):
             raise AgentError("That mail password is not allowed.")
@@ -1982,6 +2012,8 @@ class AdminAgent:
             "smtp_to": smtp_to,
             "smtp_user": smtp_user,
             "syslog_host": syslog_host,
+            "smtp_tls_verify": smtp_tls_verify,
+            "smtp_ca_file": smtp_ca_file,
         }
         path = self.state / "alerts.json"
         path.write_text(json.dumps(payload, indent=2) + "\n")
@@ -1991,7 +2023,13 @@ class AdminAgent:
             secret.write_text(password + "\n")
             os.chmod(secret, 0o600)
         if (self.state / "env").is_file():
-            self._update_env({"WINGMAN_SMTP_SECURITY": smtp_security})
+            self._update_env(
+                {
+                    "WINGMAN_SMTP_SECURITY": smtp_security,
+                    "WINGMAN_SMTP_TLS_VERIFY": "true" if smtp_tls_verify else "false",
+                    "WINGMAN_SMTP_CA_FILE": smtp_ca_file,
+                }
+            )
         (self.state / "rsyslog-wingman.conf").write_text(syslog_snippet("syslog" if channel == "syslog" else "local", syslog_host))
         saved = dict(payload)
         saved["smtp_password_set"] = (self.state / "secrets" / "smtp.password").is_file()

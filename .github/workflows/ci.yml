@@ -7,6 +7,27 @@ on:
 jobs:
   checks:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: localdesk
+          POSTGRES_PASSWORD: wingman-ci-only
+          POSTGRES_DB: localdesk
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U localdesk -d localdesk"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      WINGMAN_TEST_DATABASE: host=127.0.0.1 port=5432 dbname=localdesk user=localdesk password=wingman-ci-only
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: localdesk
+      PGDATABASE: localdesk
+      PGPASSWORD: wingman-ci-only
     steps:
       - uses: actions/checkout@v4
       - name: Install shellcheck
@@ -20,7 +41,7 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-          sudo apt-get install -y python3-venv
+          sudo apt-get install -y python3-venv postgresql-client
           python3 -m venv --system-site-packages /tmp/wingman-tests
           /tmp/wingman-tests/bin/pip install 'python-docx==1.2.0'
           /tmp/wingman-tests/bin/python -m unittest discover -s tests -t . -p 'test_*.py'

@@ -74,8 +74,13 @@ class _Upstream(BaseHTTPRequestHandler):
         if path == "/api/v1/auths/signin":
             email = body.get("email")
             user = self.server.by_email[email]
-            self.server.users[user["token"]] = user
-            self._send(200, {"token": user["token"], "email": email})
+            count = getattr(self.server, "signin_count", 0) + 1
+            self.server.signin_count = count
+            token = user["token"] if count == 1 else f"{user['token']}-{count}"
+            stored = dict(user)
+            stored["token"] = token
+            self.server.users[token] = stored
+            self._send(200, {"token": token, "email": email})
             return
         if path in {"/api/chat/completions", "/api/v1/chat/completions"}:
             content = f"Staff {STAFF}. Finance {FINANCE}."
@@ -278,7 +283,7 @@ class SessionBookTests(unittest.TestCase):
             now=NOW + timedelta(seconds=2),
         )
         self.assertGreaterEqual(counted["count"], 1)
-        self.assertEqual(self.book.accept("staff-token", NOW + timedelta(seconds=3), self.book.settings())[0], "missing")
+        self.assertEqual(self.book.accept("staff-token", NOW + timedelta(seconds=3), self.book.settings())[0], "revoked")
         self.assertEqual(self.book.accept("finance-token", NOW + timedelta(seconds=3), self.book.settings())[0], "ok")
         self.book.record("staff-token-2", "staff.user@example.edu", device="Chrome on Linux", ip="10.1.2.3", now=NOW + timedelta(seconds=4))
         self.assertEqual(self.book.accept("staff-token-2", NOW + timedelta(seconds=5), self.book.settings())[0], "ok")
@@ -411,9 +416,20 @@ class GateRevokeTests(unittest.TestCase):
             self.assertNotIn(FINANCE, body)
             self.assertIn("close", headers.get("Connection", headers.get("connection", "")).lower())
         self.assertEqual(self.upstream.seen, before)
-        self.moment["now"] = NOW + timedelta(seconds=2)
+        self.moment["now"] = NOW + timedelta(seconds=90)
+        for method, path, payload in paths:
+            extra = {"Upgrade": "websocket", "Connection": "Upgrade"} if path.startswith("/ws/") else None
+            status, body, _headers = _call(self.port, method, path, payload, token, extra)
+            self.assertEqual(status, 401, body)
+        self.assertEqual(self.upstream.seen, before)
         status, raw = self._signin("staff.user@example.edu")
         self.assertEqual(status, 200, raw)
+        fresh = json.loads(raw)["token"]
+        self.assertNotEqual(fresh, token)
+        status, body, _headers = _call(self.port, "GET", "/api/v1/auths/", None, fresh)
+        self.assertEqual(status, 200, body)
+        status, body, _headers = _call(self.port, "GET", "/api/v1/auths/", None, token)
+        self.assertEqual(status, 401, body)
 
     def test_refresh_updates_groups_without_asking_for_another_code(self) -> None:
         from lib.security.directory import RefreshResult
@@ -626,7 +642,7 @@ class AdminAndCliTests(unittest.TestCase):
         with self.assertRaises(AgentError):
             agent.dispatch("chat.revoke", {"email": "staff.user@example.edu"}, session)
         agent.dispatch("chat.revoke", {"email": "staff.user@example.edu", "reason": "Lost laptop in the lobby", "totp": totp_code(secret, int(time.time()))}, session)
-        self.assertEqual(book.accept("staff-token", datetime.now(timezone.utc), book.settings())[0], "missing")
+        self.assertEqual(book.accept("staff-token", datetime.now(timezone.utc), book.settings())[0], "revoked")
         book.record("finance-token", "finance.user@example.edu", device="Edge on Windows", ip="10.4.4.4", now=stamp)
         agent.dispatch(
             "chat.revoke_all",
@@ -688,7 +704,7 @@ class AdminAndCliTests(unittest.TestCase):
         self.assertNotIn("staff-token", listed)
         with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["wingman", "sessions", "revoke", "ada@example.edu", "--reason", "Lost laptop in the lobby"]), patch.dict(os.environ, env, clear=False):
             main()
-        self.assertEqual(book.accept("staff-token", datetime.now(timezone.utc), book.settings())[0], "missing")
+        self.assertEqual(book.accept("staff-token", datetime.now(timezone.utc), book.settings())[0], "revoked")
         book.record("other-token", "bea@example.edu", device="Firefox on Linux", ip="10.8.8.8", now=stamp)
         with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["wingman", "sessions", "revoke-all", "--reason", "End of term"]), patch.dict(os.environ, env, clear=False):
             with self.assertRaises(SystemExit):
@@ -741,7 +757,7 @@ class AdminAndCliTests(unittest.TestCase):
         self.assertIn("runtime", block)
         self.assertIn("/audit", block)
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("wingman_1.0.0-rc5_amd64.deb", readme)
+        self.assertIn("wingman_1.0.0-rc6_amd64.deb", readme)
         self.assertIn('id="reauth-code"', html)
         self.assertNotIn("denied until they sign in again", readme)
 

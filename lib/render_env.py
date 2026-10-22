@@ -82,6 +82,12 @@ def _flag(value: bool) -> str:
     return "true" if value else "false"
 
 
+def _smtp_verify(answers: dict) -> bool:
+    from lib.security.mail import tls_verify_enabled
+
+    return tls_verify_enabled(answers)
+
+
 def _csv(value) -> list[str]:
     if value is None:
         return []
@@ -292,6 +298,8 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "WINGMAN_SMTP_USER": answers.get("smtp_user") or "",
             "WINGMAN_SMTP_PASSWORD": answers.get("smtp_password") or "",
             "WINGMAN_SMTP_SECURITY": answers.get("smtp_security") or "",
+            "WINGMAN_SMTP_TLS_VERIFY": "true" if _smtp_verify(answers) else "false",
+            "WINGMAN_SMTP_CA_FILE": str(answers.get("smtp_ca_file") or "").replace("\n", "").replace("\r", ""),
             "WINGMAN_AUTO_REBOOT": answers.get("auto_reboot") or "off",
             "WINGMAN_TLS_SOURCE": answers.get("tls_source") or "acme",
             "HF_HUB_OFFLINE": "1",

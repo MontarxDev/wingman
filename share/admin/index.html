@@ -79,6 +79,7 @@
         <p class="note">Whether each part is running, how busy the computer is, and which alerts need a person.</p>
         <div class="actions"><button type="button" id="refresh-health">Refresh</button></div>
         <div id="services" class="card"></div>
+        <p id="code-runner-health" class="note"></p>
         <div id="meters" class="grid"></div>
         <div id="alerts"></div>
       </section>
@@ -531,6 +532,9 @@
           <option value="ssl">SSL</option>
           <option value="none">None</option>
         </select>
+        <label class="check"><input type="checkbox" id="smtp-tls-verify" checked> Verify the mail relay certificate</label>
+        <label for="smtp-ca">Custom CA file, optional</label>
+        <input id="smtp-ca" type="text" autocomplete="off" placeholder="/etc/wingman/smtp-ca.pem">
         <label for="smtp-from">From address</label>
         <input id="smtp-from" type="email" autocomplete="off">
         <label for="smtp-to">To address</label>

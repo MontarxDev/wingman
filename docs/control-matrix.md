@@ -42,7 +42,7 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | Prompt-injection fence on retrieved chunks | built | Allowed chunks are wrapped with `[untrusted document]`. The other group's chunk is still dropped. The model's answer is not wrapped. | `tests/test_sessions.py` |
 | Tool-use allowlist | existing | Direct tool servers are off. The code runner starts with an empty group grant. MCP is admin-configured. | `tests/test_render_env.py` |
 | MCP address check | built | Only an HTTP URL on localhost, a single Docker label, `host.docker.internal`, or a private address. | `tests/test_reuse.py` |
-| Code runner limits | existing | gVisor, read-only root, no outbound domains, 2g memory, 128 pids, no published port, no Docker socket. | `tests/test_hardening.py` |
+| Code runner limits | existing | Default runtime, NET_RAW, read-only root, no outbound domains, 2g memory, 128 pids, no published port, no Docker socket. gVisor is registered and is not this service's runtime. | `tests/test_hardening.py`; `tests/test_rc6.py` |
 | Analysis import list | built | `analysis_imports` flags anything outside the pinned set. The runner process does not call it. | `tests/test_reuse.py` |
 | Web search per group | existing | Web search stays off until a group is granted. SearxNG is an optional profile. | `tests/test_render_env.py` |
 

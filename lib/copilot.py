@@ -856,6 +856,26 @@ def _read_table(path: Path) -> dict:
     return {"columns": columns, "rows": body}
 
 
+def _column_numbers(table: dict, index: int) -> list[float]:
+    numbers = []
+    for row in table["rows"]:
+        if len(row) <= index:
+            continue
+        value = _numeric(row[index])
+        if value is not None:
+            numbers.append(value)
+    return numbers
+
+
+def _named_column(columns: list[str], question: str) -> int | None:
+    folded = question.lower()
+    for index, name in enumerate(columns):
+        label = (name or "").strip().lower()
+        if label and label in folded:
+            return index
+    return None
+
+
 def _answer_table(table: dict, question: str) -> str:
     columns = table["columns"]
     rows = table["rows"]
@@ -863,13 +883,48 @@ def _answer_table(table: dict, question: str) -> str:
         return "The file had no rows."
     asked = (question or "").strip()
     bits = [f"{len(rows)} data rows and {len(columns)} columns."]
+    numeric_at = None
     for index, name in enumerate(columns):
-        numbers = [value for value in (_numeric(row[index]) for row in rows if len(row) > index) if value is not None]
+        numbers = _column_numbers(table, index)
         if numbers:
+            if numeric_at is None:
+                numeric_at = index
             bits.append(f"{name or 'column ' + str(index + 1)} sums to {sum(numbers):g}.")
-    if asked:
-        bits.append(f"Question: {asked}")
+    direct = _direct_answer(table, asked, numeric_at)
+    if direct:
+        bits.append(direct)
     return " ".join(bits)
+
+
+def _direct_answer(table: dict, question: str, fallback: int | None) -> str:
+    """Answer the question from the table. A restatement of the question is not an answer."""
+    if not question:
+        return ""
+    columns = table["columns"]
+    index = _named_column(columns, question)
+    if index is None:
+        index = fallback
+    if index is None:
+        folded = question.lower()
+        if "how many" in folded or folded.startswith("count"):
+            return f"There are {len(table['rows'])} rows."
+        return ""
+    numbers = _column_numbers(table, index)
+    label = columns[index] or f"column {index + 1}"
+    folded = question.lower()
+    if not numbers:
+        if "how many" in folded or "count" in folded:
+            return f"There are {len(table['rows'])} rows."
+        return ""
+    if any(word in folded for word in ("average", "mean", "avg")):
+        return f"The average of {label} is {sum(numbers) / len(numbers):g}."
+    if any(word in folded for word in ("maximum", "highest", "largest")) or re.search(r"\bmax\b", folded):
+        return f"The maximum of {label} is {max(numbers):g}."
+    if any(word in folded for word in ("minimum", "lowest", "smallest")) or re.search(r"\bmin\b", folded):
+        return f"The minimum of {label} is {min(numbers):g}."
+    if "how many" in folded or re.search(r"\bcount\b", folded):
+        return f"There are {len(table['rows'])} rows."
+    return f"The total of {label} is {sum(numbers):g}."
 
 
 def _chart_svg(table: dict) -> str:

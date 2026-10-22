@@ -188,17 +188,19 @@ class RetentionTests(unittest.TestCase):
         calls = []
 
         def run(argv, **kwargs):
-            del kwargs
-            calls.append(list(argv))
+            calls.append((list(argv), kwargs.get("input") or ""))
             return Result(returncode=0)
 
         try:
             self.assertEqual(jobs.retention(run=run), 0)
         finally:
             jobs.STATE, jobs.AUDIT = previous_state, previous_audit
-        blob = " ".join(calls[0])
+        argv, stdin = calls[0]
+        blob = " ".join(argv) + "\n" + stdin
         self.assertIn("DELETE FROM chat", blob)
         self.assertIn("wingman_cutoff", blob)
+        self.assertIn("-f", argv)
+        self.assertNotIn("-c", argv)
         self.assertNotIn("postgres", blob.lower())
 
     def test_never_does_not_call_psql(self):
@@ -512,7 +514,7 @@ class PackageTests(unittest.TestCase):
         env.pop("LOCALDESK_GPG_FINGERPRINT", None)
         first = subprocess.run(["bash", "packaging/build-deb.sh"], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
         self.assertEqual(first.returncode, 0, first.stderr)
-        deb = ROOT / "dist" / "wingman_1.0.0-rc5_amd64.deb"
+        deb = ROOT / "dist" / "wingman_1.0.0-rc6_amd64.deb"
         one = hashlib.sha256(deb.read_bytes()).hexdigest()
         second = subprocess.run(["bash", "packaging/build-deb.sh"], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
         self.assertEqual(second.returncode, 0, second.stderr)

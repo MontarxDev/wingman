@@ -240,16 +240,28 @@ def hide_progress_line(line: str) -> bool:
     return False
 
 
-def _run(command: list[str], log, *, cwd: Path | None = None, env: dict | None = None, check: bool = True) -> int:
+def _run(
+    command: list[str],
+    log,
+    *,
+    cwd: Path | None = None,
+    env: dict | None = None,
+    check: bool = True,
+    input_text: str | None = None,
+) -> int:
     log("$ " + " ".join(command))
     process = subprocess.Popen(
         command,
         cwd=str(cwd) if cwd else None,
         env=env,
+        stdin=subprocess.PIPE if input_text is not None else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
     )
+    if input_text is not None and process.stdin is not None:
+        process.stdin.write(input_text)
+        process.stdin.close()
     assert process.stdout is not None
     for line in process.stdout:
         raw = line.rstrip("\n")
@@ -391,6 +403,33 @@ def install_steps(answers: dict) -> list:
     return steps
 
 
+def code_runner_health(compose_text: str | None = None) -> str:
+    """Plain status for the code runner.
+
+    gVisor (runsc) exits 2 before the entrypoint on the kernels we tested, and
+    the restart loop then has no logs. The service uses the default runtime,
+    NET_RAW, and the host filter modules. The sandbox network stays internal.
+    """
+    text = compose_text if compose_text is not None else (ROOT / "compose" / "docker-compose.yml").read_text()
+    block = ""
+    if "\n  code-runner:\n" in text:
+        block = text.split("\n  code-runner:\n", 1)[1].split("\n  searxng:\n", 1)[0]
+    if "runtime: runsc" in block:
+        return (
+            "Code runner: unhealthy. It is set to gVisor (runsc), which exits before the entrypoint "
+            "and then restarts with no logs. Use the default runtime."
+        )
+    if "NET_RAW" not in block:
+        return (
+            "Code runner: unhealthy. The container is missing NET_RAW, so its firewall step can exit 2."
+        )
+    return (
+        "Code runner: default runtime, NET_RAW, and an internal network with no outbound domains. "
+        "If it is down, load the ip_tables and iptable_filter modules and read its service status. "
+        "gVisor stays registered on the host and is not this service's runtime."
+    )
+
+
 def _compose(
     env: dict,
     log,
@@ -399,6 +438,7 @@ def _compose(
     extra_files: tuple[str, ...] = (),
     check: bool = True,
     progress: str = "quiet",
+    input_text: str | None = None,
 ) -> int:
     command = ["docker", "compose", "--progress", progress, "--env-file", str(STATE / "env"), "-f", str(COMPOSE)]
     gpu = STATE / "gpu.yml"
@@ -415,7 +455,7 @@ def _compose(
     for name in profiles:
         command.extend(["--profile", name])
     command.extend(args)
-    return _run(command, log, cwd=ROOT / "compose", check=check)
+    return _run(command, log, cwd=ROOT / "compose", check=check, input_text=input_text)
 
 
 def _write_gpu_override(info: dict, versions: dict | None = None) -> None:
@@ -843,8 +883,8 @@ def _apply(raw: dict, log=log_print) -> dict:
         log("Updating the admin password stored in the existing database.")
     from lib.webui import admin_password_update
 
-    password_argv = admin_password_update(env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
-    updated = _compose(env, log, "exec", "-T", "db", *password_argv, check=False)
+    password_argv, password_sql = admin_password_update(env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    updated = _compose(env, log, "exec", "-T", "db", *password_argv, check=False, input_text=password_sql)
     if kept_database and updated != 0:
         raise RuntimeError(
             "The database still has the previous admin password, and it was not updated. "

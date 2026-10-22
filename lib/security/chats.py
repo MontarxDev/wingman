@@ -44,6 +44,14 @@ def holds_value(holds: set[str]) -> str:
 
 
 def psql_argv(sql: str, variables: dict) -> list[str]:
+    """psql arguments. The statement is not one of them.
+
+    ``psql -c`` sends the text to the server as-is, so ``:'name'`` stays a colon
+    and Postgres reports ``syntax error at or near ":"``. Substitution happens
+    only when psql reads a script. Callers pass the statement on stdin (``-f -``).
+    """
+    if not isinstance(sql, str) or not sql.strip() or "\x00" in sql:
+        raise ValueError("That SQL statement is not allowed.")
     argv = ["psql", "-U", "localdesk", "-d", "localdesk", "-v", "ON_ERROR_STOP=1"]
     for name, value in variables.items():
         if not re.fullmatch(r"[A-Za-z0-9_]+", str(name)):
@@ -52,5 +60,11 @@ def psql_argv(sql: str, variables: dict) -> list[str]:
         if any(char in text for char in "\r\n\x00"):
             raise ValueError("That SQL variable value is not allowed.")
         argv.extend(["-v", f"{name}={text}"])
-    argv.extend(["-c", sql])
+    argv.extend(["-f", "-"])
     return argv
+
+
+def psql_script(sql: str, variables: dict) -> tuple[list[str], str]:
+    """Argv plus the script psql should read from stdin."""
+    text = sql if sql.endswith("\n") else sql + "\n"
+    return psql_argv(sql, variables), text

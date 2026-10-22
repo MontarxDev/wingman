@@ -478,7 +478,15 @@ class Gate:
         if not token:
             return self._json(502, {"detail": "Sign-in did not finish."})
         note_success(self.lockouts, email)
-        self._remember(token, email, headers, client)
+        try:
+            self._remember(token, email, headers, client)
+        except Exception as exc:
+            from lib.sessions import SessionError
+
+            if isinstance(exc, SessionError):
+                self._note("refused sign-in: revoked token")
+                return self._end(REVOKED_SESSION)
+            raise
         self._touch(email)
         self._note("accepted sign-in")
         return 200, [("Content-Type", "application/json")], raw

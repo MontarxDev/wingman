@@ -74,7 +74,8 @@ class StormViewTests(unittest.TestCase):
     def test_e_code_runner_has_a_writable_home_under_gvisor(self):
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
         block = compose.split("\n  code-runner:\n", 1)[1].split("\n  searxng:\n", 1)[0]
-        self.assertIn("runtime: runsc", block)
+        self.assertNotIn("runtime: runsc", block)
+        self.assertIn("NET_RAW", block)
         self.assertIn("HOME: /tmp", block)
         self.assertIn("shm_size: 256mb", block)
         self.assertIn("- /root", block)

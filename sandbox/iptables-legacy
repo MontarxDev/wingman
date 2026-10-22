@@ -23,6 +23,7 @@ choose() {
   fi
   modprobe nf_tables >/dev/null 2>&1 || true
   modprobe ip_tables >/dev/null 2>&1 || true
+  modprobe iptable_filter >/dev/null 2>&1 || true
   if filter_works "$NFT"; then
     printf '%s\n' "$NFT"
     return 0

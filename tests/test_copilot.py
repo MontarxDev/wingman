@@ -251,6 +251,8 @@ class CopilotTests(unittest.TestCase):
         )
         self.assertIn("2 data rows", result["answer"])
         self.assertIn("sums to 5", result["answer"])
+        self.assertIn("The total of amount is 5", result["answer"])
+        self.assertNotIn("Question:", result["answer"])
         self.assertEqual(result["code"], ANALYSIS_SCRIPT)
         self.assertIn("did not start the container", result["runner"])
         self.assertFalse(result["network"])

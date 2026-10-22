@@ -58,7 +58,9 @@ class HardeningTests(unittest.TestCase):
             published_ports(text),
             ["80:80", "443:443", "127.0.0.1:5678:5678", "127.0.0.1:3001:3001"],
         )
-        self.assertIn("runtime: runsc", text)
+        runner = text.split("  code-runner:", 1)[1].split("  searxng:", 1)[0]
+        self.assertNotIn("runtime: runsc", runner)
+        self.assertIn("NET_RAW", runner)
         self.assertIn("internal: true", text)
         self.assertNotIn("docker.sock", text)
         self.assertNotIn("trust-remote-code", text)

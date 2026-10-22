@@ -249,13 +249,18 @@ def scan_command(binary: str, path: Path, *, llm: bool = False) -> list[str]:
     if llm:
         return tool
     tool.append("--no-llm")
-    return ["unshare", "--net", "--map-root-user", "--", *tool]
+    # The admin service runs as root. ``unshare --map-root-user`` is only valid
+    # for an unprivileged user; as root it fails and every skill is left unscanned.
+    prefix = ["unshare", "--net"]
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        prefix.append("--map-root-user")
+    return [*prefix, "--", *tool]
 
 
-def build_scan_env(*, llm: bool) -> dict:
+def build_scan_env(*, llm: bool, home: str | None = None) -> dict:
     env = {
         "PATH": os.environ.get("PATH", ""),
-        "HOME": os.environ.get("HOME", "/tmp"),
+        "HOME": home or os.environ.get("HOME", "/tmp"),
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "SKILLSPECTOR_LOG_LEVEL": "ERROR",
         "HTTP_PROXY": "http://127.0.0.1:9",
@@ -273,38 +278,20 @@ def build_scan_env(*, llm: bool) -> dict:
     return env
 
 
-def _run_cli(text: str, *, kind: str, llm: bool) -> dict:
-    binary = _binary()
-    if not binary:
-        return _unscanned("SkillSpector is not installed, so this item stays blocked.")
-    if llm and not shutil.which("unshare"):
-        return _unscanned("The local review needs the same host tools as the static scan.")
-    if not llm and not shutil.which("unshare"):
-        return _unscanned("SkillSpector stays blocked until the scan can run with no network.")
-    pin = read_pin()
-    with tempfile.TemporaryDirectory(prefix="wingman-scan-") as tmp:
-        root = Path(tmp)
-        (root / "SKILL.md").write_text(_markdown(kind, text), encoding="utf-8")
-        command = scan_command(binary, root, llm=llm)
-        if any(part.startswith("http://") or part.startswith("https://") for part in command):
-            return _unscanned("The scan command must not fetch a remote address.")
-        try:
-            completed = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                timeout=120,
-                env=build_scan_env(llm=llm),
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return _unscanned("SkillSpector did not finish, so this item stays blocked.")
-    if completed.returncode not in {0, 1}:
-        return _unscanned("SkillSpector could not scan this item, so it stays blocked.")
+def _direct_scan(binary: str, path: Path, *, llm: bool) -> list[str]:
+    command = [binary, "scan", str(path), "--format", "json"]
+    if not llm:
+        command.append("--no-llm")
+    return command
+
+
+def _finish_report(completed, pin: dict, *, llm: bool) -> dict | None:
+    if getattr(completed, "returncode", 1) not in {0, 1}:
+        return None
     try:
-        payload = json.loads(completed.stdout)
+        payload = json.loads(getattr(completed, "stdout", "") or "")
     except json.JSONDecodeError:
-        return _unscanned("SkillSpector did not return a report, so this item stays blocked.")
+        return None
     report = _from_payload(payload)
     report["commit"] = pin["commit"]
     if report["version"] and report["version"] != pin["version"]:
@@ -315,6 +302,54 @@ def _run_cli(text: str, *, kind: str, llm: bool) -> dict:
     elif report["llm"]:
         report["llm_allowed"] = False
     return report
+
+
+def _run_cli(text: str, *, kind: str, llm: bool) -> dict:
+    binary = _binary()
+    if not binary:
+        return _unscanned("SkillSpector is not installed, so this item stays blocked.")
+    pin = read_pin()
+    with tempfile.TemporaryDirectory(prefix="wingman-scan-") as tmp:
+        root = Path(tmp)
+        (root / "SKILL.md").write_text(_markdown(kind, text), encoding="utf-8")
+        # Root must not pass --map-root-user: that user namespace hides files
+        # owned by anyone else, and unshare is often missing inside the chat
+        # gate container. Try the network namespace, then the binary itself.
+        # The proxy variables still point at a closed port.
+        attempts = []
+        if not llm and shutil.which("unshare"):
+            attempts.append(scan_command(binary, root, llm=False))
+        elif llm and not shutil.which("unshare"):
+            return _unscanned("The local review needs the same host tools as the static scan.")
+        if llm:
+            attempts.append(scan_command(binary, root, llm=True))
+        else:
+            attempts.append(_direct_scan(binary, root, llm=False))
+        env = build_scan_env(llm=llm, home=str(root))
+        saw_timeout = False
+        for command in attempts:
+            if any(part.startswith("http://") or part.startswith("https://") for part in command):
+                return _unscanned("The scan command must not fetch a remote address.")
+            try:
+                completed = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    env=env,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                saw_timeout = True
+                continue
+            except OSError:
+                continue
+            report = _finish_report(completed, pin, llm=llm)
+            if report is not None:
+                return report
+    if saw_timeout:
+        return _unscanned("SkillSpector did not finish, so this item stays blocked.")
+    return _unscanned("SkillSpector could not scan this item, so it stays blocked.")
 
 
 def _from_payload(payload: dict) -> dict:

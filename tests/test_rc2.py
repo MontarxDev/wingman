@@ -232,8 +232,7 @@ class ChatDeletionTests(unittest.TestCase):
         calls = []
 
         def runner(argv, **kwargs):
-            del kwargs
-            calls.append(list(argv))
+            calls.append(list(argv) + [kwargs.get("input") or ""])
             return Result(stdout="DELETE 2")
 
         agent, session = _agent(root, runner, execute=True)
@@ -551,7 +550,7 @@ class InstallerFlagTests(unittest.TestCase):
         docs = (ROOT / "docs" / "QUICKSTART.md").read_text()
         self.assertIn("--version cursor/localdesk-installer-4185", docs)
         matrix = (ROOT / "docs" / "requirements-matrix.md").read_text()
-        self.assertIn("1.0.0-rc5", matrix)
+        self.assertIn("1.0.0-rc6", matrix)
         self.assertIn("account.reset", matrix)
         self.assertIn("Speaker labels", matrix.split("## Not done", 1)[1])
         self.assertNotIn("Send alert email", matrix.split("## Not done", 1)[1])

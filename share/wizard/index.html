@@ -402,6 +402,9 @@
           <option value="ssl">SSL</option>
           <option value="none">None</option>
         </select>
+        <label class="check"><input type="checkbox" id="smtp-tls-verify" checked> Verify the mail relay certificate</label>
+        <label for="smtp-ca">Custom CA file, optional</label>
+        <input id="smtp-ca" type="text" autocomplete="off" placeholder="/etc/wingman/smtp-ca.pem">
         <label for="smtp-from">From address</label>
         <input id="smtp-from" type="email" autocomplete="off">
         <label for="smtp-to">To address</label>
@@ -746,6 +749,8 @@
         smtp_host: $("smtp-host").value.trim(),
         smtp_port: $("smtp-port").value.trim() || "587",
         smtp_security: $("smtp-security").value,
+        smtp_tls_verify: $("smtp-tls-verify").checked,
+        smtp_ca_file: $("smtp-ca").value.trim(),
         smtp_from: $("smtp-from").value.trim(),
         smtp_to: $("smtp-to").value.trim(),
         smtp_user: $("smtp-user").value.trim(),

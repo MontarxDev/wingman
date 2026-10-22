@@ -105,7 +105,20 @@ def _reason(reason: str) -> str:
 
 
 def _blank() -> dict:
-    return {"sessions": {}, "cutoffs": {}, "everyone_cutoff": "", "disabled": {}}
+    return {"sessions": {}, "cutoffs": {}, "everyone_cutoff": "", "disabled": {}, "revoked_tokens": []}
+
+
+def _revoked_list(data: dict) -> list:
+    raw = data.get("revoked_tokens")
+    if not isinstance(raw, list):
+        data["revoked_tokens"] = []
+        return data["revoked_tokens"]
+    return raw
+
+
+def _deny_token(data: dict, digest: str) -> None:
+    if digest and digest not in _revoked_list(data):
+        _revoked_list(data).append(digest)
 
 
 class SessionBook:
@@ -142,7 +155,10 @@ class SessionBook:
         address = email.strip().lower()
 
         def change(data: dict) -> None:
-            data["sessions"][_token_hash(token)] = {
+            digest = _token_hash(token)
+            if digest in _revoked_list(data):
+                raise SessionError("That sign-in was revoked.")
+            data["sessions"][digest] = {
                 "email": address,
                 "device": device or "Unknown device",
                 "ip": ip or "unknown",
@@ -214,6 +230,7 @@ class SessionBook:
                 if str(row.get("email") or "").strip().lower() == address
             ]
             for key in gone:
+                _deny_token(data, key)
                 data["sessions"].pop(key, None)
             counted["count"] = len(gone)
 
@@ -229,6 +246,8 @@ class SessionBook:
         def change(data: dict) -> None:
             data["everyone_cutoff"] = now.isoformat()
             counted["count"] = len(data["sessions"])
+            for key in list(data["sessions"]):
+                _deny_token(data, key)
 
         self._mutate(change)
         return {"count": counted["count"], "actor": actor, "reason": why}
@@ -263,7 +282,10 @@ class SessionBook:
         return email.strip().lower() in self._read()["disabled"]
 
     def _judge(self, data: dict, token: str, now: datetime, settings: dict) -> tuple[str, dict]:
-        row = (data.get("sessions") or {}).get(_token_hash(token or ""))
+        digest = _token_hash(token or "")
+        if digest and digest in _revoked_list(data):
+            return "revoked", {}
+        row = (data.get("sessions") or {}).get(digest)
         if not row:
             return "missing", {}
         return self._judge_row(data, row, now, settings)
@@ -322,6 +344,9 @@ class SessionBook:
                 data.setdefault("cutoffs", {})
                 data.setdefault("everyone_cutoff", "")
                 data.setdefault("disabled", {})
+                data.setdefault("revoked_tokens", [])
+                if not isinstance(data["revoked_tokens"], list):
+                    data["revoked_tokens"] = []
                 change(data)
                 text = json.dumps(data, indent=2) + "\n"
                 handle.seek(0)

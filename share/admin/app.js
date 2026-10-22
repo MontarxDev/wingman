@@ -226,6 +226,7 @@ function loadHealth() {
     (health.services || []).forEach(function (row) {
       services.appendChild(el("span", row.name + " · " + row.state, "pill " + (row.state || "")));
     });
+    document.getElementById("code-runner-health").textContent = health.code_runner || "";
     const meters = document.getElementById("meters");
     clear(meters);
     const load = (health.cpu_load || []).map(function (item) { return Number(item).toFixed(2); }).join(", ");
@@ -822,6 +823,8 @@ function loadAlerts() {
     document.getElementById("smtp-host").value = result.smtp_host || "";
     document.getElementById("smtp-port").value = result.smtp_port || "587";
     document.getElementById("smtp-security").value = result.smtp_security || "starttls";
+    document.getElementById("smtp-tls-verify").checked = result.smtp_tls_verify !== false;
+    document.getElementById("smtp-ca").value = result.smtp_ca_file || "";
     document.getElementById("smtp-from").value = result.smtp_from || "";
     document.getElementById("smtp-to").value = result.smtp_to || "";
     document.getElementById("smtp-user").value = result.smtp_user || "";
@@ -1212,6 +1215,8 @@ document.getElementById("alerts-save").addEventListener("click", function () {
       smtp_host: document.getElementById("smtp-host").value,
       smtp_port: document.getElementById("smtp-port").value,
       smtp_security: document.getElementById("smtp-security").value,
+      smtp_tls_verify: document.getElementById("smtp-tls-verify").checked,
+      smtp_ca_file: document.getElementById("smtp-ca").value.trim(),
       smtp_from: document.getElementById("smtp-from").value,
       smtp_to: document.getElementById("smtp-to").value,
       smtp_user: document.getElementById("smtp-user").value,
