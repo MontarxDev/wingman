@@ -189,6 +189,66 @@ class IngestNameTests(unittest.TestCase):
             self.assertEqual(renamed["payload"]["filename"], "staff / parking.docx")
 
 
+class PlainTextRetryTests(unittest.TestCase):
+    def test_a_failed_note_is_indexed_from_its_own_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "note.txt"
+            path.write_text("The staff office code is STAFF-CANARY-9421.\n")
+            calls = []
+
+            class Client:
+                def upload_file(self, file_path, display_name):
+                    calls.append(("upload", display_name, file_path))
+                    return {"id": "file-1"}
+
+                def request(self, method, url, payload=None, **kwargs):
+                    calls.append((method, url, payload))
+                    if str(url).endswith("/process/status"):
+                        polls = [item for item in calls if str(item[1]).endswith("/process/status")]
+                        if len(polls) == 1:
+                            return {"status": "failed"}
+                        return {"status": "completed"}
+                    if url == "/api/v1/files/file-1":
+                        return {"id": "file-1", "data": {"error": "The content provided is empty."}}
+                    return {"ok": True}
+
+            with mock.patch("ingest.ingest.gate", return_value="ok"):
+                from ingest.ingest import ingest_file
+
+                ingest_file(Client(), "kb-1", path, "staff / note.txt", "staff", ["staff"])
+            posted = [item for item in calls if item[1] == "/api/v1/retrieval/process/file"]
+            self.assertEqual(len(posted), 1)
+            self.assertEqual(posted[0][2]["file_id"], "file-1")
+            self.assertIn("STAFF-CANARY-9421", posted[0][2]["content"])
+            self.assertTrue(any(str(item[1]).endswith("/file/add") for item in calls))
+
+    def test_a_failed_office_file_keeps_the_extractor_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "note.docx"
+            path.write_bytes(b"not-a-docx")
+            calls = []
+
+            class Client:
+                def upload_file(self, file_path, display_name):
+                    return {"id": "file-2"}
+
+                def request(self, method, url, payload=None, **kwargs):
+                    calls.append((method, url, payload))
+                    if str(url).endswith("/process/status"):
+                        return {"status": "failed"}
+                    if url == "/api/v1/files/file-2":
+                        return {"data": {"error": "This file type requires an external document extractor in slim."}}
+                    return {}
+
+            with mock.patch("ingest.ingest.gate", return_value="ok"):
+                from ingest.ingest import ingest_file
+
+                with self.assertRaises(RuntimeError) as caught:
+                    ingest_file(Client(), "kb-1", path, "staff / note.docx")
+            self.assertIn("external document extractor", str(caught.exception))
+            self.assertFalse(any(item[1] == "/api/v1/retrieval/process/file" for item in calls))
+
+
 class KnowledgeCountTests(unittest.TestCase):
     def test_status_groups_the_drop_folder_index(self):
         with tempfile.TemporaryDirectory() as tmp:

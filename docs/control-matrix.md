@@ -1,6 +1,6 @@
 # Control matrix
 
-Reviewed for a small office that handles sensitive records and wants the shape of FERPA, NIST 800-53 moderate, CIS, and SOC 2 controls. This is an engineering checklist. It is not an attestation.
+Reviewed for a small office that handles sensitive records and wants the shape of FERPA, NIST 800-53 moderate, CIS, and SOC 2 controls. This is an engineering checklist. It is not an attestation. The release-candidate list of what was asked for, and what is still limited, is `docs/requirements-matrix.md`.
 
 Status is **existing** (already shipped before 0.2.6), **built** (glue added in 0.2.6), or **not feasible** (named limit). The test column is a unit test that runs on a developer machine. It is not a live LDAP, Graph, WebSocket, restic, LUKS, or OpenSCAP proof.
 
@@ -133,7 +133,7 @@ Submitted and edited skills, and each connector, are scanned with NVIDIA SkillSp
 
 ## Components 0.2.14
 
-The admin page Updates & Components and `wingman components` list every pinned image, model, connector, library, SkillSpector, faster-whisper, ClamAV, and Wingman itself. Each row shows the installed version, a newer version only when a digest is recorded locally, and the changelog and advisory links. Update and Update all take one restic backup and a database snapshot, pull that digest, verify it, then run health checks and the model self-test. A failed check restores the previous pin. Revert keeps the last three known-good pins and their snapshots. ClamAV signatures are the only automatic update. CI keeps the `.deb` artifact for 3 days and uploads it only for a push to the default branch or a tag. Test: `tests/test_components.py`.
+The admin page Updates & Components and `wingman components` list every pinned image, model, connector, library, SkillSpector, faster-whisper, ClamAV, and Wingman itself. Each row shows the installed version, a newer version only when a digest is recorded locally, and the changelog and advisory links. Update and Update all take one restic backup and a database snapshot, pull that digest, verify it, then run health checks and the model self-test. A failed check restores the previous pin. Revert keeps the last three known-good pins and their snapshots. ClamAV signatures are the only automatic update. CI keeps the `.deb` artifact for 3 days and uploads it on a push to the default branch, a tag, or a version string that contains `rc`. Test: `tests/test_components.py`.
 
 ## Still true after 0.2.6
 

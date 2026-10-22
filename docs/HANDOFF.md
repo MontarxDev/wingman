@@ -1,0 +1,103 @@
+# Wingman 1.0.0-rc1 handoff
+
+This is the package to review before a general release. It is not merged, and it is not a support contract or a compliance attestation. The requirement-by-requirement list is `docs/requirements-matrix.md`. Day-to-day operation is `docs/ADMIN.md`. Staff language is `docs/USER.md`. The one-page install is `docs/QUICKSTART.md`.
+
+Package file: `wingman_1.0.0-rc1_amd64.deb`. The CI artifact keeps that file and `SHA256SUMS` for 3 days on the push whose `VERSION` contains `rc`. Check the hash with `sha256sum -c SHA256SUMS`.
+
+Install:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash
+```
+
+or `sudo apt install ./wingman_1.0.0-rc1_amd64.deb`. The old repository URL `https://github.com/MontarxDev/localdesk-ai` redirects to `https://github.com/MontarxDev/wingman`.
+
+## What is included
+
+- Ubuntu 24.04 installer (one-liner and `.deb` wizard), including Ubuntu derivatives such as Linux Mint 22 (`noble`).
+- Address and domain steps. A hostname can be added later with `sudo wingman domain`.
+- Microsoft Entra ID or on-premises Active Directory over LDAPS, plus group folders. Local break-glass remains for the day the directory is down.
+- Drop folders and Knowledge sources (local folder, SMB, NFS, SharePoint, work or school OneDrive, WebDAV or Nextcloud, S3-compatible storage, optional Google Drive). Remote files are mirrored and scanned before indexing.
+- Per-person Outlook, calendar, and SharePoint through the signed-in work or school account. Personal Outlook.com is not supported. Drafts are optional and are never sent by Wingman.
+- Optional Laya. Ollama, vLLM, or both, with 4-bit weights (GGUF Q4 for Ollama, AWQ or GPTQ for vLLM).
+- A model picked from the machine's CPU, RAM, and GPU, with a self-test that flags a model whose native tool call comes back empty.
+- Plain-English help on each admin choice, including pros and cons.
+- Pinned tools and images. Community sharing and user-published skills, tools, and models stay off.
+- ClamAV from the Ubuntu packages. Signature updates are the only automatic component update.
+- Hash-chained audit log, admin console (force sign-out, disable, workday sessions), skills with approval and SkillSpector, and MCP connections that stay on this server's network.
+- Local office files, meeting notes, mailbox drafts, and spreadsheet analysis.
+- Institution name and colors within the Open WebUI license. The institution logo is not placed beside the Open WebUI logo.
+- CPU-only servers, live install progress, and per-component update and revert.
+
+The Compose project name and the Postgres role stay `localdesk` so existing volumes and database logins do not change. The `localdesk` command still runs and prints a notice that the command is now `wingman`.
+
+## Hardware
+
+The wizard measures the machine and recommends a catalog model. These are planning figures, not a benchmark from your server.
+
+- A few people at a time: Ollama with a 4-bit GGUF model. vLLM is the better chat engine when many people send messages at once and a NVIDIA GPU can hold the weights.
+- No NVIDIA GPU: stay on Ollama. vLLM is not installed. Docling uses the CPU image, which is smaller than the CUDA image and slower on office documents.
+- CPU speed is an estimate from the model size and the core count. A small model (about 1.5B) often answers a short question in several seconds. Around 3B, plan on about a minute. Around 7B to 8B, plan on one to three minutes. Larger than that, a short reply can take several minutes. A GPU is what makes a larger model feel conversational.
+- Under about 12 GB of RAM and no GPU, embeddings use the small `all-minilm` model. Otherwise the installer uses `nomic-embed-text`.
+- The automated installer test uses `qwen2.5:0.5b` on CPU so it can finish on a small runner. That model is not the office recommendation.
+
+Leave a few tens of gigabytes free for images and model weights. The wizard shows a rounded download plan before the large pulls.
+
+## What their Microsoft 365 or directory admin must do
+
+Wingman cannot create these in the tenant for you.
+
+- **Entra ID:** an app registration, the client secret, the tenant id, and the redirect URI `https://<your-domain>/oauth/microsoft/callback`. Group claims must be issued if you want Entra groups to become chat groups. Sign-in is kept only when the Microsoft token says MFA was used.
+- **Active Directory:** LDAPS on port 636, a CA certificate if you want the certificate checked, a read-only bind account, the search base, and the group attribute (usually `memberOf`). The username people type is the `sAMAccountName`.
+- **Microsoft 365 connector:** a work or school tenant, not personal Outlook.com. The default scopes are read (mail, calendar, files, user). Drafts are a separate opt-in (`Mail.ReadWrite`) and still do not send. Each person connects their own account. There is no shared mailbox token on the server.
+- **SharePoint or OneDrive as a knowledge source:** a sync account that can already read the library. Wingman does not copy every SharePoint permission onto each chunk. It grants the directory groups you name.
+- **Role groups** if you want more than the break-glass admin in the console: `Wingman-Admins`, `Wingman-Auditors`, `Wingman-Helpdesk`. Older `LocalDesk-*` names still match.
+
+Wingman cannot reset a directory password or a directory MFA method. Disable here blocks sign-in on this server only.
+
+## Known limits
+
+- Unit tests do not log into a live directory, call Microsoft Graph, open a real websocket, run restic, unlock LUKS, or run OpenSCAP.
+- The CI installer run skips Docling, the code runner, Laya, vLLM, the firewall, the GPU, the capability self-test, ClamAV, Uptime Kuma, and supply downloads. It does install the package, finish the wizard, and check group isolation on a tiny CPU model.
+- `privacy.erase` does not delete chat text stored in Postgres. The result says so.
+- The chat gate cannot close a socket it does not hold. The next request or websocket upgrade is refused.
+- A longer workday token applies inside Open WebUI after that container restarts.
+- Meeting-note speaker labels are not available. Whisper weights are not in the package. The speed line on that page is a planning estimate.
+- The code-runner image is not rebuilt in this package, so a runner built earlier does not gain new Python libraries until that image is replaced.
+- Alert email is written to a local outbox. Wingman does not open an SMTP connection.
+- Firewall and egress scripts are shipped. Applying them is an office step (`WINGMAN_SKIP_EGRESS=1` skips it).
+- The branding license exception (`under_50`, `written_permission`, or `enterprise`) is recorded from what the administrator asserts. This document is not a legal opinion. The binding text is the Open WebUI license shipped with v0.12.3.
+- ClamAV signatures are the only update that runs by itself. Everything else waits for an administrator.
+
+## Support, update, and rollback
+
+Status and logs:
+
+```bash
+sudo wingman status
+sudo wingman logs open-webui
+```
+
+Update one component, or every component that has a recorded digest. Each update takes one restic backup and a database snapshot first. Type the confirmation. `--yes` is the same confirmation on the command line.
+
+```bash
+sudo wingman components
+sudo wingman components check
+sudo wingman components update open-webui --yes
+sudo wingman components update-all --yes
+sudo wingman components revert open-webui --yes
+```
+
+The admin page is **Updates & Components**. Update asks you to type `UPDATE`. Update all asks for `UPDATE ALL`. Revert asks for `REVERT` and returns to the previous known-good pin (three pins are kept). If health checks or the model self-test fail, the pin you were leaving is restored. A failed backup does not pull a new image.
+
+`sudo wingman update` remains the older whole-appliance update. It also wants a backup first.
+
+Roll back the database from a snapshot you already trust:
+
+```bash
+sudo wingman restore /srv/wingman/backups/manual/postgres.sql
+```
+
+The restic repository is `/srv/wingman/restic`. Its password is `RESTIC_PASSWORD` in `/etc/wingman/env` and is not printed. Do not delete `localdesk_*` Docker volumes unless you mean to erase chats and models.
+
+To remove the package without deleting those volumes: `sudo wingman uninstall --yes`.

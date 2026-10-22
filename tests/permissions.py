@@ -43,6 +43,13 @@ def as_list(payload, keys: tuple[str, ...]) -> list:
     return []
 
 
+def _service_logs(service: str) -> str:
+    try:
+        return compose("logs", "--tail", "80", service)
+    except SystemExit as exc:
+        return str(exc)
+
+
 def compose(*args: str) -> str:
     env = parse_env(ENV_PATH.read_text())
     command = ["docker", "compose", "--env-file", str(ENV_PATH), "-f", str(ROOT / "compose" / "docker-compose.yml")]
@@ -99,7 +106,7 @@ def drop_and_wait(client: WebUI) -> dict[str, dict]:
             return found
         join_operator(client)
         time.sleep(5)
-    logs = compose("logs", "--tail", "80", "ingest")
+    logs = _service_logs("ingest") + "\n" + _service_logs("open-webui")
     fail(f"Ingest did not index both folders. Have {list(found)}.\n{logs}")
     return found
 

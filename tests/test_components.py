@@ -83,11 +83,12 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in self.book.list_rows() if row["auto"]], ["clamav-signatures"])
         self.assertFalse(self._row("faster-whisper")["updatable"])
         self.assertFalse(self._row("Monday.com")["updatable"])
-        self.assertEqual(self._row("Wingman")["installed"], "0.2.14")
+        self.assertEqual(self._row("Wingman")["installed"], "1.0.0-rc1")
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         self.assertIn("retention-days: 3", workflow)
         self.assertIn("startsWith(github.ref, 'refs/tags/')", workflow)
         self.assertIn("github.event.repository.default_branch", workflow)
+        self.assertIn("contains(steps.version.outputs.version, 'rc')", workflow)
         self.assertNotIn("sbom.spdx.json", workflow.split("upload-artifact", 1)[1])
 
     def test_check_does_not_contact_a_registry_and_refuses_latest(self):

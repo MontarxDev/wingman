@@ -14,7 +14,11 @@ jobs:
       - name: Shellcheck
         run: shellcheck install.sh scripts/host_setup.sh scripts/egress.sh scripts/promote-env.sh bin/wingman bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm
       - name: Unit tests
-        run: python3 -m unittest discover -s tests -t . -p 'test_*.py'
+        run: |
+          sudo apt-get install -y python3-venv
+          python3 -m venv /tmp/wingman-tests
+          /tmp/wingman-tests/bin/pip install 'python-docx==1.2.0'
+          /tmp/wingman-tests/bin/python -m unittest discover -s tests -t . -p 'test_*.py'
       - name: Install syft
         run: |
           curl -fsSL -o /tmp/syft.tar.gz https://github.com/anchore/syft/releases/download/v1.55.0/syft_1.55.0_linux_amd64.tar.gz
@@ -28,7 +32,7 @@ jobs:
       - name: Require the versioned package
         run: test -f "dist/wingman_${{ steps.version.outputs.version }}_amd64.deb"
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/'))
+        if: github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/') || contains(steps.version.outputs.version, 'rc'))
         with:
           name: wingman-${{ steps.version.outputs.version }}-deb
           retention-days: 3

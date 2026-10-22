@@ -53,6 +53,22 @@ def file_id(payload: dict) -> str:
     return payload["file"]["id"] if "file" in payload else payload["data"]["id"]
 
 
+TEXT_SUFFIXES = {".txt", ".md", ".markdown", ".csv", ".log", ".rst"}
+
+
+def _file_error(client: WebUI, file_id_value: str) -> str:
+    """Open WebUI stores the extractor or embedding error on the file, not on the status poll."""
+    try:
+        detail = client.request("GET", f"/api/v1/files/{file_id_value}")
+    except WebUIError:
+        return ""
+    if not isinstance(detail, dict):
+        return ""
+    data = detail.get("data") if isinstance(detail.get("data"), dict) else {}
+    error = data.get("error") or detail.get("error") or ""
+    return str(error).replace("\n", " ").strip()[:500]
+
+
 def wait_until_processed(client: WebUI, file_id_value: str) -> None:
     deadline = time.time() + 180
     while time.time() < deadline:
@@ -61,7 +77,9 @@ def wait_until_processed(client: WebUI, file_id_value: str) -> None:
         if state in {"completed", "done"}:
             return
         if state in {"failed", "error"}:
-            raise RuntimeError(f"file processing failed: {status}")
+            error = _file_error(client, file_id_value)
+            detail = f" {error}" if error else ""
+            raise RuntimeError(f"file processing failed: {status}.{detail}".rstrip())
         time.sleep(2)
     raise TimeoutError(f"file {file_id_value} was not processed in time")
 
@@ -125,6 +143,13 @@ def _snippet(path: Path) -> str:
         return ""
 
 
+def _plain_text(path: Path) -> str:
+    """UTF-8 text the slim image can index when its own loader marks the file failed."""
+    if path.suffix.lower() not in TEXT_SUFFIXES:
+        return ""
+    return _snippet(path)
+
+
 def ingest_file(
     client: WebUI,
     knowledge_id: str,
@@ -141,7 +166,19 @@ def ingest_file(
         citation = citation_filename(str(relative))
     uploaded = client.upload_file(path, citation)
     uploaded_id = file_id(uploaded)
-    wait_until_processed(client, uploaded_id)
+    try:
+        wait_until_processed(client, uploaded_id)
+    except RuntimeError:
+        text = _plain_text(path)
+        if not text:
+            raise
+        # The built-in loader can fail on a plain note. Send the text we already read.
+        client.request(
+            "POST",
+            "/api/v1/retrieval/process/file",
+            {"file_id": uploaded_id, "content": text},
+        )
+        wait_until_processed(client, uploaded_id)
     client.request("POST", f"/api/v1/knowledge/{knowledge_id}/file/add", {"file_id": uploaded_id})
     if knowledge_name:
         _note_catalog(
