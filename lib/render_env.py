@@ -377,6 +377,11 @@ def render_caddy(env: dict[str, str]) -> str:
 		reverse_proxy ms365:3000
 	}
 """
+    admin_proxy = """	@localdesk_admin path /admin /admin/ /admin/app.js /admin/app.css /admin/api /admin/api/*
+	handle @localdesk_admin {
+		reverse_proxy admin:8080
+	}
+"""
     security = """
 	encode gzip
 	request_body {
@@ -438,7 +443,7 @@ def render_caddy(env: dict[str, str]) -> str:
 
 {domain} {{
 {security}{tls}	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
-{breakglass}{m365}	reverse_proxy open-webui:8080
+{breakglass}{m365}{admin_proxy}	reverse_proxy open-webui:8080
 }}
 """
     return f"""{{
@@ -450,7 +455,7 @@ def render_caddy(env: dict[str, str]) -> str:
 }}
 
 :80 {{
-{security}{breakglass}{m365}	reverse_proxy open-webui:8080
+{security}{breakglass}{m365}{admin_proxy}	reverse_proxy open-webui:8080
 }}
 """
 

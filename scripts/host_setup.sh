@@ -163,6 +163,9 @@ install -d -m 2770 -o root -g localdesk /srv/localdesk/shared /srv/localdesk/bac
 chmod 750 /etc/localdesk
 install -d -m 0700 /srv/localdesk/quarantine /srv/localdesk/audit /srv/localdesk/evidence /etc/localdesk/secrets
 chmod 0700 /srv/localdesk/quarantine /srv/localdesk/audit /srv/localdesk/evidence /etc/localdesk/secrets
+if [[ ! -s /etc/localdesk/secrets/admin-agent.token ]]; then
+  ( umask 077; openssl rand -hex 32 > /etc/localdesk/secrets/admin-agent.token )
+fi
 if [[ "${LOCALDESK_SKIP_SUPPLY:-}" != "1" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam
@@ -187,11 +190,13 @@ if [[ "${LOCALDESK_SKIP_SUPPLY:-}" != "1" ]]; then
     install -m 0644 "$(dirname "$0")/../supply/host/localdesk-egress.service" /etc/systemd/system/localdesk-egress.service
     install -m 0644 "$(dirname "$0")/../supply/host/localdesk-egress.timer" /etc/systemd/system/localdesk-egress.timer
     install -m 0644 "$(dirname "$0")/../supply/host/localdesk-job@.service" /etc/systemd/system/localdesk-job@.service
+    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-admin-agent.service" /etc/systemd/system/localdesk-admin-agent.service
     for timer in freshness identity retention restore advisory backup reboot; do
       install -m 0644 "$(dirname "$0")/../supply/host/localdesk-${timer}.timer" "/etc/systemd/system/localdesk-${timer}.timer"
     done
     systemctl daemon-reload
     systemctl enable --now localdesk-security.timer localdesk-egress.timer || true
+    systemctl enable --now localdesk-admin-agent.service || true
     systemctl enable --now localdesk-freshness.timer localdesk-identity.timer localdesk-retention.timer localdesk-restore.timer localdesk-advisory.timer localdesk-backup.timer localdesk-reboot.timer || true
   fi
 fi

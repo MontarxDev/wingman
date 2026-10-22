@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LocalDesk admin</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body>
+  <section id="login">
+    <h1>LocalDesk admin</h1>
+    <p class="lede">Sign in with your work email, password, and the code from your authenticator. This console is only for the LocalDesk admins group, and the code is required every time.</p>
+    <form id="login-form">
+      <label for="upn">Work email</label>
+      <input id="upn" name="upn" type="email" autocomplete="username" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <label for="totp">Authenticator code</label>
+      <input id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" required>
+      <div class="actions">
+        <button type="submit">Sign in</button>
+      </div>
+    </form>
+    <p id="login-error" class="banner bad" role="alert" hidden></p>
+  </section>
+
+  <div id="app" hidden>
+    <header>
+      <div>
+        <h1>LocalDesk admin</h1>
+        <p class="lede">Health, documents, and the settings that keep this server private.</p>
+      </div>
+      <div class="who">
+        <p id="who" class="note"></p>
+        <button type="button" class="secondary" id="logout">Sign out</button>
+      </div>
+    </header>
+    <nav aria-label="Admin pages">
+      <button type="button" data-page="overview">Overview</button>
+      <button type="button" data-page="antivirus">Antivirus</button>
+      <button type="button" data-page="audit">Audit log</button>
+      <button type="button" data-page="access">Users and access</button>
+      <button type="button" data-page="models">Models and engine</button>
+      <button type="button" data-page="documents">Documents</button>
+      <button type="button" data-page="updates">Updates</button>
+      <button type="button" data-page="backups">Backups</button>
+      <button type="button" data-page="security">Security</button>
+      <button type="button" data-page="alerts">Alerts</button>
+      <button type="button" data-page="settings">Settings</button>
+      <button type="button" data-page="compliance">Compliance</button>
+      <button type="button" data-page="logs">Logs</button>
+    </nav>
+    <div class="shell">
+      <p id="status" class="banner" role="status" hidden></p>
+
+      <section id="page-overview" data-page-panel="overview">
+        <h2 data-help="overview">Overview</h2>
+        <p class="note">Whether each part is running, how busy the computer is, and which alerts need a person.</p>
+        <div class="actions"><button type="button" id="refresh-health">Refresh</button></div>
+        <div id="services" class="card"></div>
+        <div id="meters" class="grid"></div>
+        <div id="alerts"></div>
+      </section>
+
+      <section id="page-antivirus" data-page-panel="antivirus" hidden>
+        <h2>Antivirus</h2>
+        <p id="av-status" class="note"></p>
+        <div class="actions">
+          <button type="button" id="av-update" data-help="av-update">Update signatures now</button>
+          <button type="button" id="av-eicar" class="secondary" data-help="av-eicar">Run the EICAR self-test</button>
+        </div>
+        <h3>Quarantine</h3>
+        <div id="quarantine"></div>
+        <h3>Recent scan events</h3>
+        <div id="av-history"></div>
+      </section>
+
+      <section id="page-audit" data-page-panel="audit" hidden>
+        <h2 data-help="audit-search">Audit log</h2>
+        <div class="row">
+          <div>
+            <label for="audit-user">Person</label>
+            <input id="audit-user" type="text">
+          </div>
+          <div>
+            <label for="audit-action">Action</label>
+            <input id="audit-action" type="text" placeholder="for example av.detected">
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="audit-document">Document</label>
+            <input id="audit-document" type="text">
+          </div>
+          <div class="row">
+            <div>
+              <label for="audit-start">From</label>
+              <input id="audit-start" type="date">
+            </div>
+            <div>
+              <label for="audit-end">To</label>
+              <input id="audit-end" type="date">
+            </div>
+          </div>
+        </div>
+        <div class="actions">
+          <button type="button" id="audit-search">Search</button>
+          <button type="button" class="secondary" id="audit-who" data-help="audit-who">Who accessed this</button>
+          <button type="button" class="secondary" id="audit-csv" data-help="audit-csv">Download CSV</button>
+          <button type="button" class="secondary" id="audit-verify" data-help="audit-verify">Check the log chain</button>
+        </div>
+        <div id="audit-results"></div>
+      </section>
+
+      <section id="page-access" data-page-panel="access" hidden>
+        <h2 data-help="access-save">Users and access</h2>
+        <p class="note">Map a directory group to a document collection. People outside the allowed groups see nothing from that collection.</p>
+        <div id="access-current"></div>
+        <div class="row">
+          <div>
+            <label for="collection">Collection</label>
+            <input id="collection" type="text">
+          </div>
+          <div>
+            <label for="allow-groups">Groups who can use it</label>
+            <input id="allow-groups" type="text" placeholder="Admissions, Finance">
+          </div>
+        </div>
+        <label for="deny-groups">Groups who are blocked even if they are also allowed</label>
+        <input id="deny-groups" type="text">
+        <div class="actions">
+          <button type="button" id="access-add" class="secondary">Add to the map</button>
+          <button type="button" id="access-save" data-help="access-save">Save the map</button>
+        </div>
+        <h3 data-help="access-check">What can this person see?</h3>
+        <label for="check-upn">Work email</label>
+        <input id="check-upn" type="email">
+        <div class="actions"><button type="button" id="access-check" class="secondary">Check</button></div>
+        <div id="access-result"></div>
+        <h3>Directory and sessions</h3>
+        <div class="actions">
+          <button type="button" id="access-sync" class="secondary" data-help="access-sync">Re-check directory membership</button>
+        </div>
+        <label for="disable-upn">Disable this person</label>
+        <input id="disable-upn" type="email">
+        <div class="actions"><button type="button" id="access-disable" class="danger" data-help="access-disable">Disable</button></div>
+        <div id="sessions"></div>
+      </section>
+
+      <section id="page-models" data-page-panel="models" hidden>
+        <h2>Models and engine</h2>
+        <p id="engine-now" class="note"></p>
+        <fieldset>
+          <legend>Chat engine</legend>
+          <label class="check"><input type="radio" name="engine" value="ollama" data-help="ollama"> Ollama</label>
+          <label class="check"><input type="radio" name="engine" value="vllm" data-help="vllm"> vLLM</label>
+          <label class="check"><input type="radio" name="engine" value="both" data-help="both"> Both</label>
+        </fieldset>
+        <div class="actions"><button type="button" id="engine-set">Use this engine</button></div>
+        <div class="actions">
+          <button type="button" id="model-recommend" class="secondary" data-help="model-recommend">Recommend a model</button>
+          <button type="button" id="model-test" class="secondary" data-help="model-test">Record a capability test</button>
+        </div>
+        <pre id="model-report" hidden></pre>
+        <label for="model-name">Catalog model</label>
+        <select id="model-name"></select>
+        <div class="actions">
+          <button type="button" id="model-install" data-help="model-install">Install</button>
+          <button type="button" id="model-remove" class="danger" data-help="model-remove">Remove</button>
+        </div>
+        <div id="gpu"></div>
+      </section>
+
+      <section id="page-documents" data-page-panel="documents" hidden>
+        <h2>Documents</h2>
+        <p class="note">Drop folders, files waiting or failed, and a way to send one file through again.</p>
+        <div id="folders"></div>
+        <label for="reindex-path" data-help="docs-reindex">File to send through again</label>
+        <input id="reindex-path" type="text" placeholder="Admissions/handbook.pdf">
+        <div class="actions"><button type="button" id="docs-reindex">Reindex this file</button></div>
+        <h3>Failures</h3>
+        <div id="doc-failures"></div>
+      </section>
+
+      <section id="page-updates" data-page-panel="updates" hidden>
+        <h2 data-help="updates-apply">Updates</h2>
+        <div id="update-body"></div>
+        <div class="actions"><button type="button" id="updates-apply">Apply with backup</button></div>
+      </section>
+
+      <section id="page-backups" data-page-panel="backups" hidden>
+        <h2>Backups</h2>
+        <div id="backup-body"></div>
+        <div class="actions"><button type="button" id="backups-run" data-help="backups-run">Back up now</button></div>
+        <label for="snapshot">Snapshot name</label>
+        <input id="snapshot" type="text" value="latest">
+        <div class="actions"><button type="button" id="backups-restore" class="danger" data-help="backups-restore">Restore</button></div>
+      </section>
+
+      <section id="page-security" data-page-panel="security" hidden>
+        <h2 data-help="security-posture">Security</h2>
+        <div id="security-body"></div>
+      </section>
+
+      <section id="page-alerts" data-page-panel="alerts" hidden>
+        <h2 data-help="alerts-save">Alerts</h2>
+        <fieldset>
+          <legend>Where alerts go</legend>
+          <label class="check"><input type="radio" name="channel" value="dashboard" data-help="alerts-dashboard"> Dashboard</label>
+          <label class="check"><input type="radio" name="channel" value="smtp" data-help="alerts-smtp"> Email an SMTP relay</label>
+          <label class="check"><input type="radio" name="channel" value="syslog" data-help="alerts-syslog"> Syslog</label>
+        </fieldset>
+        <label for="smtp-host">SMTP relay</label>
+        <input id="smtp-host" type="text" placeholder="mail.example.edu">
+        <label for="syslog-host">Syslog host</label>
+        <input id="syslog-host" type="text" placeholder="logs.example.edu">
+        <div class="actions">
+          <button type="button" id="alerts-save">Save destinations</button>
+          <button type="button" id="alerts-test" class="secondary" data-help="alerts-test">Send a test alert</button>
+        </div>
+      </section>
+
+      <section id="page-settings" data-page-panel="settings" hidden>
+        <h2 data-help="retention-save">Retention and legal hold</h2>
+        <fieldset>
+          <legend>How long chats are kept</legend>
+          <label class="check"><input type="radio" name="chats" value="365" data-help="chats-365"> 365 days</label>
+          <label class="check"><input type="radio" name="chats" value="90" data-help="chats-90"> 90 days</label>
+          <label class="check"><input type="radio" name="chats" value="30" data-help="chats-30"> 30 days</label>
+          <label class="check"><input type="radio" name="chats" value="never" data-help="chats-never"> Keep chats</label>
+        </fieldset>
+        <fieldset>
+          <legend>Audit log</legend>
+          <label class="check"><input type="radio" name="audit-years" value="6" data-help="audit-6"> 6 years</label>
+          <label class="check"><input type="radio" name="audit-years" value="1" data-help="audit-1"> 1 year</label>
+        </fieldset>
+        <label for="audit-years-custom">Or type a number of years (at least 1)</label>
+        <input id="audit-years-custom" type="number" min="1" step="1">
+        <fieldset>
+          <legend>Prompt text in logs</legend>
+          <label class="check"><input type="radio" name="content" value="off" data-help="content-off"> Do not store prompt text</label>
+          <label class="check"><input type="radio" name="content" value="on" data-help="content-on"> Store prompt text</label>
+        </fieldset>
+        <div class="actions"><button type="button" id="retention-save">Save retention</button></div>
+        <h3 data-help="hold-place">Legal hold</h3>
+        <label for="hold-target">Person, group, or collection</label>
+        <input id="hold-target" type="text">
+        <label for="hold-reason">Reason</label>
+        <input id="hold-reason" type="text">
+        <div class="actions">
+          <button type="button" id="hold-place">Place a hold</button>
+          <button type="button" id="hold-release" class="danger" data-help="hold-release">Release the hold</button>
+        </div>
+        <div id="holds"></div>
+      </section>
+
+      <section id="page-compliance" data-page-panel="compliance" hidden>
+        <h2 data-help="evidence-build">Compliance evidence</h2>
+        <p class="note">Build one zip of the policies, the version lock, and the control checklist that is actually on this server.</p>
+        <div class="actions"><button type="button" id="evidence-build">Generate the evidence pack</button></div>
+        <p id="evidence-result" class="note"></p>
+      </section>
+
+      <section id="page-logs" data-page-panel="logs" hidden>
+        <h2 data-help="logs-tail">Logs</h2>
+        <label for="log-service">Service</label>
+        <select id="log-service">
+          <option>caddy</option>
+          <option>open-webui</option>
+          <option>db</option>
+          <option>ollama</option>
+          <option>vllm</option>
+          <option>docling</option>
+          <option>ingest</option>
+          <option>admin</option>
+        </select>
+        <div class="actions"><button type="button" id="logs-tail">Show the latest lines</button></div>
+        <pre id="log-text">Choose a service.</pre>
+      </section>
+    </div>
+  </div>
+
+  <dialog id="confirm">
+    <h2 id="confirm-title">Confirm</h2>
+    <p id="confirm-text"></p>
+    <label for="confirm-input">Type it here</label>
+    <input id="confirm-input" type="text" autocomplete="off">
+    <div class="actions">
+      <button type="button" class="secondary" id="confirm-cancel">Cancel</button>
+      <button type="button" id="confirm-ok" disabled>Confirm</button>
+    </div>
+  </dialog>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

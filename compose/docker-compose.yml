@@ -60,6 +60,30 @@ services:
     networks: [web]
     depends_on:
       - open-webui
+      - admin
+
+  admin:
+    <<: *lockdown
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      PYTHONPATH: /opt/localdesk
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      LOCALDESK_ADMIN_SOCKET: /run/localdesk/admin.sock
+      LOCALDESK_ADMIN_TOKEN_FILE: /run/secrets/admin-agent.token
+    volumes:
+      - ${LOCALDESK_INSTALL_DIR}:/opt/localdesk:ro
+      - ${LOCALDESK_STATE_DIR}/secrets/admin-agent.token:/run/secrets/admin-agent.token:ro
+      - /run/localdesk:/run/localdesk:ro
+    tmpfs:
+      - /tmp
+    command: ["python", "/opt/localdesk/lib/admin/web.py"]
+    mem_limit: 256m
+    pids_limit: 64
+    networks: [web]
 
   db:
     <<: *lockdown

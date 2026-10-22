@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/MontarxDev/localdesk-ai/main/instal
 Or build and install the package (GitHub Releases also attaches `localdesk_<version>_amd64.deb` when a `v*` tag is pushed):
 
 ```bash
-sudo apt install ./localdesk_0.2.0_amd64.deb
+sudo apt install ./localdesk_0.2.1_amd64.deb
 ```
 
 The package prints a one-time setup code and this line:
@@ -38,6 +38,8 @@ sudo localdesk install --config /root/answers.json
 ```
 
 When it finishes, open the printed `http://<server-ip>` address. The break-glass admin password is in `/etc/localdesk/admin-credentials` and is not printed.
+
+Administrators in the `LocalDesk-Admins` group open `https://<server>/admin`. The page asks for the authenticator code as well as the password. A small host agent runs the buttons. The web page itself has no shell and no Docker socket. Every button is written to the audit log, and a destructive button stays disabled until the confirmation word is typed.
 
 To use a hostname and HTTPS later, point a DNS A record at the server and run:
 

@@ -1,0 +1,16 @@
+[Unit]
+Description=LocalDesk admin console agent
+After=network.target
+
+[Service]
+Type=simple
+Environment=PYTHONPATH=/opt/localdesk
+ExecStart=/usr/bin/python3 /opt/localdesk/scripts/admin_agent.py
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=localdesk
+RuntimeDirectoryMode=0750
+WorkingDirectory=/opt/localdesk
+
+[Install]
+WantedBy=multi-user.target
