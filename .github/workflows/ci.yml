@@ -12,7 +12,7 @@ jobs:
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Shellcheck
-        run: shellcheck install.sh scripts/host_setup.sh scripts/egress.sh scripts/promote-env.sh bin/wingman bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm packaging/postrm
+        run: shellcheck install.sh scripts/host_setup.sh scripts/egress.sh scripts/promote-env.sh bin/wingman bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm packaging/postrm sandbox/iptables-legacy
       - name: Unit tests
         run: |
           # Ubuntu 24.04 blocks unprivileged user namespaces. The offline
@@ -24,6 +24,8 @@ jobs:
           python3 -m venv --system-site-packages /tmp/wingman-tests
           /tmp/wingman-tests/bin/pip install 'python-docx==1.2.0'
           /tmp/wingman-tests/bin/python -m unittest discover -s tests -t . -p 'test_*.py'
+      - name: Purge then reinstall over kept volumes
+        run: /tmp/wingman-tests/bin/python -m unittest tests.test_rc5.KeptVolumeReinstallTests.test_purge_then_reinstall_over_kept_volumes
       - name: Browser sign-in
         run: |
           /tmp/wingman-tests/bin/pip install playwright

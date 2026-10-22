@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 UNITS = (
@@ -61,9 +63,37 @@ PURGE_DIRECTORIES = (
 )
 
 
-def remove_purge_files(root: str | Path = "/") -> list[str]:
-    """Delete leftover units and trees. Docker volumes are not touched."""
+def units_to_stop() -> list[str]:
+    """Every unit purge removes. The admin agent is first so it is stopped before its file is deleted."""
+    ordered = ["wingman-admin-agent.service", "localdesk-admin-agent.service"]
+    for name in (*PURGE_UNIT_FILES, *UNITS):
+        if name not in ordered:
+            ordered.append(name)
+    return ordered
+
+
+def preserve_volume_env(root: str | Path = "/") -> bool:
+    """Keep the env file when volumes are kept. A later install reuses its passwords."""
     base = Path(root)
+    source = base / "etc" / "wingman" / "env"
+    if not source.is_file():
+        return False
+    dest = base / "var" / "lib" / "wingman" / "recovery" / "env"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(dest.parent, 0o700)
+    dest.write_bytes(source.read_bytes())
+    os.chmod(dest, 0o600)
+    return True
+
+
+def remove_purge_files(root: str | Path = "/", run=None) -> list[str]:
+    """Stop and disable every unit, then delete the files. Docker volumes are not touched."""
+    runner = run if run is not None else subprocess.run
+    base = Path(root)
+    preserve_volume_env(base)
+    for name in units_to_stop():
+        runner(["systemctl", "stop", name], check=False)
+        runner(["systemctl", "disable", name], check=False)
     removed: list[str] = []
     unit_dir = base / "etc" / "systemd" / "system"
     for name in PURGE_UNIT_FILES:

@@ -117,6 +117,22 @@ class BrowserGateTests(unittest.TestCase):
                 page.locator("#reset-volumes").check()
                 self.assertTrue(page.locator("#reset-volumes").is_checked())
                 self.assertIn("wingman_*", page.locator("#volume-note").inner_text())
+                page.evaluate("document.getElementById('step-progress').hidden = false")
+                page.evaluate(
+                    """() => window.wingmanShowFailure({
+                      error: "Docker volumes from an earlier install are still here. Choose reset or enter the previous admin password.",
+                      failure: {
+                        choice: "volumes",
+                        why: "Choose reset to delete localdesk_* and wingman_* volumes, or enter the previous database password and the previous admin password."
+                      }
+                    })"""
+                )
+                self.assertIn("still waiting on port 8790", page.locator("#wizard-waiting").inner_text())
+                self.assertIn("previous admin password", page.locator("#volume-choice-text").inner_text())
+                page.locator("#volume-keep").click()
+                self.assertTrue(page.locator("#restore-postgres").is_visible())
+                self.assertTrue(page.locator("#restore-admin").is_visible())
+                self.assertIn("start empty", page.locator("#volume-reset").inner_text())
                 browser.close()
         finally:
             front.shutdown()

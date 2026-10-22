@@ -108,7 +108,7 @@ class PurgeReinstallTests(unittest.TestCase):
             admin.mkdir(parents=True)
             (admin / "agent.py").write_text("keep")
             (base / "srv" / "wingman" / "shared").mkdir(parents=True)
-            removed = remove_purge_files(base)
+            removed = remove_purge_files(base, run=lambda *args, **kwargs: None)
             self.assertEqual(list(unit_dir.iterdir()), [])
             self.assertFalse((base / "opt" / "localdesk").exists())
             self.assertFalse((base / "opt" / "wingman" / "lib" / "admin").exists())
@@ -209,7 +209,9 @@ class RunnerAndProxyTests(unittest.TestCase):
         self.assertNotIn("docker.sock", block)
         wrapper = ROOT / "sandbox" / "iptables-legacy"
         text = wrapper.read_text()
-        self.assertIn("exec /usr/sbin/iptables-legacy", text)
+        self.assertIn("iptables-nft", text)
+        self.assertIn("iptables-legacy", text)
+        self.assertIn('exec "$bin"', text)
         self.assertTrue(os.access(wrapper, os.X_OK))
         proxy = compose.split("  oauth2-kuma:", 1)[1].split("  ms365:", 1)[0]
         self.assertIn("oauth2.htpasswd:/etc/oauth2/htpasswd:ro", proxy)
@@ -243,6 +245,8 @@ class RunnerAndProxyTests(unittest.TestCase):
                 self.assertEqual(path.stat().st_mode & 0o777, 0o644)
                 body = path.read_text()
                 self.assertIn("admin@example.edu:", body)
+                self.assertTrue(body.split(":", 1)[1].startswith("$2"))
+                self.assertNotIn("$apr1$", body)
                 self.assertNotIn("not-printed", body)
             finally:
                 setup.subprocess.run = original
@@ -257,7 +261,7 @@ class PackageModeTests(unittest.TestCase):
         env["SOURCE_DATE_EPOCH"] = "1700000000"
         env.pop("WINGMAN_GPG_FINGERPRINT", None)
         env.pop("LOCALDESK_GPG_FINGERPRINT", None)
-        deb = ROOT / "dist" / "wingman_1.0.0-rc4_amd64.deb"
+        deb = ROOT / "dist" / "wingman_1.0.0-rc5_amd64.deb"
         hashes = []
         for umask in ("022", "0002"):
             proc = subprocess.run(

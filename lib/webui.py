@@ -162,6 +162,34 @@ def _user_rows(payload) -> list:
     return []
 
 
+def bcrypt_hash(password: str) -> str:
+    """bcrypt hash for Open WebUI and oauth2-proxy. The plaintext is not returned."""
+    import crypt
+
+    if not hasattr(crypt, "METHOD_BLOWFISH"):
+        raise RuntimeError("This system cannot hash a bcrypt password.")
+    hashed = crypt.crypt(password, crypt.mksalt(crypt.METHOD_BLOWFISH))
+    if not str(hashed).startswith("$2"):
+        raise RuntimeError("The admin gate needs a bcrypt password hash.")
+    if password and password == hashed:
+        raise RuntimeError("Refusing to store the admin password.")
+    return hashed
+
+
+def admin_password_update(email: str, password: str) -> list[str]:
+    """psql argv that sets the Open WebUI auth hash. The plaintext password is not an argument."""
+    from lib.security.chats import psql_argv
+
+    hashed = bcrypt_hash(password)
+    argv = psql_argv(
+        "UPDATE auth SET password = :'wingman_hash' WHERE lower(email) = lower(:'wingman_email')",
+        {"wingman_hash": hashed, "wingman_email": email},
+    )
+    if password and password in argv:
+        raise RuntimeError("The admin password was not passed to the database.")
+    return argv
+
+
 def push_user_password(client, email: str, password: str) -> str:
     """Set an existing chat password with the user update API. Add only a new account."""
     address = email.strip().lower()

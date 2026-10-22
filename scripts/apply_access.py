@@ -22,11 +22,18 @@ from lib.webui import WebUI, WebUIError
 
 def sign_in(client: WebUI) -> None:
     last = None
-    for _ in range(30):
+    for attempt in range(30):
         try:
-            client.signin()
+            client.signin(force=attempt > 0)
             return
-        except (WebUIError, OSError, TimeoutError) as exc:
+        except WebUIError as exc:
+            if exc.status == 401:
+                raise RuntimeError(
+                    "The chat service rejected the admin password stored for this install."
+                ) from None
+            last = exc
+            time.sleep(2)
+        except (OSError, TimeoutError) as exc:
             last = exc
             time.sleep(2)
     raise RuntimeError(f"Open WebUI did not accept the admin sign-in: {last}")

@@ -23,6 +23,17 @@ PAGE = Path(__file__).resolve().parents[1] / "share" / "wizard" / "index.html"
 STATE_DIR = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
 
 
+WAITING_NOTE = "The setup wizard is still waiting on port 8790."
+
+
+def setup_failure_message(text: str) -> str:
+    """A failed install leaves the listener up. Say that, instead of looking stuck."""
+    body = (text or "Install did not finish.").rstrip()
+    if WAITING_NOTE in body:
+        return body
+    return body + "\n" + WAITING_NOTE
+
+
 def stop_setup_listener(server=None, run=None, leave=None) -> None:
     """Disable the setup unit and leave the process. Tests pass leave so this does not exit the suite.
 
@@ -245,7 +256,14 @@ class Handler(BaseHTTPRequestHandler):
                 snap["running"] = updates.get("running", current.get("running", True))
                 snap["result"] = updates.get("result", current.get("result"))
                 failure = tracker.failure
-                snap["error"] = updates.get("error", failure["text"] if failure else current.get("error") or "")
+                if "error" in updates:
+                    snap["error"] = updates["error"]
+                elif current.get("error"):
+                    snap["error"] = current["error"]
+                elif failure:
+                    snap["error"] = failure["text"]
+                else:
+                    snap["error"] = ""
                 snap["failure"] = failure
                 state.progress = snap
 
@@ -260,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                     stop_setup_listener(self.server)
             except Exception as exc:
                 info = tracker.failure or tracker.fail(exc)
-                publish(error=info["text"], done=True, running=False)
+                publish(error=setup_failure_message(info["text"]), done=True, running=False)
             finally:
                 tracker.close()
                 publish(running=False)

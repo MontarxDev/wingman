@@ -69,6 +69,7 @@
     .banner { border-radius: 10px; padding: 0.7rem 0.8rem; margin: 0.6rem 0; }
     .banner.ok { background: #e7f4ec; color: var(--ok); }
     .banner.bad { background: #fdecec; color: var(--bad); }
+    #progress-error, #volume-choice-text, #wizard-waiting { white-space: pre-wrap; }
     pre {
       white-space: pre-wrap; background: #1c1915; color: #f4f1ea;
       border-radius: 10px; padding: 0.8rem; min-height: 8rem; max-height: 12rem; overflow: auto;
@@ -432,7 +433,7 @@
       <div class="guide" data-guide="review"></div>
       <dl id="review"></dl>
       <label class="check"><input type="checkbox" id="reset-volumes"> Delete existing localdesk_* and wingman_* Docker volumes and start empty. This removes the previous database and chats.</label>
-      <p class="note" id="volume-note">If Docker volumes from an earlier install are still present, they keep the previous database password. Leave this unchecked to reuse a saved password. Install stops if that password is gone, instead of inventing a new one. Checking reset deletes localdesk_* and wingman_* volumes.</p>
+      <p class="note" id="volume-note">If Docker volumes from an earlier install are still present, they keep the previous database password and the previous admin password. Leave this unchecked to reuse a saved password. If that file is gone, install stops and lets you delete localdesk_* and wingman_* volumes or type the previous passwords. Checking reset deletes those volumes.</p>
       <h3 class="quiet">Security checks</h3>
       <p class="note" id="security-note">Image scans and advisory notes appear here after the first weekly check.</p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button id="install" type="button">Install</button></div>
@@ -456,6 +457,22 @@
       </div>
       <pre id="log" role="log" aria-live="polite"></pre>
       <p id="progress-error" class="banner bad" hidden></p>
+      <p id="wizard-waiting" class="note" hidden>The setup wizard is still waiting on port 8790. You can try again from this page.</p>
+      <div id="volume-choice" hidden>
+        <p id="volume-choice-text" class="banner bad"></p>
+        <div class="actions">
+          <button type="button" id="volume-reset">Delete localdesk_* and wingman_* volumes and start empty</button>
+          <button type="button" class="secondary" id="volume-keep">Keep the volumes and enter the previous passwords</button>
+        </div>
+        <div id="volume-restore" hidden>
+          <label for="restore-postgres">Previous database password</label>
+          <input id="restore-postgres" type="password" autocomplete="new-password">
+          <label for="restore-admin">Previous admin password</label>
+          <input id="restore-admin" type="password" autocomplete="new-password">
+          <p class="note">These passwords are sent only to this setup page. They are not printed in the log.</p>
+          <div class="actions"><button type="button" id="volume-restore-go">Continue with these passwords</button></div>
+        </div>
+      </div>
     </section>
 
     <section id="step-done" hidden>
@@ -739,7 +756,9 @@
         idle_minutes: picked("idle-minutes") || "60",
         grace_minutes: picked("grace-minutes") || "15",
         branding: collectBrand(),
-        reset_volumes: $("reset-volumes").checked
+        reset_volumes: $("reset-volumes").checked,
+        restore_postgres_password: $("restore-postgres") ? $("restore-postgres").value : "",
+        restore_admin_password: $("restore-admin") ? $("restore-admin").value : ""
       };
     }
 
@@ -1052,32 +1071,99 @@
       $("log").scrollTop = $("log").scrollHeight;
     }
 
-    $("install").addEventListener("click", async () => {
+    let installTimer = null;
+
+    function showFailure(progress) {
+      banner($("progress-error"), false, progress.error || "");
+      $("wizard-waiting").hidden = false;
+      const failure = progress.failure || {};
+      if (failure.choice === "volumes") {
+        $("volume-choice").hidden = false;
+        $("volume-choice-text").textContent = failure.why || progress.error || "";
+      } else {
+        $("volume-choice").hidden = true;
+      }
+    }
+
+    async function startInstall(payload) {
+      if (installTimer) {
+        clearInterval(installTimer);
+        installTimer = null;
+      }
       $("install").disabled = true;
+      $("volume-choice").hidden = true;
+      $("volume-restore").hidden = true;
+      $("wizard-waiting").hidden = true;
+      $("progress-error").hidden = true;
       show("step-progress");
-      await api("/api/install", collect());
-      const timer = setInterval(async () => {
-        const progress = await api("/api/progress");
-        paintProgress(progress);
-        if (!progress.done) return;
-        clearInterval(timer);
-        if (progress.error) {
-          banner($("progress-error"), false, progress.error);
+      await api("/api/install", payload);
+      installTimer = setInterval(async () => {
+        try {
+          const progress = await api("/api/progress");
+          paintProgress(progress);
+          if (!progress.done) return;
+          clearInterval(installTimer);
+          installTimer = null;
+          if (progress.error) {
+            showFailure(progress);
+            $("install").disabled = false;
+            return;
+          }
+          const result = progress.result || {};
+          $("done-url").textContent = result.url || "";
+          $("done-url").href = result.url || "";
+          $("done-ip").textContent = result.ip || "";
+          $("done-admin").textContent = result.admin_email || "";
+          $("done-creds").textContent = result.credentials_file || "";
+          $("done-domain").textContent = result.domain_help || "";
+          show("step-done");
+        } catch (error) {
+          clearInterval(installTimer);
+          installTimer = null;
+          banner($("progress-error"), false, error.message);
+          $("wizard-waiting").hidden = false;
           $("install").disabled = false;
-          return;
         }
-        const result = progress.result;
-        $("done-url").textContent = result.url;
-        $("done-url").href = result.url;
-        $("done-ip").textContent = result.ip;
-        $("done-admin").textContent = result.admin_email;
-        $("done-creds").textContent = result.credentials_file;
-        $("done-domain").textContent = result.domain_help;
-        show("step-done");
       }, 1000);
+    }
+
+    $("install").addEventListener("click", async () => {
+      try {
+        await startInstall(collect());
+      } catch (error) {
+        banner($("progress-error"), false, error.message);
+        $("wizard-waiting").hidden = false;
+        $("install").disabled = false;
+      }
+    });
+    $("volume-reset").addEventListener("click", async () => {
+      $("reset-volumes").checked = true;
+      $("restore-postgres").value = "";
+      $("restore-admin").value = "";
+      try {
+        await startInstall(collect());
+      } catch (error) {
+        banner($("progress-error"), false, error.message);
+        $("wizard-waiting").hidden = false;
+        $("install").disabled = false;
+      }
+    });
+    $("volume-keep").addEventListener("click", () => {
+      $("volume-restore").hidden = false;
+    });
+    $("volume-restore-go").addEventListener("click", async () => {
+      $("reset-volumes").checked = false;
+      try {
+        await startInstall(collect());
+      } catch (error) {
+        banner($("progress-error"), false, error.message);
+        $("wizard-waiting").hidden = false;
+        $("install").disabled = false;
+      }
     });
 
     window.wingmanPaintProgress = paintProgress;
+    window.wingmanShowFailure = showFailure;
     window.localdeskPaintProgress = paintProgress;
     api("/api/meta").then((meta) => {
       mode = meta.mode;

@@ -7,12 +7,13 @@ if [[ "${1:-}" != "purge" ]]; then
 fi
 
 units=(
+  wingman-admin-agent.service
+  localdesk-admin-agent.service
   wingman-security.service
   wingman-security.timer
   wingman-egress.service
   wingman-egress.timer
   wingman-job@.service
-  wingman-admin-agent.service
   wingman-sources.service
   wingman-sources.timer
   wingman-freshness.timer
@@ -24,14 +25,23 @@ units=(
   wingman-reboot.timer
   localdesk-job@.service
   wingman-setup.service
-  wingman-admin-agent.service
   localdesk-setup.service
-  localdesk-admin-agent.service
 )
 
-if command -v systemctl >/dev/null 2>&1; then
-  systemctl disable --now "${units[@]}" || true
+# Volumes stay. Keep the env that holds their passwords before the state dir is removed.
+if [[ -f /etc/wingman/env ]]; then
+  install -d -m 0700 /var/lib/wingman/recovery
+  install -m 0600 /etc/wingman/env /var/lib/wingman/recovery/env
 fi
+
+# Stop and disable one unit at a time. One systemctl command stops at a bad
+# template name and would delete the admin agent while it is still running.
+for unit in "${units[@]}"; do
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl stop "${unit}" || true
+    systemctl disable "${unit}" || true
+  fi
+done
 
 for unit in "${units[@]}"; do
   rm -f "/etc/systemd/system/${unit}"

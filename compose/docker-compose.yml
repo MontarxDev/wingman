@@ -345,7 +345,7 @@ services:
       - SETGID
       - SETUID
       # The entrypoint installs a deny-all OUTPUT rule, then capsh drops NET_ADMIN.
-      # gVisor has no nftables, so the image iptables (nft) exits before that rule.
+      # The mounted wrapper probes nft and legacy, and exits 0 when neither filter table exists.
       - NET_ADMIN
       - SETPCAP
     # gVisor wraps this runner. The root stays read-only; the workspace is a tmpfs.
@@ -368,7 +368,7 @@ services:
       XDG_CACHE_HOME: /tmp
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONPYCACHEPREFIX: /tmp
-    # Replace the nft iptables frontend. The legacy binary is already in the image.
+    # Probe nft or legacy at runtime. Both binaries are already in the image.
     # OPEN_TERMINAL_ALLOWED_DOMAINS stays empty, so the entrypoint still denies outbound.
     volumes:
       - ${WINGMAN_INSTALL_DIR}/sandbox/iptables-legacy:/usr/sbin/iptables:ro

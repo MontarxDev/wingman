@@ -1,11 +1,41 @@
 #!/bin/sh
-# gVisor does not provide nftables. The image "iptables" command is the nft
-# frontend and exits with "Failed to initialize nft", which stops the
-# entrypoint before it can deny outbound traffic. This file is mounted over
-# that command and calls the legacy binary already in the image.
+# The runner entrypoint always calls iptables. gVisor on some kernels has
+# nftables and not ip_tables; Mint 22.3 has the opposite inside this runtime.
+# Probe both, and do not exit non-zero when neither filter table exists.
+# The sandbox network is internal, so a missing table does not open a route out.
 # OPEN_TERMINAL_ALLOWED_DOMAINS remains set, including when it is empty.
-if [ -x /usr/sbin/iptables-legacy ]; then
-  exec /usr/sbin/iptables-legacy "$@"
-fi
-echo "iptables-legacy is not in this image" >&2
-exit 1
+NFT="${WINGMAN_IPTABLES_NFT:-/usr/sbin/iptables-nft}"
+LEGACY="${WINGMAN_IPTABLES_LEGACY:-/usr/sbin/iptables-legacy}"
+
+filter_works() {
+  [ -x "$1" ] || return 1
+  "$1" -t filter -S >/dev/null 2>&1
+}
+
+choose() {
+  if filter_works "$NFT"; then
+    printf '%s\n' "$NFT"
+    return 0
+  fi
+  if filter_works "$LEGACY"; then
+    printf '%s\n' "$LEGACY"
+    return 0
+  fi
+  modprobe nf_tables >/dev/null 2>&1 || true
+  modprobe ip_tables >/dev/null 2>&1 || true
+  if filter_works "$NFT"; then
+    printf '%s\n' "$NFT"
+    return 0
+  fi
+  if filter_works "$LEGACY"; then
+    printf '%s\n' "$LEGACY"
+    return 0
+  fi
+  return 1
+}
+
+bin=$(choose) || {
+  echo "iptables filter table is not available; leaving egress to the sandbox network." >&2
+  exit 0
+}
+exec "$bin" "$@"

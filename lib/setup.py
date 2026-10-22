@@ -516,16 +516,13 @@ def download_plan_lines(env: dict, *, gpu: bool) -> list[str]:
 def _write_htpasswd(env: dict) -> None:
     password = env.get("WEBUI_ADMIN_PASSWORD") or ""
     email = env.get("WEBUI_ADMIN_EMAIL") or "admin"
-    completed = subprocess.run(
-        ["openssl", "passwd", "-apr1", "-stdin"],
-        input=password.encode(),
-        capture_output=True,
-        check=False,
-    )
-    if completed.returncode != 0 or not completed.stdout.strip():
+    from lib.webui import bcrypt_hash
+
+    hashed = bcrypt_hash(password)
+    if password and password in hashed:
         raise RuntimeError("Could not hash the admin password for the local admin gate.")
     path = STATE / "oauth2.htpasswd"
-    path.write_text(f"{email}:{completed.stdout.decode().strip()}\n")
+    path.write_text(f"{email}:{hashed}\n")
     # oauth2-proxy runs as a non-root user and reads this mount. Mode 0644 is
     # required inside the container. /etc/wingman stays mode 0750, so other
     # accounts on the host still cannot open the file.
@@ -643,6 +640,21 @@ def _apply(raw: dict, log=log_print) -> dict:
             log("Warning: " + warning)
         elif plan.get("model_why"):
             log(plan["model_why"])
+    from lib.volumes import _wants_reset, database_volumes, list_kept_volumes, load_kept_env, reconcile_database
+
+    existing = load_kept_env(STATE)
+    try:
+        volumes = list_kept_volumes()
+    except OSError:
+        volumes = []
+    existing = reconcile_database(
+        existing,
+        volumes,
+        answers.get("reset_volumes"),
+        restore_password=answers.get("restore_postgres_password") or "",
+        restore_admin=answers.get("restore_admin_password") or "",
+    )
+    kept_database = bool(database_volumes(volumes)) and not _wants_reset(answers.get("reset_volumes"))
     if hasattr(log, "set_steps"):
         log.set_steps(install_steps(answers))
         log.pull_only = bool(answers.get("pull_only"))
@@ -661,14 +673,6 @@ def _apply(raw: dict, log=log_print) -> dict:
     elif not cert.exists():
         cert.write_text("")
     cert.chmod(0o600)
-    existing = parse_env((STATE / "env").read_text()) if (STATE / "env").exists() else {}
-    from lib.volumes import list_kept_volumes, reconcile_database
-
-    try:
-        volumes = list_kept_volumes()
-    except OSError:
-        volumes = []
-    existing = reconcile_database(existing, volumes, answers.get("reset_volumes"))
     versions = load_versions(VERSIONS)
     if not answers.get("domain") and not answers.get("webui_url"):
         answers["webui_url"] = f"http://{lan_ip()}"
@@ -835,6 +839,17 @@ def _apply(raw: dict, log=log_print) -> dict:
         _capability_check(env, log)
     if hasattr(log, "begin"):
         log.begin("access")
+    if kept_database:
+        log("Updating the admin password stored in the existing database.")
+    from lib.webui import admin_password_update
+
+    password_argv = admin_password_update(env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    updated = _compose(env, log, "exec", "-T", "db", *password_argv, check=False)
+    if kept_database and updated != 0:
+        raise RuntimeError(
+            "The database still has the previous admin password, and it was not updated. "
+            "Chat sign-in would fail. Enter the previous database password, or choose reset."
+        )
     log("Restricting models to the selected groups.")
     _run(["python3", str(ROOT / "scripts" / "apply_access.py")], log, env={**os.environ, "WINGMAN_ENV": str(env_path), "WINGMAN_WEBUI": "http://127.0.0.1"})
     _close_setup_port()

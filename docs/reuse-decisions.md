@@ -90,4 +90,4 @@ The product name is Wingman. The repository is [https://github.com/MontarxDev/wi
 - The external Docker network stays `localdesk_web`.
 - restic snapshots stay tagged `localdesk`, so older backups remain in the same set.
 - Saved connection tokens and source secrets keep the `localdesk-connection` and `localdesk-source` associated data, so ciphertext from an earlier install still opens.
-- `wingman uninstall --purge` tells the operator to remove `localdesk_*` and `wingman_*` volumes by hand. It does not delete them. A later install reuses the saved database password or stops until reset is chosen.
+- `wingman uninstall --purge` tells the operator to remove `localdesk_*` and `wingman_*` volumes by hand. It does not delete them. It stops each unit before deleting the unit file and keeps a copy of the env file at `/var/lib/wingman/recovery/env`. A later install reuses that database password, or stops and asks for a reset or the previous passwords.

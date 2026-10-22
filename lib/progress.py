@@ -122,6 +122,8 @@ def parse_transfer(line: str) -> dict | None:
 
 def plain_why(exc: BaseException, step_name: str) -> str:
     text = " ".join(str(exc).split())
+    if getattr(exc, "choice", "") == "volumes" and text:
+        return text
     low = text.lower()
     if any(word in low for word in ("password=", "client_secret", "secret_key", "token=")):
         return "A required command stopped. The detail was withheld because it looked like a secret."
@@ -279,6 +281,9 @@ class InstallLog:
             "retry": retry,
             "text": text,
         }
+        choice = getattr(exc, "choice", "") or ""
+        if choice:
+            info["choice"] = choice
         with self._lock:
             self.failure = info
         self._stop.set()
