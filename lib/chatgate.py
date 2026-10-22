@@ -27,6 +27,8 @@ from lib.retrieval import (
 )
 from lib.security.controls import totp_code
 from lib.reuse import dlp_labels
+from lib.skills import SkillError, create as create_skill
+from lib.skills import list_visible, submit as submit_skill, update as update_skill, use as use_skill, write_notice
 from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
 from lib.security.lockout import locked, note_failure, note_success
 from lib.security.ratelimit import RateWindow
@@ -45,7 +47,22 @@ REVOKED_SESSION = "An administrator signed this session out."
 IDLE_SESSION = "This session was idle too long. Sign in again."
 WORKDAY_SESSION = "This session reached the workday limit. Sign in again."
 LOCKED_ACCOUNT = "This account is locked after several refused sign-ins. Try again in 15 minutes."
+_SKILL_PAGES = {
+    "/localdesk/skills": ("index.html", "text/html; charset=utf-8"),
+    "/localdesk/skills/": ("index.html", "text/html; charset=utf-8"),
+    "/localdesk/skills/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/localdesk/skills/app.css": ("app.css", "text/css; charset=utf-8"),
+}
 LOCKDOWN = "Ordinary sign-in is stopped. The break-glass account on this server is still accepted."
+
+
+def _skill_flags(payload: dict) -> dict:
+    return {
+        "tools": bool(payload.get("tools")),
+        "code": bool(payload.get("code")),
+        "web": bool(payload.get("web")),
+        "connectors": bool(payload.get("connectors")),
+    }
 
 
 def _read_json(path: Path) -> dict:
@@ -221,6 +238,8 @@ class Gate:
 
     def serve(self, method: str, path: str, headers: dict, body: bytes, client: str = "") -> tuple[int, list[tuple[str, str]], bytes]:
         target = path.split("?", 1)[0]
+        if method == "GET" and target in _SKILL_PAGES:
+            return self._skill_file(target)
         if target not in {"/health", "/healthz"} and client and not self.rates.allow(client, self.clock()):
             self._note("refused: rate limit")
             return self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."})
@@ -242,6 +261,8 @@ class Gate:
         if self._locked_down() and not self._break_glass(email):
             self._note(f"refused {method} {target}: lockdown")
             return self._json(403, {"detail": LOCKDOWN})
+        if target.startswith("/api/localdesk/skills"):
+            return self._skill_api(method, user, body)
         if action == "pause" and (self._content_path(target) or self._upgrade(headers)):
             self._note(f"paused {method} {target}: directory unreachable")
             return self._pause()
@@ -577,9 +598,72 @@ class Gate:
         except OSError:
             self._note(f"audit skipped for {event}")
 
+    def _skill_file(self, target: str):
+        name, content_type = _SKILL_PAGES[target]
+        path = Path(__file__).resolve().parents[1] / "share" / "skills" / name
+        if not path.is_file():
+            return self._json(404, {"detail": "That page is not on this server."})
+        return 200, [("Content-Type", content_type)], path.read_bytes()
+
+    def _skill_api(self, method: str, user: dict, body: bytes):
+        email = str(user.get("email") or "")
+        groups = list(user.get("groups") or [])
+        path = self.sessions_path.parent / "skills.json"
+        notices = self.sessions_path.parent / "skill-notifications.jsonl"
+        try:
+            payload = json.loads(body.decode() or "{}") if method == "POST" else {}
+        except json.JSONDecodeError:
+            return self._json(400, {"detail": "That skill was not understood."})
+        if not isinstance(payload, dict):
+            return self._json(400, {"detail": "That skill was not understood."})
+        try:
+            if method == "GET":
+                result = {"skills": list_visible(path, email, groups), "grants": []}
+            elif method == "POST" and payload.get("action") == "submit":
+                result = submit_skill(
+                    path,
+                    str(payload.get("id") or ""),
+                    email,
+                    str(payload.get("scope") or ""),
+                    str(payload.get("group") or ""),
+                    groups,
+                    self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", ""),
+                    self.clock(),
+                )
+                write_notice(notices, result.get("notify") or [], result["id"], "A skill is waiting for approval.")
+                self._audit("skills.submit", {"user": email, "skill_id": result["id"], "scope": result.get("scope"), "group": result.get("group"), "outcome": "pending"})
+            elif method == "POST" and payload.get("action") == "update":
+                result = update_skill(
+                    path,
+                    str(payload.get("id") or ""),
+                    email,
+                    str(payload.get("title") or ""),
+                    str(payload.get("body") or ""),
+                    _skill_flags(payload),
+                    self.clock(),
+                )
+            elif method == "POST" and payload.get("action") == "use":
+                result = use_skill(path, str(payload.get("id") or ""), email, groups, self.clock())
+                self._audit("skills.use", {"user": email, "skill_id": result["id"], "version": result["version"], "outcome": "ok", "grants": []})
+            elif method == "POST":
+                result = create_skill(path, email, str(payload.get("title") or ""), str(payload.get("body") or ""), _skill_flags(payload), self.clock())
+                self._audit("skills.create", {"user": email, "skill_id": result["id"], "outcome": "personal"})
+            else:
+                return self._json(405, {"detail": "That skill action is not available."})
+        except SkillError as exc:
+            return self._json(400, {"detail": str(exc)})
+        return self._json(200, result)
+
     def _bearer(self, headers: dict) -> str:
         header = self._header(headers, "authorization")
-        return header.removeprefix("Bearer ").strip()
+        token = header.removeprefix("Bearer ").strip()
+        if token:
+            return token
+        for part in self._header(headers, "cookie").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == "token" and value:
+                return value
+        return ""
 
     def _header(self, headers: dict, name: str) -> str:
         for key, value in headers.items():

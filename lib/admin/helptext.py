@@ -713,6 +713,83 @@ ADMIN_HELP: tuple[Help, ...] = (
             "This does not replace the audit log. The audit log stays on this server.",
         ),
     ),
+    _help(
+        "skills-pending",
+        "Skills waiting for approval",
+        "Shows instructions people asked to share. You see the proposed text beside the copy that is already shared, plus any risk notes.",
+        (
+            "A team lead can approve a plain writing workflow for their own group.",
+            "A skill that calls a tool or an outside address waits for an administrator.",
+            "The shared copy stays in place until you approve a later edit.",
+        ),
+        (
+            "A long instruction still needs a person to read it before approval.",
+            "The risk notes are pattern checks, not a guarantee that the text is safe.",
+            "Rejecting the first submission keeps the skill private to its author.",
+        ),
+        recommended=True,
+    ),
+    _help(
+        "skills-library",
+        "Shared skill library",
+        "Lists skills that are currently shared, with the owner, the group, the version, and how often people have used them.",
+        (
+            "You can see which group a skill belongs to without opening the chat.",
+            "The use count shows whether anyone is still relying on it.",
+            "An unshare takes the skill away from the group immediately.",
+        ),
+        (
+            "The library does not include private skills that were never submitted.",
+            "An old version stays visible until an edit is approved or you unshare it.",
+            "Usage counts how many times someone opened the skill, not whether the answer was good.",
+        ),
+    ),
+    _help(
+        "skills-notices",
+        "Approval notices",
+        "Lists the people told about a submission or a decision. The notice is stored on this server.",
+        (
+            "A team lead can see that they were named when a group skill was submitted.",
+            "The notice names the skill id and does not copy the instruction text.",
+            "The same line is available if you export the audit later.",
+        ),
+        (
+            "This page does not send mail by itself. Mail still depends on the alert channel you configured.",
+            "A team lead who was removed still has an old notice in the list.",
+            "The list is the latest notices, not a full history of every year.",
+        ),
+    ),
+    _help(
+        "skills-approvers",
+        "Skill approvers for a group",
+        "Names the team leads who may approve a plain skill for one group. An administrator can still approve, and can take that permission away.",
+        (
+            "A department lead can approve writing workflows without a central administrator.",
+            "The lead is limited to the group you type here.",
+            "You can clear the list by saving the group with no email addresses.",
+        ),
+        (
+            "A team lead cannot approve an organization-wide skill.",
+            "A team lead cannot approve a skill that uses tools, search, code, or an outside address.",
+            "Saving the list needs the authenticator code and the group name typed again.",
+        ),
+        recommended=True,
+    ),
+    _help(
+        "skills-approvers-save",
+        "Save skill approvers",
+        "Replaces the team-lead list for the group you named. Type that group name to confirm, and enter a current authenticator code.",
+        (
+            "The new list takes effect the next time that person opens the Skills page.",
+            "People who are not on the list lose the approval action.",
+            "Administrators keep approval even when this list is empty.",
+        ),
+        (
+            "A typo in the email means that person cannot approve until you correct it.",
+            "The group name has to match the directory group exactly.",
+            "This does not create an account. The person still signs in with the directory.",
+        ),
+    ),
 )
 
 

@@ -39,11 +39,33 @@ from lib.security.controls import (
     write_checklist_csv,
 )
 from lib.security.malware import IngestBlocked, gate, signature_status
+from lib.skills import SKILL_APPROVER_GROUP, SkillError, approver_groups as skill_approver_groups
+from lib.skills import decide as skill_decide
+from lib.skills import get_approvers as skill_get_approvers
+from lib.skills import history as skill_history
+from lib.skills import library as skill_library
+from lib.skills import pending_for as skill_pending
+from lib.skills import read_notices, revoke as skill_revoke
+from lib.skills import set_approvers as skill_set_approvers
+from lib.skills import write_notice
 
 ADMIN_GROUP = "LocalDesk-Admins"
 AUDITOR_GROUP = "LocalDesk-Auditors"
 HELPDESK_GROUP = "LocalDesk-Helpdesk"
 ROLE_GROUPS = (ADMIN_GROUP, AUDITOR_GROUP, HELPDESK_GROUP)
+SKILL_REVIEW_COMMANDS = frozenset(
+    {
+        "skills.pending",
+        "skills.library",
+        "skills.preview",
+        "skills.history",
+        "skills.notices",
+        "skills.approve",
+        "skills.reject",
+        "skills.changes",
+        "skills.approvers.get",
+    }
+)
 READ_COMMANDS = frozenset(
     {
         "health",
@@ -67,6 +89,12 @@ READ_COMMANDS = frozenset(
         "access.policy",
         "access.check",
         "privacy.export",
+        "skills.pending",
+        "skills.library",
+        "skills.preview",
+        "skills.history",
+        "skills.notices",
+        "skills.approvers.get",
     }
 )
 HELPDESK_COMMANDS = READ_COMMANDS | frozenset(
@@ -101,6 +129,8 @@ REAUTH = frozenset(
         "sources.remove",
         "alerts.save",
         "privacy.erase",
+        "skills.revoke",
+        "skills.approvers.save",
     }
 )
 SERVICES = ("caddy", "chat-gate", "open-webui", "db", "ollama", "vllm", "docling", "ingest", "admin")
@@ -216,6 +246,17 @@ class AdminAgent:
             "evidence.build": self.evidence_build,
             "privacy.export": self.privacy_export,
             "privacy.erase": self.privacy_erase,
+            "skills.pending": self.skills_pending,
+            "skills.library": self.skills_library,
+            "skills.preview": self.skills_preview,
+            "skills.history": self.skills_history,
+            "skills.notices": self.skills_notices,
+            "skills.approve": self.skills_approve,
+            "skills.reject": self.skills_reject,
+            "skills.changes": self.skills_changes,
+            "skills.revoke": self.skills_revoke,
+            "skills.approvers.get": self.skills_approvers_get,
+            "skills.approvers.save": self.skills_approvers_save,
             "logs.tail": self.logs_tail,
             "auth.login": self.auth_login,
             "auth.logout": self.auth_logout,
@@ -314,19 +355,39 @@ class AdminAgent:
             raise AgentError("Sign in again. This admin session is missing or expired.")
         if record.get("expires", "") < _now():
             raise AgentError("Sign in again. This admin session has expired.")
-        if not set(record.get("groups") or []) & set(ROLE_GROUPS):
-            raise AgentError("This console is for LocalDesk admins, auditors, or helpdesk.")
+        groups = set(record.get("groups") or [])
+        if not (groups & set(ROLE_GROUPS) or self._is_skill_approver(record.get("upn", ""))):
+            raise AgentError("This console is for LocalDesk admins, auditors, helpdesk, or a skill approver.")
         if not record.get("mfa"):
             raise AgentError("Multi-factor authentication is required.")
         return record["upn"]
 
     def _allow(self, session: str | None, command: str) -> None:
-        groups = set((self._sessions().get(session or "") or {}).get("groups") or [])
+        record = self._sessions().get(session or "") or {}
+        groups = set(record.get("groups") or [])
         if ADMIN_GROUP in groups:
             return
-        allowed = HELPDESK_COMMANDS if HELPDESK_GROUP in groups else READ_COMMANDS
+        allowed: set[str] = set()
+        if HELPDESK_GROUP in groups:
+            allowed |= set(HELPDESK_COMMANDS)
+        elif groups & set(ROLE_GROUPS):
+            allowed |= set(READ_COMMANDS)
+        if self._is_skill_approver(str(record.get("upn") or "")):
+            allowed |= set(SKILL_REVIEW_COMMANDS)
         if command not in allowed:
             raise AgentError("That action is not available for this role.")
+
+    def _is_skill_approver(self, email: str) -> bool:
+        return bool(skill_approver_groups(self._skills_path(), email))
+
+    def _skills_path(self) -> Path:
+        return self.state / "runtime" / "skills.json"
+
+    def _skill_call(self, action):
+        try:
+            return action()
+        except SkillError as exc:
+            raise AgentError(str(exc)) from exc
 
     def _reauth(self, args: dict, actor: str) -> None:
         code = str(args.get("totp") or "").strip()
@@ -418,8 +479,11 @@ class AdminAgent:
         amr = [str(item).lower() for item in payload.get("amr") or []]
         upn = str(payload.get("upn", "")).strip().lower()
         if not set(groups) & set(ROLE_GROUPS):
-            self._audit("auth.fail", {"actor": upn, "outcome": "not-admin"}, upn or "unknown")
-            raise AgentError("This console is for LocalDesk admins, auditors, or helpdesk.")
+            if upn and self._is_skill_approver(upn):
+                groups = list(groups) + [SKILL_APPROVER_GROUP]
+            else:
+                self._audit("auth.fail", {"actor": upn, "outcome": "not-admin"}, upn or "unknown")
+                raise AgentError("This console is for LocalDesk admins, auditors, helpdesk, or a skill approver.")
         if "mfa" not in amr:
             self._audit("auth.fail", {"actor": upn, "outcome": "mfa-required"}, upn or "unknown")
             raise AgentError("Multi-factor authentication is required.")
@@ -451,7 +515,11 @@ class AdminAgent:
 
     def auth_who(self, args: dict, actor: str) -> dict:
         del args
-        return {"upn": actor}
+        groups: list[str] = []
+        for row in self._sessions().values():
+            if row.get("upn") == actor:
+                groups = list(row.get("groups") or [])
+        return {"upn": actor, "groups": groups}
 
     def _credentials(self) -> dict:
         path = self.state / "admin-credentials"
@@ -898,6 +966,102 @@ class AdminAgent:
                         kept.append(row)
                 index.write_text(json.dumps(kept, indent=2) + "\n")
         return {"email": email, "revoked": revoked.get("count", 0), "removed": removed, "note": "Postgres message text is not deleted from this console."}
+
+    def _actor_groups(self, actor: str) -> set[str]:
+        found: set[str] = set()
+        for row in self._sessions().values():
+            if row.get("upn") == actor:
+                found = set(row.get("groups") or [])
+        return found
+
+    def _skill_notice(self, view: dict, message: str) -> None:
+        write_notice(self.state / "runtime" / "skill-notifications.jsonl", list(view.get("notify") or []), view["id"], message)
+
+    def skills_pending(self, args: dict, actor: str) -> dict:
+        del args
+        groups = self._actor_groups(actor)
+        sees_all = bool(groups & {ADMIN_GROUP, AUDITOR_GROUP})
+        rows = self._skill_call(
+            lambda: skill_pending(
+                self._skills_path(),
+                is_admin=sees_all,
+                approver_groups_for_actor=skill_approver_groups(self._skills_path(), actor),
+            )
+        )
+        return {"skills": rows}
+
+    def skills_library(self, args: dict, actor: str) -> dict:
+        del args
+        groups = self._actor_groups(actor)
+        sees_all = bool(groups & {ADMIN_GROUP, AUDITOR_GROUP})
+        return {
+            "skills": skill_library(
+                self._skills_path(),
+                is_admin=sees_all,
+                groups=skill_approver_groups(self._skills_path(), actor),
+            )
+        }
+
+    def skills_preview(self, args: dict, actor: str) -> dict:
+        skill_id = str(args.get("id") or "")
+        for row in self.skills_pending({}, actor)["skills"] + self.skills_library({}, actor)["skills"]:
+            if row["id"] == skill_id:
+                return row
+        raise AgentError("That skill is not in the queue or the shared library.")
+
+    def skills_history(self, args: dict, actor: str) -> dict:
+        del actor
+        return self._skill_call(lambda: skill_history(self._skills_path(), str(args.get("id") or "")))
+
+    def skills_notices(self, args: dict, actor: str) -> dict:
+        del args, actor
+        return {"notices": read_notices(self.state / "runtime" / "skill-notifications.jsonl")}
+
+    def skills_approve(self, args: dict, actor: str) -> dict:
+        return self._skill_decision(args, actor, "approve")
+
+    def skills_reject(self, args: dict, actor: str) -> dict:
+        return self._skill_decision(args, actor, "reject")
+
+    def skills_changes(self, args: dict, actor: str) -> dict:
+        return self._skill_decision(args, actor, "changes")
+
+    def _skill_decision(self, args: dict, actor: str, action: str) -> dict:
+        groups = self._actor_groups(actor)
+        result = self._skill_call(
+            lambda: skill_decide(
+                self._skills_path(),
+                str(args.get("id") or ""),
+                action,
+                actor,
+                str(args.get("reason") or ""),
+                is_admin=ADMIN_GROUP in groups,
+                approver_groups_for_actor=skill_approver_groups(self._skills_path(), actor),
+            )
+        )
+        self._skill_notice(result, f"Skill {result['id']} was marked {action}.")
+        return result
+
+    def skills_revoke(self, args: dict, actor: str) -> dict:
+        reason = str(args.get("reason") or "")
+        result = self._skill_call(lambda: skill_revoke(self._skills_path(), str(args.get("id") or ""), actor, reason))
+        self._skill_notice(result, f"Skill {result['id']} was unshared.")
+        return result
+
+    def skills_approvers_get(self, args: dict, actor: str) -> dict:
+        del args, actor
+        return {"approvers": skill_get_approvers(self._skills_path())}
+
+    def skills_approvers_save(self, args: dict, actor: str) -> dict:
+        del actor
+        group = str(args.get("group") or "")
+        self._confirm(args, group)
+        emails = args.get("emails") or []
+        if isinstance(emails, str):
+            emails = [part.strip() for part in emails.split(",") if part.strip()]
+        if not isinstance(emails, list):
+            raise AgentError("Name the approver email addresses.")
+        return self._skill_call(lambda: skill_set_approvers(self._skills_path(), group, [str(item) for item in emails]))
 
     def _sync_session_env(self, saved: dict) -> None:
         path = self.state / "env"

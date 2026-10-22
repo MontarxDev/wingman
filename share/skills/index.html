@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LocalDesk skills</title>
+  <link rel="stylesheet" href="/localdesk/skills/app.css">
+</head>
+<body>
+  <main>
+    <h1>Your skills</h1>
+    <p>A skill is an instruction for the assistant. It stays private until you submit it. Sharing it does not open any file or group you cannot already use.</p>
+    <p id="skill-status" role="status"></p>
+    <form id="skill-form">
+      <label for="skill-title">Name</label>
+      <input id="skill-title" type="text" required>
+      <label for="skill-body">Instruction</label>
+      <textarea id="skill-body" required></textarea>
+      <fieldset>
+        <legend>This skill needs an outside capability</legend>
+        <label><input id="skill-tools" type="checkbox"> Tools</label>
+        <label><input id="skill-code" type="checkbox"> Code runner</label>
+        <label><input id="skill-web" type="checkbox"> Web search</label>
+        <label><input id="skill-connectors" type="checkbox"> Connector</label>
+      </fieldset>
+      <button type="submit">Save a private skill</button>
+    </form>
+    <h2>Submit a private skill</h2>
+    <form id="share-form">
+      <label for="share-id">Skill id</label>
+      <input id="share-id" type="text" required>
+      <label for="share-scope">Who should see it</label>
+      <select id="share-scope">
+        <option value="group">One of my groups</option>
+        <option value="org">The whole organization</option>
+      </select>
+      <label for="share-group">Group name</label>
+      <input id="share-group" type="text">
+      <button type="submit">Submit for approval</button>
+    </form>
+    <h2>Skills you can use</h2>
+    <div id="skill-list"></div>
+  </main>
+  <script src="/localdesk/skills/app.js"></script>
+</body>
+</html>

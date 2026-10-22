@@ -34,6 +34,7 @@
         <button type="button" data-page="antivirus">Antivirus</button>
         <button type="button" data-page="audit">Audit log</button>
         <button type="button" data-page="access">Users and access</button>
+        <button type="button" data-page="skills">Skills</button>
         <button type="button" data-page="models">Models and engine</button>
         <button type="button" data-page="sources">Knowledge sources</button>
         <button type="button" data-page="documents">Documents</button>
@@ -185,6 +186,27 @@
         <div id="sessions"></div>
       </section>
 
+      <section id="page-skills" data-page-panel="skills" hidden>
+        <h2>Skills</h2>
+        <p class="note">A skill is an instruction a person wrote for the assistant. It is private until they submit it. A group share needs you or a team lead you named for that group. An organization-wide skill, and any skill that uses tools, the code runner, web search, a connector, or an outside address, needs an administrator. A skill never opens a file or a group the reader cannot already use.</p>
+        <h3 data-help="skills-pending">Waiting for approval</h3>
+        <div id="skills-pending"></div>
+        <h3 data-help="skills-library">Shared library</h3>
+        <div id="skills-library"></div>
+        <h3 data-help="skills-notices">Who was told</h3>
+        <div id="skills-notices"></div>
+        <h3 data-help="skills-approvers">Team leads who can approve a group</h3>
+        <div id="skills-approver-list"></div>
+        <label for="skill-approver-group">Group</label>
+        <input id="skill-approver-group" type="text">
+        <label for="skill-approver-emails">Email addresses, separated by commas</label>
+        <input id="skill-approver-emails" type="text">
+        <label for="skill-reason">Reason for a rejection, a change request, or a revoke</label>
+        <input id="skill-reason" type="text">
+        <div class="actions">
+          <button type="button" id="skill-approvers-save" data-help="skills-approvers-save">Save approvers</button>
+        </div>
+      </section>
       <section id="page-models" data-page-panel="models" hidden>
         <h2>Models and engine</h2>
         <p id="engine-now" class="note"></p>

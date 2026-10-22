@@ -144,11 +144,14 @@ function showLogin() {
   document.getElementById("login").hidden = false;
 }
 
-function showApp(upn) {
+function showApp(upn, groups) {
   document.getElementById("login").hidden = true;
   document.getElementById("app").hidden = false;
   document.getElementById("who").textContent = "Signed in as " + upn;
-  const page = (location.hash || "#overview").replace("#", "") || "overview";
+  const names = groups || [];
+  const approverOnly = names.indexOf("LocalDesk-SkillApprovers") !== -1 && names.indexOf("LocalDesk-Admins") === -1 && names.indexOf("LocalDesk-Auditors") === -1 && names.indexOf("LocalDesk-Helpdesk") === -1;
+  const requested = (location.hash || "#overview").replace("#", "") || "overview";
+  const page = approverOnly ? "skills" : requested;
   showPage(document.getElementById("page-" + page) ? page : "overview");
 }
 
@@ -182,6 +185,7 @@ function showPage(name) {
     security: loadSecurity,
     alerts: loadAlerts,
     settings: loadSettings,
+    skills: loadSkills,
   };
   const title = name.charAt(0).toUpperCase() + name.slice(1);
   setPageState("Loading " + title + "…", "loading");
@@ -745,7 +749,7 @@ document.getElementById("login-form").addEventListener("submit", function (event
   }).then(function (result) {
     document.getElementById("password").value = "";
     document.getElementById("totp").value = "";
-    showApp(result.upn);
+    showApp(result.upn, result.groups);
   }).catch(function (err) {
     error.hidden = false;
     error.textContent = err.message;
@@ -1034,6 +1038,118 @@ document.getElementById("hold-release").addEventListener("click", function () {
     }).then(loadSettings);
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
+function skillReason() {
+  return document.getElementById("skill-reason").value.trim();
+}
+
+function skillCard(skill, pending) {
+  const card = el("div", null, "card");
+  const where = skill.scope === "org" ? "whole organization" : (skill.group || "no group");
+  card.appendChild(el("p", (skill.title || "Untitled") + " — " + (skill.owner || "unknown owner")));
+  card.appendChild(el("p", skill.id || "", "note"));
+  card.appendChild(el("p", "Group: " + where + ". Version " + skill.version + ". Used " + (skill.usage || 0) + " times.", "note"));
+  (skill.history || []).forEach(function (row) {
+    card.appendChild(el("p", "Version " + row.version + " " + (row.status || "") + " " + (row.at || "") + " " + (row.note || ""), "note"));
+  });
+  (skill.findings || []).forEach(function (row) {
+    card.appendChild(el("p", row.detail || row.kind, "note"));
+  });
+  if (skill.diff) card.appendChild(el("pre", skill.diff));
+  if (pending) {
+    const approve = el("button", "Approve");
+    approve.type = "button";
+    approve.addEventListener("click", function () {
+      call("skills.approve", { id: skill.id }).then(loadSkills).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    const reject = el("button", "Reject");
+    reject.type = "button";
+    reject.className = "danger";
+    reject.addEventListener("click", function () {
+      if (skillReason().length < 3) {
+        showStatus("Give a reason before doing this.", "bad");
+        return;
+      }
+      call("skills.reject", { id: skill.id, reason: skillReason() }).then(loadSkills).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    const changes = el("button", "Request changes");
+    changes.type = "button";
+    changes.className = "secondary";
+    changes.addEventListener("click", function () {
+      if (skillReason().length < 3) {
+        showStatus("Give a reason before doing this.", "bad");
+        return;
+      }
+      call("skills.changes", { id: skill.id, reason: skillReason() }).then(loadSkills).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    card.appendChild(approve);
+    card.appendChild(reject);
+    card.appendChild(changes);
+  }
+  if (skill.status === "approved") {
+    const revoke = el("button", "Unshare");
+    revoke.type = "button";
+    revoke.className = "danger";
+    revoke.addEventListener("click", function () {
+      if (skillReason().length < 3) {
+        showStatus("Give a reason before doing this.", "bad");
+        return;
+      }
+      confirmed(skill.id, "This unshares the skill for everyone. Type the skill id.", function () {
+        return call("skills.revoke", { id: skill.id, reason: skillReason() }).then(loadSkills);
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    card.appendChild(revoke);
+  }
+  return card;
+}
+
+function loadSkills() {
+  return Promise.all([
+    call("skills.pending"),
+    call("skills.library"),
+    call("skills.notices"),
+    call("skills.approvers.get"),
+  ]).then(function (parts) {
+    const pending = document.getElementById("skills-pending");
+    clear(pending);
+    const waiting = parts[0].skills || [];
+    if (!waiting.length) pending.appendChild(el("p", "Nothing is waiting for approval.", "note"));
+    waiting.forEach(function (skill) { pending.appendChild(skillCard(skill, true)); });
+    const library = document.getElementById("skills-library");
+    clear(library);
+    const shared = parts[1].skills || [];
+    if (!shared.length) library.appendChild(el("p", "No skill is shared yet.", "note"));
+    shared.forEach(function (skill) { library.appendChild(skillCard(skill, false)); });
+    const notices = document.getElementById("skills-notices");
+    clear(notices);
+    const rows = parts[2].notices || [];
+    if (!rows.length) notices.appendChild(el("p", "No approval notice is stored yet.", "note"));
+    rows.forEach(function (row) {
+      notices.appendChild(el("p", (row.at || "") + " " + (row.message || "") + " " + ((row.recipients || []).join(", ")), "note"));
+    });
+    const list = document.getElementById("skills-approver-list");
+    clear(list);
+    const approvers = parts[3].approvers || {};
+    const names = Object.keys(approvers);
+    if (!names.length) list.appendChild(el("p", "No team lead is named yet.", "note"));
+    names.forEach(function (group) {
+      list.appendChild(el("p", group + ": " + (approvers[group] || []).join(", ")));
+    });
+  });
+}
+
+document.getElementById("skill-approvers-save").addEventListener("click", function () {
+  const group = document.getElementById("skill-approver-group").value.trim();
+  const emails = document.getElementById("skill-approver-emails").value.split(",").map(function (item) { return item.trim(); }).filter(Boolean);
+  if (!group) {
+    showStatus("Name the group before saving approvers.", "bad");
+    return;
+  }
+  confirmed(group, "This replaces the team leads for " + group + ". Type the group name.", function () {
+    return call("skills.approvers.save", { group: group, emails: emails, confirm: group }).then(loadSkills);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
 document.getElementById("evidence-build").addEventListener("click", function () {
   call("evidence.build").then(function (result) {
     document.getElementById("evidence-result").textContent = "Pack: " + (result.path || "") + " — SHA-256 " + (result.sha256 || "");
@@ -1051,7 +1167,7 @@ fetch("/admin/api/help").then(function (response) { return response.json(); }).t
   mountHelp();
   return api("/admin/api/me");
 }).then(function (me) {
-  showApp(me.upn);
+  showApp(me.upn, me.groups);
 }).catch(function () {
   showLogin();
 });

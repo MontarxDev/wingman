@@ -32,7 +32,8 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | Retention and legal hold | existing | Chat and audit retention settings, holds that block erasure. | `tests/test_admin.py` |
 | Chat history retention | existing | The retention values are saved into the env file. A purge job still has to run on the office server. | `tests/test_admin.py` |
 | DLP-style warning | built | SSN and Luhn-valid card patterns from the audit redactor. Header `X-LocalDesk-DLP`. The body is not rewritten. The matched text is not stored. | `tests/test_sessions.py` |
-| Block external sharing | existing | Community sharing, public chat links, and user skill publishing stay off. | `tests/test_reuse.py` |
+| Block external sharing | existing | Community sharing, public chat links, and Open WebUI user skill publishing stay off. | `tests/test_reuse.py` |
+| Skill sharing with approval | built | Personal skills stay private. Group share needs an admin or a named team lead. Organization-wide skills, and any skill that uses tools, code, web search, a connector, or an outside URL, need an administrator. A skill does not add a retrieval grant. | `tests/test_skills.py` |
 
 ## Model and tools
 
