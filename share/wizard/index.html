@@ -63,6 +63,7 @@
     button.secondary { background: white; color: var(--accent); }
     .actions { display: flex; gap: 0.6rem; justify-content: flex-end; margin-top: 1rem; }
     .note { color: var(--muted); font-size: 0.95rem; }
+    ul.alts { margin: 0.4rem 0 0; padding-left: 1.2rem; }
     .stat { display: grid; grid-template-columns: 9rem 1fr; gap: 0.3rem 1rem; margin: 0.4rem 0; }
     .stat b { font-weight: 650; }
     .banner { border-radius: 10px; padding: 0.7rem 0.8rem; margin: 0.6rem 0; }
@@ -105,17 +106,30 @@
     <section id="step-hardware" hidden>
       <h2>This computer</h2>
       <div class="stat"><b>Memory</b><span id="ram">Checking…</span></div>
+      <div class="stat"><b>Processor</b><span id="cpu">Checking…</span></div>
+      <div class="stat"><b>Free disk</b><span id="disk">Checking…</span></div>
       <div class="stat"><b>Graphics</b><span id="gpu">Checking…</span></div>
+      <fieldset>
+        <legend>Model engine</legend>
+        <label class="check"><input type="radio" name="engine" value="ollama" checked> Ollama — GGUF 4-bit (Q4_K_M and similar). Fits a few people at a time.</label>
+        <label class="check"><input type="radio" name="engine" value="vllm"> vLLM — AWQ or GPTQ 4-bit. Better when many people send messages at the same time.</label>
+        <label class="check"><input type="radio" name="engine" value="both"> Both — keep Ollama and vLLM. Switch later without reinstalling or losing chats.</label>
+      </fieldset>
+      <p class="note" id="concurrency-note">vLLM is the better engine for many simultaneous users. Ollama stays available for embeddings either way. Changing the engine later does not erase the database or downloaded weights.</p>
+      <div class="row">
+        <div>
+          <label for="users">People chatting at once</label>
+          <input id="users" type="number" min="1" max="64" value="4">
+        </div>
+      </div>
+      <label class="check"><input id="vision" type="checkbox"> Scanned documents need a vision model</label>
       <label for="model">Chat model</label>
       <select id="model">
         <option value="qwen2.5:0.5b">qwen2.5:0.5b — small, for CPU or a test</option>
-        <option value="qwen2.5:3b">qwen2.5:3b — modest CPU server</option>
-        <option value="qwen3:8b">qwen3:8b — about 8 GB of GPU memory</option>
-        <option value="qwen3:14b">qwen3:14b — about 16 GB of GPU memory</option>
-        <option value="gpt-oss:20b">gpt-oss:20b — recommended office model, about 16–24 GB</option>
-        <option value="gpt-oss:120b">gpt-oss:120b — one large GPU</option>
       </select>
       <p class="note" id="model-note"></p>
+      <ul id="alternatives" class="alts"></ul>
+      <p class="note" id="embed-note"></p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
@@ -227,6 +241,7 @@
     const labels = ["Welcome", "Hardware", "Organization", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Review"];
     let index = 0;
     let mode = "setup";
+    let modelChoices = [];
 
     const $ = (id) => document.getElementById(id);
 
@@ -262,6 +277,66 @@
       return document.querySelector('input[name="auth"]:checked').value;
     }
 
+    function engineMode() {
+      const picked = document.querySelector('input[name="engine"]:checked');
+      return picked ? picked.value : "ollama";
+    }
+
+    function paintModels(selected, note, alternatives) {
+      const select = $("model");
+      const rows = modelChoices;
+      select.replaceChildren();
+      if (!rows.length) {
+        $("model-note").textContent = note || "No model fits this choice.";
+        $("alternatives").replaceChildren();
+        return;
+      }
+      rows.forEach((choice) => {
+        const option = document.createElement("option");
+        option.value = choice.id;
+        option.textContent = choice.label || choice.id;
+        select.append(option);
+      });
+      const ids = rows.map((choice) => choice.id);
+      select.value = ids.includes(selected) ? selected : ids[0];
+      $("model-note").textContent = note || "";
+      const list = $("alternatives");
+      list.replaceChildren();
+      (alternatives || []).forEach((item) => {
+        const li = document.createElement("li");
+        li.textContent = (item.label || item.id) + " — " + (item.why || "");
+        list.append(li);
+      });
+    }
+
+    function applyHardware(hardware) {
+      $("ram").textContent = hardware.ram_gb + " GB";
+      $("cpu").textContent = (hardware.cpu_cores || "?") + " cores";
+      $("disk").textContent = hardware.disk_free_gb != null ? hardware.disk_free_gb + " GB free" : "Unknown";
+      $("gpu").textContent = hardware.gpu_label || "No NVIDIA GPU detected — CPU mode";
+      if (hardware.concurrency_note) $("concurrency-note").textContent = hardware.concurrency_note;
+      const engine = hardware.engine || "ollama";
+      const radio = document.querySelector('input[name="engine"][value="' + engine + '"]');
+      if (radio) radio.checked = true;
+      if (hardware.concurrent_users) $("users").value = hardware.concurrent_users;
+      modelChoices = hardware.choices || [];
+      paintModels(hardware.recommended_model, hardware.note, hardware.alternatives || []);
+      const embed = hardware.embed_model || "nomic-embed-text";
+      const rerank = hardware.reranker
+        ? " Reranker: " + hardware.reranker + "."
+        : " No extra reranker is loaded on a machine this size.";
+      $("embed-note").textContent = "Embedding model: " + embed + "." + rerank;
+    }
+
+    async function refreshModels() {
+      const hardware = await api("/api/models", {
+        engine: engineMode(),
+        concurrent_users: Number($("users").value || "4"),
+        vision: $("vision").checked
+      });
+      applyHardware(hardware);
+    }
+
     function syncAuth() {
       const mode = authMode();
       $("entra-fields").hidden = mode !== "entra";
@@ -295,6 +370,9 @@
         ms365_client_secret: $("m365-secret").value,
         tool_groups: $("m365-groups").value.split(",").map((part) => part.trim()).filter(Boolean),
         model: $("model").value,
+        engine: engineMode(),
+        concurrent_users: Number($("users").value || "4"),
+        vision: $("vision").checked,
         addons
       };
     }
@@ -311,7 +389,9 @@
         ["Organization", data.org_name],
         ["Admin", data.admin_email],
         ["Sign-in", data.auth === "entra" ? "Microsoft Entra ID" : data.auth === "ldap" ? "Active Directory LDAP" : "Break-glass only for now"],
+        ["Engine", data.engine],
         ["Model", data.model],
+        ["People at once", String(data.concurrent_users)],
         ["Groups", data.groups.join(", ")],
         ["Microsoft 365", data.m365 ? "Read-only, per user" : "Off"],
         ["Add-ons", data.addons.length ? data.addons.join(", ") : "None"]
@@ -345,6 +425,10 @@
         $("admin-email").focus();
         return false;
       }
+      if (step === "hardware" && (!$("model").value || Number($("users").value) < 1)) {
+        $("model").focus();
+        return false;
+      }
       if (step === "groups" && !$("groups").value.trim()) {
         $("groups").focus();
         return false;
@@ -355,6 +439,9 @@
     document.querySelectorAll("[data-next]").forEach((button) => button.addEventListener("click", () => go(index + 1)));
     document.querySelectorAll("[data-back]").forEach((button) => button.addEventListener("click", () => go(index - 1)));
     document.querySelectorAll('input[name="auth"]').forEach((input) => input.addEventListener("change", syncAuth));
+    document.querySelectorAll('input[name="engine"]').forEach((input) => input.addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; })));
+    $("users").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
+    $("vision").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
     $("ldap-tls").addEventListener("change", () => {
       if ($("ldap-port").value === "636" || $("ldap-port").value === "389") {
         $("ldap-port").value = $("ldap-tls").checked ? "636" : "389";
@@ -365,12 +452,7 @@
       try {
         await api("/api/session", mode === "settings" ? {password: $("code").value} : {code: $("code").value});
         const state = await api("/api/state");
-        $("ram").textContent = state.hardware.ram_gb + " GB";
-        $("gpu").textContent = state.hardware.gpu_name
-          ? state.hardware.gpu_name + " (" + state.hardware.gpu_vram_gb + " GB)"
-          : "No NVIDIA GPU detected — CPU mode";
-        $("model").value = state.hardware.recommended_model;
-        $("model-note").textContent = "Recommended for this computer: " + state.hardware.recommended_model + ".";
+        applyHardware(state.hardware);
         if (state.answers.org_name) $("org-name").value = state.answers.org_name;
         if (state.answers.admin_email) $("admin-email").value = state.answers.admin_email;
         if (state.answers.groups) $("groups").value = state.answers.groups.join("\n");

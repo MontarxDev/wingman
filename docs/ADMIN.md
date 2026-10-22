@@ -99,7 +99,28 @@ Register the redirect against `https://<your hostname>/m365` as the public URL s
 - n8n listens on `127.0.0.1:5678` only. Telemetry and the template gallery are off.
 - Laya is a router, off by default. Enabling it clones a pinned commit and builds it. If Laya is unsure, or names a knowledge base the person's groups do not include, nothing is attached.
 - The code runner is on the internal Docker network and the upstream image is started with an empty outbound allow-list. It has no published port and no Docker socket. It is not started in the automated CPU test, to keep that run small.
-- vLLM is not part of the wizard. It is a profile for a later GPU install and is not pulled by default.
+## Model engine
+
+Ollama and vLLM can both be installed. Ollama serves GGUF 4-bit weights (Q4_K_M and the library default). vLLM serves AWQ or GPTQ 4-bit weights through an OpenAI-compatible endpoint at `http://vllm:8000/v1` inside the Docker network. Open WebUI is pointed at whichever engines you enable. Ollama stays running for the embedding model even when chat uses only vLLM.
+
+vLLM is the better choice when several people send messages at the same time. Switching engines later does not reinstall LocalDesk and does not delete the database, chats, or downloaded weights:
+
+```bash
+sudo localdesk engine status
+sudo localdesk engine set vllm
+sudo localdesk engine set ollama
+sudo localdesk engine set both
+```
+
+`sudo localdesk models recommend` detects the GPUs, CPU, memory, and free disk, checks the Ollama library and Hugging Face sizes when the network allows, and ranks models that fit the weights plus KV cache for the context and the number of simultaneous users. It rejects a model without tool calling or with under 32k of context. The wizard shows the same recommendation, the reason, and the alternatives. A scanned-document install asks for a vision model. An embedding model is always installed. A reranker (`BAAI/bge-reranker-v2-m3`) is recorded when the machine has at least 24 GB of GPU memory or 32 GB of RAM; hybrid search is turned on only when there is room to keep it loaded.
+
+```bash
+sudo localdesk models recommend --users 4
+sudo localdesk models install qwen2.5:7b --engine vllm
+sudo localdesk models test
+```
+
+`models test` runs a tool call, a JSON reply, a short markdown report, and a cited answer. A failure is a warning. The model stays installed so you can switch to an alternative. The automated install pins `qwen2.5:0.5b` and skips this check.
 
 ## Backups
 

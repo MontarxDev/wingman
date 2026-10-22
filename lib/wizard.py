@@ -131,6 +131,16 @@ class Handler(BaseHTTPRequestHandler):
                 ),
             )
             return
+        if path == "/api/models":
+            users = int(data.get("concurrent_users") or data.get("users") or 4)
+            engine = data.get("engine") or None
+            if engine == "":
+                engine = None
+            self._json(
+                200,
+                setup.hardware(users=users, vision=bool(data.get("vision")), engine=engine),
+            )
+            return
         if path == "/api/install":
             self._start_install(data)
             return

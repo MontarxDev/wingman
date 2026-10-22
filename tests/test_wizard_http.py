@@ -82,6 +82,8 @@ class WizardHttpTests(unittest.TestCase):
         page, html, _ = self._request("GET", "/setup")
         self.assertEqual(page, 200)
         self.assertIn("Enter the setup code", html)
+        self.assertIn("many people send messages at the same time", html)
+        self.assertIn('name="engine"', html)
         status, _, _ = self._request("GET", "/api/state")
         self.assertEqual(status, 401)
         status, body, _ = self._request("POST", "/api/session", {"code": "nope"})

@@ -79,20 +79,9 @@ def _csv(value) -> list[str]:
     return [part.strip() for part in str(value).split(",") if part.strip()]
 
 
-def recommend_model(ram_gb: float, gpu_vram_gb: float) -> str:
-    if gpu_vram_gb >= 80:
-        return "gpt-oss:120b"
-    if gpu_vram_gb >= 24:
-        return "gpt-oss:20b"
-    if gpu_vram_gb >= 16:
-        return "qwen3:14b"
-    if gpu_vram_gb >= 8:
-        return "qwen3:8b"
-    if ram_gb >= 32:
-        return "qwen3:8b"
-    if ram_gb >= 16:
-        return "qwen2.5:3b"
-    return "qwen2.5:0.5b"
+def _small_model(model: str) -> bool:
+    name = model.lower()
+    return any(token in name for token in (":0.5b", ":1.5b", ":3b", ":135m", "smollm"))
 
 
 def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] | None = None) -> dict[str, str]:
@@ -128,10 +117,17 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     if not webui_url:
         webui_url = "http://127.0.0.1"
 
-    model = answers.get("model") or "qwen2.5:0.5b"
+    engine = (answers.get("engine") or "ollama").lower()
+    if engine not in {"ollama", "vllm", "both"}:
+        raise ValueError(f"unknown engine {engine}")
+    model = answers.get("default_model") or answers.get("model") or "qwen2.5:0.5b"
+    ollama_model = answers.get("ollama_model") or answers.get("model") or model
     embed = answers.get("embed_model") or ("nomic-embed-text" if not answers.get("e2e") else "all-minilm")
-    small_model = any(token in model for token in ("0.5b", "1.5b", "3b", ":135m", "smollm"))
-    hybrid = bool(answers.get("hybrid_search")) and not answers.get("e2e") and not small_model
+    small_model = _small_model(model) or _small_model(str(answers.get("model") or ""))
+    reranker = "" if answers.get("e2e") else (answers.get("reranker") or "")
+    hybrid = bool(answers.get("hybrid_search")) and not answers.get("e2e") and not small_model and bool(reranker)
+    chat_vllm = engine in {"vllm", "both"}
+    chat_ollama = engine in {"ollama", "both"}
     docling = "docling" not in set(_csv(answers.get("skip_profiles"))) and not answers.get("skip_docling")
 
     env.update(
@@ -146,8 +142,12 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "LOCALDESK_MODEL_GROUPS": ",".join(_csv(answers.get("model_groups") or groups)),
             "LOCALDESK_TOOL_GROUPS": ",".join(_csv(answers.get("tool_groups"))),
             "LOCALDESK_PUBLIC_GROUPS": ",".join(_csv(answers.get("public_groups"))),
+            "LOCALDESK_ENGINE": engine,
             "LOCALDESK_MODEL": model,
+            "LOCALDESK_OLLAMA_MODEL": ollama_model,
             "LOCALDESK_EMBED_MODEL": embed,
+            "LOCALDESK_RERANKER": reranker,
+            "LOCALDESK_CONCURRENT_USERS": str(int(answers.get("concurrent_users") or 4)),
             "LOCALDESK_DOMAIN": domain,
             "LOCALDESK_ADDONS": ",".join(sorted(addons)),
             "LOCALDESK_E2E": "1" if answers.get("e2e") else "0",
@@ -197,13 +197,25 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "ENABLE_TITLE_GENERATION": "false",
             "ENABLE_TAGS_GENERATION": "false",
             "ENABLE_FOLLOW_UP_GENERATION": "false",
-            "ENABLE_OLLAMA_API": "true",
+            "ENABLE_OLLAMA_API": _flag(chat_ollama),
             "OLLAMA_BASE_URL": "http://ollama:11434",
             "OLLAMA_NO_CLOUD": "1",
+            "ENABLE_OPENAI_API": _flag(chat_vllm),
+            "OPENAI_API_BASE_URL": "http://vllm:8000/v1" if chat_vllm else "",
+            "OPENAI_API_BASE_URLS": "http://vllm:8000/v1" if chat_vllm else "",
+            "OPENAI_API_KEY": "localdesk" if chat_vllm else "",
+            "OPENAI_API_KEYS": "localdesk" if chat_vllm else "",
             "RAG_EMBEDDING_ENGINE": "ollama",
             "RAG_EMBEDDING_MODEL": embed if ":" in embed else f"{embed}:latest",
             "RAG_OLLAMA_BASE_URL": "http://ollama:11434",
+            "RAG_RERANKING_MODEL": reranker,
             "ENABLE_RAG_HYBRID_SEARCH": _flag(hybrid),
+            "VLLM_MODEL": answers.get("vllm_model") or "",
+            "VLLM_QUANTIZATION": answers.get("vllm_quant") or "awq",
+            "VLLM_MAX_MODEL_LEN": str(int(answers.get("context") or 32768)),
+            "VLLM_TENSOR_PARALLEL": str(int(answers.get("tensor_parallel") or 1)),
+            "VLLM_SERVED_NAME": answers.get("vllm_served_name") or model,
+            "VLLM_API_KEY": "localdesk",
             "RAG_FULL_CONTEXT": _flag(bool(answers.get("e2e") or small_model)),
             "VECTOR_DB": "pgvector",
             "PGVECTOR_CREATE_EXTENSION": "true",

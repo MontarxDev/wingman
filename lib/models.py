@@ -1,0 +1,945 @@
+"""Pick a local chat model from the machine in front of us.
+
+The capability catalog is maintained here. Tool calling, context length, and
+instruction-following are not inferred from a tag name. A live refresh only
+confirms that an Ollama tag or Hugging Face repo is still published and may
+replace the weight size. A model with unknown tool calling is not recommended.
+
+Ollama is the GGUF 4-bit path (Q4_K_M and the library default). vLLM is the
+AWQ/GPTQ 4-bit path and is preferred when several people chat at once, on a
+GPU whose compute capability can run those quants.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import urllib.request
+from dataclasses import dataclass, replace
+
+MIN_CONTEXT = 32768
+MIN_VLLM_CC = 7.5
+VRAM_FRACTION = 0.90
+CPU_RAM_FRACTION = 0.65
+DISK_MARGIN_GB = 2.0
+TARGET_CONTEXT = 32768
+
+CONCURRENCY_NOTE = (
+    "Ollama runs GGUF 4-bit models (Q4_K_M and the library default) and is the "
+    "usual choice for a few people at a time. vLLM runs AWQ or GPTQ 4-bit models "
+    "and is the better engine when many people send messages at the same time. "
+    "You can run either engine, or both. Switching later does not reinstall "
+    "LocalDesk and does not delete chats, folders, or downloaded weights. "
+    "Ollama stays up for the embedding model even when chat uses vLLM."
+)
+
+OLLAMA_TAG_RE = re.compile(r"/library/([A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*)")
+
+
+@dataclass(frozen=True)
+class Gpu:
+    name: str
+    vram_gb: float
+    compute_capability: float = 0.0
+
+
+@dataclass(frozen=True)
+class Hardware:
+    ram_gb: float
+    cpu_cores: int
+    disk_free_gb: float
+    gpus: tuple[Gpu, ...] = ()
+
+    @property
+    def vram_gb(self) -> float:
+        return round(sum(gpu.vram_gb for gpu in self.pool), 2)
+
+    @property
+    def pool(self) -> tuple[Gpu, ...]:
+        """GPUs close enough in size and architecture to share one model."""
+        if not self.gpus:
+            return ()
+        largest = max(gpu.vram_gb for gpu in self.gpus)
+        similar = tuple(gpu for gpu in self.gpus if gpu.vram_gb >= largest * 0.8)
+        known = [gpu.compute_capability for gpu in similar if gpu.compute_capability]
+        if known and max(known) - min(known) > 1:
+            best = max(known)
+            similar = tuple(gpu for gpu in similar if abs(gpu.compute_capability - best) <= 1)
+        return similar
+
+
+@dataclass(frozen=True)
+class Candidate:
+    id: str
+    family: str
+    params_b: float
+    layers: int
+    kv_heads: int
+    head_dim: int
+    context: int
+    tools: bool
+    instruct: bool
+    code: bool
+    vision: bool
+    ollama_tag: str
+    ollama_gb: float
+    vllm_repo: str
+    vllm_quant: str
+    vllm_gb: float
+    quality: int
+
+
+def _chat(
+    id_: str,
+    family: str,
+    params_b: float,
+    layers: int,
+    kv_heads: int,
+    head_dim: int,
+    *,
+    context: int = 131072,
+    tools: bool = True,
+    code: bool = True,
+    vision: bool = False,
+    ollama_gb: float,
+    vllm_repo: str = "",
+    vllm_quant: str = "awq",
+    vllm_gb: float = 0.0,
+    quality: int,
+    ollama_tag: str = "",
+) -> Candidate:
+    return Candidate(
+        id=id_,
+        family=family,
+        params_b=params_b,
+        layers=layers,
+        kv_heads=kv_heads,
+        head_dim=head_dim,
+        context=context,
+        tools=tools,
+        instruct=True,
+        code=code,
+        vision=vision,
+        ollama_tag=ollama_tag or id_,
+        ollama_gb=ollama_gb,
+        vllm_repo=vllm_repo,
+        vllm_quant=vllm_quant,
+        vllm_gb=vllm_gb,
+        quality=quality,
+    )
+
+
+# Sizes are the published GGUF Q4_K_M / AWQ checkpoints. KV math uses the
+# model's real layer and head counts. Qwen2.5-7B-Instruct-AWQ is about 7.1 GiB
+# on Hugging Face (safetensors total), which is larger than the GGUF Q4_K_M.
+CATALOG: tuple[Candidate, ...] = (
+    _chat(
+        "qwen2.5:0.5b",
+        "qwen2.5",
+        0.5,
+        24,
+        2,
+        64,
+        context=32768,
+        ollama_gb=0.4,
+        vllm_repo="Qwen/Qwen2.5-0.5B-Instruct-AWQ",
+        vllm_gb=0.6,
+        quality=2,
+    ),
+    _chat(
+        "qwen2.5:1.5b",
+        "qwen2.5",
+        1.5,
+        28,
+        2,
+        128,
+        context=32768,
+        ollama_gb=1.0,
+        vllm_repo="Qwen/Qwen2.5-1.5B-Instruct-AWQ",
+        vllm_gb=1.3,
+        quality=3,
+    ),
+    _chat(
+        "qwen2.5:3b",
+        "qwen2.5",
+        3,
+        36,
+        2,
+        128,
+        context=32768,
+        ollama_gb=1.9,
+        vllm_repo="Qwen/Qwen2.5-3B-Instruct-AWQ",
+        vllm_gb=2.3,
+        quality=4,
+    ),
+    _chat(
+        "qwen2.5:7b",
+        "qwen2.5",
+        7,
+        28,
+        4,
+        128,
+        context=32768,
+        ollama_gb=4.7,
+        vllm_repo="Qwen/Qwen2.5-7B-Instruct-AWQ",
+        vllm_gb=7.1,
+        quality=6,
+    ),
+    _chat(
+        "qwen2.5:14b",
+        "qwen2.5",
+        14,
+        48,
+        8,
+        128,
+        context=32768,
+        ollama_gb=9.0,
+        vllm_repo="Qwen/Qwen2.5-14B-Instruct-AWQ",
+        vllm_gb=9.5,
+        quality=7,
+    ),
+    _chat(
+        "qwen2.5:32b",
+        "qwen2.5",
+        32,
+        64,
+        8,
+        128,
+        context=32768,
+        ollama_gb=20.0,
+        vllm_repo="Qwen/Qwen2.5-32B-Instruct-AWQ",
+        vllm_gb=19.0,
+        quality=8,
+    ),
+    _chat(
+        "qwen2.5:72b",
+        "qwen2.5",
+        72,
+        80,
+        8,
+        128,
+        context=32768,
+        ollama_gb=47.0,
+        vllm_repo="Qwen/Qwen2.5-72B-Instruct-AWQ",
+        vllm_gb=41.0,
+        quality=9,
+    ),
+    _chat(
+        "llama3.1:8b",
+        "llama3.1",
+        8,
+        32,
+        8,
+        128,
+        ollama_gb=4.9,
+        vllm_repo="hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4",
+        vllm_gb=5.7,
+        quality=6,
+    ),
+    _chat(
+        "llama3.1:70b",
+        "llama3.1",
+        70,
+        80,
+        8,
+        128,
+        ollama_gb=43.0,
+        vllm_repo="hugging-quants/Meta-Llama-3.1-70B-Instruct-AWQ-INT4",
+        vllm_gb=40.0,
+        quality=8,
+    ),
+    _chat(
+        "qwen2.5vl:7b",
+        "qwen2.5vl",
+        7,
+        28,
+        4,
+        128,
+        context=32768,
+        vision=True,
+        ollama_gb=6.0,
+        vllm_repo="Qwen/Qwen2.5-VL-7B-Instruct-AWQ",
+        vllm_gb=6.5,
+        quality=6,
+    ),
+)
+
+
+def kv_gib(candidate: Candidate, context: int, users: int) -> float:
+    """fp16 K and V for `users` sequences of `context` tokens."""
+    length = min(int(context), candidate.context)
+    nbytes = 2 * candidate.layers * candidate.kv_heads * candidate.head_dim * length * 2 * max(1, int(users))
+    return nbytes / (1024**3)
+
+
+def find_candidate(model_id: str, catalog: tuple[Candidate, ...] | list[Candidate] = CATALOG) -> Candidate | None:
+    key = (model_id or "").strip()
+    if key.startswith("vllm-"):
+        key = key[len("vllm-") :]
+    for candidate in catalog:
+        if key in {candidate.id, candidate.ollama_tag, candidate.vllm_repo}:
+            return candidate
+    return None
+
+
+def _budget(hardware: Hardware, engine: str) -> float:
+    if engine == "vllm":
+        if not _vllm_gpu_ok(hardware)[0]:
+            return 0.0
+        return hardware.vram_gb * VRAM_FRACTION
+    if hardware.pool:
+        return hardware.vram_gb * VRAM_FRACTION
+    return hardware.ram_gb * CPU_RAM_FRACTION
+
+
+def _vllm_gpu_ok(hardware: Hardware) -> tuple[bool, str]:
+    if not hardware.pool:
+        return False, "vLLM needs an NVIDIA GPU; this computer would run Ollama on CPU"
+    known = [gpu.compute_capability for gpu in hardware.pool if gpu.compute_capability]
+    if known and min(known) < MIN_VLLM_CC:
+        return False, f"vLLM AWQ/GPTQ needs compute capability {MIN_VLLM_CC:g} or newer"
+    return True, ""
+
+
+def _eval_engine(
+    candidate: Candidate,
+    hardware: Hardware,
+    engine: str,
+    users: int,
+    context: int,
+    vision: bool,
+) -> tuple[list[str], float, float, float]:
+    reasons: list[str] = []
+    if not candidate.instruct:
+        reasons.append("not an instruction-tuned model, so reports and markdown are a poor fit")
+    if candidate.context < MIN_CONTEXT:
+        reasons.append(f"context is {candidate.context}, and RAG needs at least {MIN_CONTEXT}")
+    if not candidate.tools:
+        reasons.append("no tool calling")
+    if vision and not candidate.vision:
+        reasons.append("no vision, and scanned documents were requested")
+    if engine == "vllm":
+        if not candidate.vllm_repo:
+            reasons.append("no AWQ or GPTQ weights")
+        ok, why = _vllm_gpu_ok(hardware)
+        if not ok:
+            reasons.append(why)
+        weight = candidate.vllm_gb
+    else:
+        if not candidate.ollama_tag:
+            reasons.append("no GGUF tag")
+        weight = candidate.ollama_gb
+    kv = kv_gib(candidate, context, users)
+    total = weight + kv
+    budget = _budget(hardware, engine)
+    if total > budget + 1e-9:
+        reasons.append(f"needs about {total:.1f} GB and this computer has {budget:.1f} GB usable for the model")
+    if hardware.disk_free_gb < weight + DISK_MARGIN_GB:
+        reasons.append(f"needs about {weight + DISK_MARGIN_GB:.1f} GB of free disk")
+    return reasons, total, kv, weight
+
+
+def _why(candidate: Candidate, engine: str, users: int, total: float, vision: bool) -> str:
+    bits = [
+        f"{candidate.params_b:g}B",
+        f"{min(candidate.context, TARGET_CONTEXT) // 1000}k context for RAG",
+        "tool calling",
+    ]
+    if candidate.code:
+        bits.append("code")
+    if candidate.instruct:
+        bits.append("instruction following for reports and markdown")
+    if candidate.vision:
+        bits.append("vision for scanned pages")
+    runtime = "Ollama GGUF 4-bit" if engine == "ollama" else f"vLLM {candidate.vllm_quant.upper()} 4-bit"
+    if engine == "both":
+        runtime = "Ollama and vLLM"
+    extra = ""
+    if engine == "vllm" and users >= 4:
+        extra = " vLLM is the better fit for this many simultaneous users."
+    if vision and candidate.vision:
+        extra += " It can read scanned documents."
+    return f"{runtime}. " + ", ".join(bits) + f". About {total:.1f} GB for weights and KV cache at {users} simultaneous users." + extra
+
+
+def rank(
+    hardware: Hardware,
+    *,
+    users: int = 4,
+    vision: bool = False,
+    context: int = TARGET_CONTEXT,
+    engine: str | None = None,
+    catalog: tuple[Candidate, ...] | list[Candidate] = CATALOG,
+) -> dict:
+    users = max(1, int(users))
+    context = max(1, int(context))
+    requested = (engine or "").lower() or None
+    if requested not in {None, "ollama", "vllm", "both"}:
+        raise ValueError("engine must be ollama, vllm, or both")
+
+    fits: list[dict] = []
+    rejected: list[dict] = []
+
+    def consider(candidate: Candidate, runtime: str) -> None:
+        reasons, total, kv, weight = _eval_engine(candidate, hardware, runtime, users, context, vision)
+        row = {
+            "id": candidate.id,
+            "engine": runtime,
+            "params_b": candidate.params_b,
+            "context": candidate.context,
+            "tools": candidate.tools,
+            "instruct": candidate.instruct,
+            "code": candidate.code,
+            "vision": candidate.vision,
+            "weight_gb": round(weight, 2),
+            "kv_gb": round(kv, 2),
+            "total_gb": round(total, 2),
+            "vllm_repo": candidate.vllm_repo,
+            "vllm_quant": candidate.vllm_quant or "awq",
+            "ollama_tag": candidate.ollama_tag,
+            "tensor_parallel": len(hardware.pool) or 1,
+            "quality": candidate.quality,
+        }
+        if reasons:
+            row["reason"] = "; ".join(reasons)
+            rejected.append(row)
+            return
+        row["why"] = _why(candidate, runtime, users, total, vision)
+        runtime_label = {"ollama": "Ollama", "vllm": "vLLM", "both": "Ollama and vLLM"}[runtime]
+        row["label"] = f"{candidate.id} on {runtime_label} — {candidate.params_b:g}B, about {total:.1f} GB"
+        fits.append(row)
+
+    for candidate in catalog:
+        if requested == "both":
+            left, _, _, _ = _eval_engine(candidate, hardware, "ollama", users, context, vision)
+            right, total, kv, weight = _eval_engine(candidate, hardware, "vllm", users, context, vision)
+            reasons = list(dict.fromkeys([*left, *right]))
+            row = {
+                "id": candidate.id,
+                "engine": "both",
+                "params_b": candidate.params_b,
+                "context": candidate.context,
+                "tools": candidate.tools,
+                "instruct": candidate.instruct,
+                "code": candidate.code,
+                "vision": candidate.vision,
+                "weight_gb": round(max(candidate.ollama_gb, candidate.vllm_gb), 2),
+                "kv_gb": round(kv, 2),
+                "total_gb": round(total, 2),
+                "vllm_repo": candidate.vllm_repo,
+                "vllm_quant": candidate.vllm_quant or "awq",
+                "ollama_tag": candidate.ollama_tag,
+                "tensor_parallel": len(hardware.pool) or 1,
+                "quality": candidate.quality,
+            }
+            if reasons or not candidate.ollama_tag or not candidate.vllm_repo:
+                if not candidate.ollama_tag:
+                    reasons.append("no GGUF tag")
+                if not candidate.vllm_repo:
+                    reasons.append("no AWQ or GPTQ weights")
+                row["reason"] = "; ".join(dict.fromkeys(reasons))
+                rejected.append(row)
+            else:
+                row["why"] = _why(candidate, "both", users, max(total, weight + kv), vision)
+                row["label"] = f"{candidate.id} on Ollama and vLLM — {candidate.params_b:g}B"
+                fits.append(row)
+            continue
+        runtimes = [requested] if requested else ["ollama", "vllm"]
+        for runtime in runtimes:
+            consider(candidate, runtime)
+
+    def sort_key(row: dict) -> tuple:
+        prefer_vllm = 1 if users >= 4 and row["engine"] == "vllm" else 0
+        vision_rank = 1 if (vision or not row["vision"]) else 0
+        return (prefer_vllm, row["params_b"], vision_rank, row["quality"], -row["total_gb"])
+
+    fits.sort(key=sort_key, reverse=True)
+    recommended = fits[0] if fits else None
+    alternatives = fits[1:6]
+    embed, reranker, hybrid = auxiliaries(hardware)
+    if recommended is None:
+        empty = "No catalog model fits this computer with tool calling and a 32k context."
+        if requested == "vllm":
+            empty = "No vLLM model fits. " + (_vllm_gpu_ok(hardware)[1] or "The AWQ weights plus KV cache are larger than the GPU.")
+        elif requested == "both":
+            empty = "No model fits in both Ollama and vLLM on this computer. Pick one engine."
+        note = empty
+    else:
+        note = "Recommended for this computer: " + recommended["id"] + ". " + recommended["why"]
+    return {
+        "recommended": recommended,
+        "alternatives": alternatives,
+        "choices": fits[:6],
+        "rejected": rejected,
+        "embed_model": embed,
+        "reranker": reranker,
+        "hybrid_search": hybrid,
+        "engine": recommended["engine"] if recommended else (requested or "ollama"),
+        "note": note,
+        "concurrency_note": CONCURRENCY_NOTE,
+        "concurrent_users": users,
+        "empty_reason": note if recommended is None else "",
+    }
+
+
+def auxiliaries(hardware: Hardware) -> tuple[str, str, bool]:
+    tight_cpu = not hardware.pool and hardware.ram_gb < 12
+    embed = "all-minilm" if tight_cpu else "nomic-embed-text"
+    if hardware.vram_gb >= 24 or hardware.ram_gb >= 32:
+        hybrid = hardware.vram_gb >= 24 or hardware.ram_gb >= 64
+        return embed, "BAAI/bge-reranker-v2-m3", hybrid
+    return embed, "", False
+
+
+def mapped_model_id(model_id: str, engine: str, catalog=CATALOG) -> str:
+    """Keep the same family when the engine changes. Empty means re-rank."""
+    found = find_candidate(model_id, catalog)
+    if found is None:
+        return model_id
+    if engine == "ollama" and found.ollama_tag:
+        return found.ollama_tag
+    if engine == "vllm" and found.vllm_repo:
+        return found.id
+    if engine == "both" and found.ollama_tag and found.vllm_repo:
+        return found.id
+    return ""
+
+
+def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
+    """Resolve the chat model, engine, and side models for one install."""
+    users = max(1, int(answers.get("concurrent_users") or 4))
+    vision = bool(answers.get("vision"))
+    engine = (answers.get("engine") or "").lower() or None
+    if engine not in {None, "ollama", "vllm", "both"}:
+        raise ValueError("engine must be ollama, vllm, or both")
+    report = rank(hardware, users=users, vision=vision, engine=engine, catalog=catalog)
+    requested = (answers.get("model") or "").strip()
+    allow_unfit = bool(answers.get("allow_unfit"))
+    warning = ""
+    if not requested:
+        chosen = report["recommended"]
+        if not chosen:
+            raise ValueError(report["empty_reason"])
+    else:
+        chosen = next((row for row in report["choices"] if row["id"] == requested or row["ollama_tag"] == requested), None)
+        if chosen is None:
+            found = find_candidate(requested, catalog)
+            if found is not None and not found.tools:
+                raise ValueError(f"{requested} cannot be installed: it does not support tool calling.")
+            if found is not None and found.context < MIN_CONTEXT:
+                raise ValueError(f"{requested} cannot be installed: RAG needs at least {MIN_CONTEXT} tokens of context.")
+            if found is not None and vision and not found.vision and not allow_unfit:
+                raise ValueError(f"{requested} cannot read scanned documents. Pick a vision model, or clear that option.")
+            runtime = engine or "ollama"
+            if runtime == "both":
+                check_engines = ("ollama", "vllm")
+            else:
+                check_engines = (runtime,)
+            reasons: list[str] = []
+            if found is not None:
+                for runtime_name in check_engines:
+                    reasons.extend(_eval_engine(found, hardware, runtime_name, users, TARGET_CONTEXT, vision)[0])
+            if found is None and not allow_unfit:
+                raise ValueError(
+                    f"{requested} is not in the capability catalog, so tool calling cannot be confirmed. "
+                    f"Run: sudo localdesk models install {requested}"
+                )
+            if reasons and not allow_unfit:
+                raise ValueError(f"{requested} does not fit. " + "; ".join(dict.fromkeys(reasons)))
+            if found is None:
+                warning = (
+                    f"{requested} is not in the capability catalog. "
+                    "The self-test will warn if tool calling, JSON, document generation, or a cited answer fails."
+                )
+                chosen = {
+                    "id": requested,
+                    "engine": engine or "ollama",
+                    "ollama_tag": requested,
+                    "vllm_repo": requested if "/" in requested else "",
+                    "vllm_quant": "awq",
+                    "tensor_parallel": len(hardware.pool) or 1,
+                    "why": warning,
+                }
+            else:
+                warning = f"{requested} is outside the fit estimate. " + "; ".join(dict.fromkeys(reasons))
+                chosen = {
+                    "id": found.id,
+                    "engine": engine or "ollama",
+                    "ollama_tag": found.ollama_tag,
+                    "vllm_repo": found.vllm_repo,
+                    "vllm_quant": found.vllm_quant or "awq",
+                    "tensor_parallel": len(hardware.pool) or 1,
+                    "why": found.id,
+                }
+    selected_engine = engine or chosen["engine"]
+    if selected_engine == "both" and chosen["engine"] != "both" and not allow_unfit and not requested:
+        raise ValueError(report["empty_reason"])
+    friendly = chosen.get("ollama_tag") or chosen["id"]
+    if selected_engine == "vllm":
+        default_model = friendly
+        vllm_served = friendly
+    elif selected_engine == "both":
+        vllm_served = f"vllm-{friendly}"
+        default_model = vllm_served if users >= 4 else friendly
+    else:
+        selected_engine = "ollama"
+        default_model = friendly
+        vllm_served = friendly
+    embed = answers.get("embed_model") or report["embed_model"]
+    reranker = report["reranker"]
+    if "hybrid_search" in answers:
+        hybrid = bool(answers.get("hybrid_search"))
+    else:
+        hybrid = bool(report["hybrid_search"])
+    plan = {
+        "model": friendly,
+        "default_model": default_model,
+        "engine": selected_engine,
+        "ollama_model": friendly if chosen.get("ollama_tag") else "",
+        "vllm_model": chosen.get("vllm_repo") or "",
+        "vllm_quant": chosen.get("vllm_quant") or "awq",
+        "vllm_served_name": vllm_served,
+        "tensor_parallel": int(chosen.get("tensor_parallel") or len(hardware.pool) or 1),
+        "embed_model": embed,
+        "reranker": reranker,
+        "hybrid_search": hybrid,
+        "context": TARGET_CONTEXT,
+        "concurrent_users": users,
+        "vision": vision,
+        "model_why": chosen.get("why") or "",
+    }
+    if warning:
+        plan["model_warning"] = warning
+    return plan
+
+
+def hardware_from_json(payload: dict) -> Hardware:
+    gpus = tuple(
+        Gpu(str(item.get("name") or "GPU"), float(item.get("vram_gb") or 0), float(item.get("compute_capability") or 0))
+        for item in payload.get("gpus") or []
+    )
+    return Hardware(
+        ram_gb=float(payload.get("ram_gb") or 0),
+        cpu_cores=int(payload.get("cpu_cores") or 1),
+        disk_free_gb=float(payload.get("disk_free_gb") or 0),
+        gpus=gpus,
+    )
+
+
+def detect_hardware() -> Hardware:
+    override = os.environ.get("LOCALDESK_HARDWARE_JSON", "").strip()
+    if override:
+        return hardware_from_json(json.loads(override))
+    ram_kb = 0
+    meminfo = "/proc/meminfo"
+    if os.path.exists(meminfo):
+        with open(meminfo, encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("MemTotal:"):
+                    ram_kb = int(line.split()[1])
+                    break
+    ram_gb = round(ram_kb / 1024 / 1024, 1)
+    cores = os.cpu_count() or 1
+    disk_path = "/var/lib/docker" if os.path.isdir("/var/lib/docker") else "/"
+    try:
+        disk_free = round(shutil.disk_usage(disk_path).free / (1024**3), 1)
+    except OSError:
+        disk_free = 0.0
+    gpus: list[Gpu] = []
+    if shutil.which("nvidia-smi"):
+        try:
+            import subprocess
+
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader"],
+                text=True,
+                timeout=15,
+            ).strip()
+            for line in out.splitlines():
+                parts = [part.strip() for part in line.split(",")]
+                if len(parts) < 2:
+                    continue
+                vram = round(float(parts[1].split()[0]) / 1024, 1)
+                cc = float(parts[2]) if len(parts) > 2 and parts[2] not in {"", "[N/A]"} else 0.0
+                gpus.append(Gpu(parts[0], vram, cc))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            gpus = []
+    gpus = [gpu for gpu in gpus if gpu.vram_gb > 0]
+    return Hardware(ram_gb, cores, disk_free, tuple(gpus))
+
+
+def gpu_label(hardware: Hardware) -> str:
+    if not hardware.gpus:
+        return ""
+    if len(hardware.gpus) == 1:
+        gpu = hardware.gpus[0]
+        cc = f", compute {gpu.compute_capability:g}" if gpu.compute_capability else ""
+        return f"{gpu.name} ({gpu.vram_gb:g} GB{cc})"
+    names = sorted({gpu.name for gpu in hardware.gpus})
+    label = names[0] if len(names) == 1 else "NVIDIA GPUs"
+    return f"{len(hardware.gpus)}x {label} ({hardware.vram_gb:g} GB total)"
+
+
+def describe(hardware: Hardware, *, users: int = 4, vision: bool = False, engine: str | None = None, catalog=CATALOG) -> dict:
+    report = rank(hardware, users=users, vision=vision, engine=engine, catalog=catalog)
+    recommended = report["recommended"]
+    return {
+        "ram_gb": hardware.ram_gb,
+        "cpu_cores": hardware.cpu_cores,
+        "disk_free_gb": hardware.disk_free_gb,
+        "gpus": [
+            {"name": gpu.name, "vram_gb": gpu.vram_gb, "compute_capability": gpu.compute_capability}
+            for gpu in hardware.gpus
+        ],
+        "gpu_count": len(hardware.gpus),
+        "gpu_name": hardware.gpus[0].name if hardware.gpus else "",
+        "gpu_vram_gb": hardware.vram_gb,
+        "gpu_label": gpu_label(hardware),
+        "cpu_only": not hardware.gpus,
+        "recommended_model": recommended["id"] if recommended else "",
+        "engine": report["engine"],
+        "note": report["note"],
+        "concurrency_note": CONCURRENCY_NOTE,
+        "choices": report["choices"],
+        "alternatives": report["alternatives"],
+        "embed_model": report["embed_model"],
+        "reranker": report["reranker"],
+        "hybrid_search": report["hybrid_search"],
+        "concurrent_users": users,
+        "rejected_count": len(report["rejected"]),
+    }
+
+
+def format_report(report: dict) -> str:
+    lines = [CONCURRENCY_NOTE, ""]
+    recommended = report.get("recommended")
+    if not recommended:
+        lines.append(report.get("note") or report.get("empty_reason") or "No model fits.")
+    else:
+        lines.append(f"Recommended: {recommended['id']} ({recommended['engine']})")
+        lines.append(recommended.get("why") or "")
+    if report.get("alternatives"):
+        lines.append("")
+        lines.append("Alternatives:")
+        for row in report["alternatives"]:
+            lines.append(f"- {row['label']}: {row['why']}")
+    lines.append("")
+    lines.append(f"Embedding model: {report.get('embed_model') or 'nomic-embed-text'}")
+    if report.get("reranker"):
+        hybrid = "Hybrid search can be turned on." if report.get("hybrid_search") else "Listed only; hybrid search stays off on a machine this size."
+        lines.append(f"Reranker: {report['reranker']}. {hybrid}")
+    else:
+        lines.append("Reranker: none. This machine is too small to keep one loaded beside the chat model.")
+    interesting = [row for row in report.get("rejected") or [] if "no tool calling" in row.get("reason", "")]
+    if interesting:
+        lines.append("")
+        lines.append("Rejected for missing tool calling:")
+        for row in interesting[:5]:
+            lines.append(f"- {row['id']}: {row['reason']}")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def fetch_text(url: str, timeout: float = 8) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": "localdesk-catalog"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read().decode("utf-8", "replace")
+
+
+def refresh_catalog(catalog, fetch=fetch_text, timeout: float = 8) -> list[Candidate]:
+    """Confirm published tags and replace vLLM weight with the Hugging Face size.
+
+    A page that does not contain any tag we already know is treated as a parse
+    miss and the built-in rows are kept. A page that lists some of our tags
+    drops the ones that are absent.
+    """
+    families: dict[str, set[str] | None] = {}
+    for candidate in catalog:
+        if candidate.family in families or not candidate.ollama_tag:
+            continue
+        url = f"https://ollama.com/library/{candidate.family}/tags"
+        try:
+            html = fetch(url, timeout)
+        except Exception:
+            families[candidate.family] = None
+            continue
+        found = set(OLLAMA_TAG_RE.findall(html))
+        known = {item.ollama_tag for item in catalog if item.family == candidate.family}
+        families[candidate.family] = found if found & known else None
+
+    updated: list[Candidate] = []
+    for candidate in catalog:
+        tags = families.get(candidate.family)
+        if tags is not None and candidate.ollama_tag and candidate.ollama_tag not in tags:
+            continue
+        vllm_gb = candidate.vllm_gb
+        if candidate.vllm_repo:
+            try:
+                payload = json.loads(fetch(f"https://huggingface.co/api/models/{candidate.vllm_repo}", timeout))
+                total = (payload.get("safetensors") or {}).get("total")
+                if total:
+                    vllm_gb = round(float(total) / (1024**3), 2)
+            except Exception:
+                pass
+        updated.append(replace(candidate, vllm_gb=vllm_gb))
+    return updated
+
+
+def try_refresh(catalog=CATALOG, log=None) -> list[Candidate]:
+    try:
+        refreshed = refresh_catalog(catalog)
+    except Exception as exc:
+        if log:
+            log(f"Using the built-in model catalog ({exc}).")
+        return list(catalog)
+    if log:
+        log("Checked Ollama library tags and Hugging Face weight sizes.")
+    return refreshed
+
+
+CANARY = "STAFF-CANARY-9421"
+
+
+def probe_body(kind: str, model: str, engine: str) -> dict:
+    if kind == "tool":
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": "What is the weather in Boston? Use the get_weather tool."}],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "description": "Weather for a city",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"city": {"type": "string"}},
+                            "required": ["city"],
+                        },
+                    },
+                }
+            ],
+            "stream": False,
+        }
+    elif kind == "json":
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": 'Return only a JSON object {"ok": true} with no other text.'}],
+            "stream": False,
+        }
+        if engine == "ollama":
+            body["format"] = "json"
+        else:
+            body["response_format"] = {"type": "json_object"}
+    elif kind == "doc":
+        body = {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "Write a short staff report in Markdown. The first line must be a heading that starts with #.",
+                }
+            ],
+            "stream": False,
+        }
+    elif kind == "rag":
+        body = {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": (
+                        "The only source is below. Answer with the office code and end the reply with Source: office-notes.\n\n"
+                        f"office-notes: The staff office code is {CANARY}."
+                    ),
+                }
+            ],
+            "stream": False,
+        }
+    else:
+        raise ValueError(f"unknown probe {kind}")
+    return body
+
+
+def _message(payload: dict) -> tuple[str, list]:
+    if not isinstance(payload, dict):
+        return str(payload), []
+    if "message" in payload and "choices" not in payload:
+        message = payload.get("message") or {}
+        return str(message.get("content") or ""), list(message.get("tool_calls") or [])
+    choice = (payload.get("choices") or [{}])[0]
+    message = choice.get("message") or {}
+    return str(message.get("content") or ""), list(message.get("tool_calls") or [])
+
+
+def grade(kind: str, payload: dict) -> tuple[bool, str]:
+    text, tool_calls = _message(payload)
+    if kind == "tool":
+        names = []
+        for call in tool_calls:
+            fn = call.get("function") if isinstance(call, dict) else None
+            if isinstance(fn, dict) and fn.get("name"):
+                names.append(fn["name"])
+            elif isinstance(call, dict) and call.get("name"):
+                names.append(call["name"])
+        if names or "get_weather" in text:
+            return True, "tool call present"
+        return False, "the model did not call get_weather"
+    if kind == "json":
+        blob = text.strip()
+        if not blob.startswith("{"):
+            start = blob.find("{")
+            end = blob.rfind("}")
+            blob = blob[start : end + 1] if start >= 0 and end > start else ""
+        try:
+            parsed = json.loads(blob)
+        except json.JSONDecodeError:
+            return False, "the reply was not JSON"
+        if isinstance(parsed, dict) and parsed.get("ok") is True:
+            return True, "JSON ok is true"
+        return False, "JSON did not contain ok: true"
+    if kind == "doc":
+        if text.lstrip().startswith("#"):
+            return True, "markdown heading present"
+        return False, "the report did not start with a markdown heading"
+    if kind == "rag":
+        if CANARY in text and "Source:" in text:
+            return True, "cited the office code"
+        return False, "the reply missed the office code or the citation"
+    raise ValueError(f"unknown probe {kind}")
+
+
+PROBE_ORDER = ("tool", "json", "doc", "rag")
+
+
+def run_capability_suite(chat) -> list[dict]:
+    """`chat(kind, body) -> response dict`. Failures are warnings, not exceptions."""
+    results = []
+    for kind in PROBE_ORDER:
+        try:
+            payload = chat(kind)
+        except Exception as exc:
+            results.append({"name": kind, "ok": False, "detail": str(exc)})
+            continue
+        ok, detail = grade(kind, payload)
+        results.append({"name": kind, "ok": ok, "detail": detail})
+    return results
+
+
+def engine_status_lines(env: dict) -> list[str]:
+    engine = env.get("LOCALDESK_ENGINE") or "ollama"
+    lines = [
+        f"Engine: {engine}",
+        f"Chat model: {env.get('LOCALDESK_MODEL', '')}",
+        f"Ollama model: {env.get('LOCALDESK_OLLAMA_MODEL', '')}",
+        f"vLLM model: {env.get('VLLM_MODEL', '')}",
+        f"vLLM quantization: {env.get('VLLM_QUANTIZATION', '')}",
+        f"Open WebUI Ollama API: {env.get('ENABLE_OLLAMA_API', '')}",
+        f"Open WebUI OpenAI API: {env.get('ENABLE_OPENAI_API', '')}",
+        f"OpenAI-compatible base: {env.get('OPENAI_API_BASE_URL', '') or '(not set)'}",
+        f"Embedding model: {env.get('LOCALDESK_EMBED_MODEL', '')}",
+        f"Reranker: {env.get('LOCALDESK_RERANKER', '') or '(none)'}",
+        CONCURRENCY_NOTE,
+    ]
+    return lines

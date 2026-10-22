@@ -12,7 +12,8 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from lib.render_env import build_env, format_env, load_versions, parse_env, recommend_model, render_caddy
+from lib.models import CONCURRENCY_NOTE, describe, detect_hardware, plan_install, probe_body, run_capability_suite
+from lib.render_env import build_env, format_env, load_versions, parse_env, render_caddy
 
 ROOT = Path(os.environ.get("LOCALDESK_ROOT", Path(__file__).resolve().parents[1]))
 STATE = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk"))
@@ -69,42 +70,45 @@ def normalize(raw: dict) -> dict:
     addons = answers.get("addons") or []
     if isinstance(addons, str):
         addons = [part.strip() for part in addons.split(",") if part.strip()]
+    if "vllm" in addons:
+        addons = [name for name in addons if name != "vllm"]
+        answers.setdefault("engine", "vllm")
     if answers.get("m365"):
         addons.append("m365")
     answers["addons"] = sorted(set(addons))
+    if answers.get("e2e"):
+        answers["engine"] = "ollama"
+    elif answers.get("engine"):
+        engine = str(answers["engine"]).lower()
+        if engine not in {"ollama", "vllm", "both"}:
+            raise ValueError("engine must be ollama, vllm, or both")
+        answers["engine"] = engine
     return answers
 
 
-def hardware() -> dict:
-    ram_kb = 0
-    for line in Path("/proc/meminfo").read_text().splitlines():
-        if line.startswith("MemTotal:"):
-            ram_kb = int(line.split()[1])
-            break
-    ram_gb = round(ram_kb / 1024 / 1024, 1)
-    gpu_name = ""
-    gpu_vram = 0.0
-    if shutil.which("nvidia-smi"):
-        try:
-            out = subprocess.check_output(
-                ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-                text=True,
-                timeout=15,
-            ).strip()
-            if out:
-                first = out.splitlines()[0]
-                gpu_name, memory = [part.strip() for part in first.split(",", 1)]
-                gpu_vram = round(float(memory.split()[0]) / 1024, 1)
-        except (subprocess.SubprocessError, ValueError):
-            gpu_name = "NVIDIA GPU"
-    model = recommend_model(ram_gb, gpu_vram)
-    return {
-        "ram_gb": ram_gb,
-        "gpu_name": gpu_name,
-        "gpu_vram_gb": gpu_vram,
-        "recommended_model": model,
-        "cpu_only": gpu_vram <= 0,
-    }
+def hardware(users: int = 4, vision: bool = False, engine: str | None = None) -> dict:
+    hw = detect_hardware()
+    if os.environ.get("LOCALDESK_E2E") == "1":
+        info = describe(hw, users=1, vision=False, engine="ollama")
+        info["recommended_model"] = "qwen2.5:0.5b"
+        info["engine"] = "ollama"
+        info["note"] = "Recommended for this computer: qwen2.5:0.5b."
+        info["choices"] = [
+            {
+                "id": "qwen2.5:0.5b",
+                "engine": "ollama",
+                "label": "qwen2.5:0.5b — small CPU test model",
+                "why": "Pinned for the automated install.",
+                "ollama_tag": "qwen2.5:0.5b",
+            }
+        ]
+        info["alternatives"] = []
+        info["embed_model"] = "all-minilm"
+        info["reranker"] = ""
+        info["hybrid_search"] = False
+        info["concurrency_note"] = CONCURRENCY_NOTE
+        return info
+    return describe(hw, users=users, vision=vision, engine=engine)
 
 
 def lan_ip() -> str:
@@ -192,7 +196,7 @@ def test_ldap(host: str, port: int, use_tls: bool, bind_dn: str, password: str, 
     return {"ok": True, "message": "Bind succeeded and the search base is visible."}
 
 
-def _run(command: list[str], log, *, cwd: Path | None = None, env: dict | None = None) -> None:
+def _run(command: list[str], log, *, cwd: Path | None = None, env: dict | None = None, check: bool = True) -> int:
     log("$ " + " ".join(command))
     process = subprocess.Popen(
         command,
@@ -206,8 +210,9 @@ def _run(command: list[str], log, *, cwd: Path | None = None, env: dict | None =
     for line in process.stdout:
         log(line.rstrip())
     code = process.wait()
-    if code != 0:
+    if code != 0 and check:
         raise RuntimeError(f"Command failed ({code}): {' '.join(command[:4])}")
+    return code
 
 
 def prepare_host(answers: dict, log=log_print) -> None:
@@ -228,20 +233,27 @@ def profiles_for(env: dict) -> list[str]:
     if not e2e:
         selected.append("code")
     for addon in env.get("LOCALDESK_ADDONS", "").split(","):
-        if addon and not (e2e and addon in {"laya", "vllm"}):
+        if addon and addon != "vllm" and not (e2e and addon == "laya"):
             selected.append(addon)
+    engine = env.get("LOCALDESK_ENGINE", "ollama")
+    if engine in {"vllm", "both"} and not e2e:
+        selected.append("vllm")
     return selected
 
 
-def _compose(env: dict, log, *args: str) -> None:
+def _compose(env: dict, log, *args: str, extra_profiles: tuple[str, ...] = (), check: bool = True) -> int:
     command = ["docker", "compose", "--env-file", str(STATE / "env"), "-f", str(COMPOSE)]
     gpu = STATE / "gpu.yml"
     if gpu.exists():
         command.extend(["-f", str(gpu)])
-    for name in profiles_for(env):
+    profiles = profiles_for(env)
+    for name in extra_profiles:
+        if name not in profiles:
+            profiles.append(name)
+    for name in profiles:
         command.extend(["--profile", name])
     command.extend(args)
-    _run(command, log, cwd=ROOT / "compose")
+    return _run(command, log, cwd=ROOT / "compose", check=check)
 
 
 def _write_gpu_override(info: dict) -> None:
@@ -260,9 +272,21 @@ def assert_groups_private(answers: dict, env: dict) -> None:
 
 def apply(raw: dict, log=log_print) -> dict:
     answers = normalize(raw)
-    info = hardware()
-    if not answers.get("model"):
-        answers["model"] = info["recommended_model"]
+    info = detect_hardware()
+    if answers.get("e2e"):
+        answers.setdefault("model", "qwen2.5:0.5b")
+        answers.setdefault("embed_model", "all-minilm")
+        answers["engine"] = "ollama"
+        answers["reranker"] = ""
+        answers["hybrid_search"] = False
+    else:
+        plan = plan_install(info, answers)
+        warning = plan.pop("model_warning", "")
+        answers.update(plan)
+        if warning:
+            log("Warning: " + warning)
+        elif plan.get("model_why"):
+            log(plan["model_why"])
     log("Preparing the server (Docker, firewall, folders).")
     prepare_host(answers, log)
     STATE.mkdir(parents=True, exist_ok=True)
@@ -280,7 +304,12 @@ def apply(raw: dict, log=log_print) -> dict:
         answers["webui_url"] = f"http://{lan_ip()}"
     env = build_env(answers, versions, existing)
     assert_groups_private(answers, env)
-    (STATE / "answers.json").write_text(json.dumps({key: value for key, value in answers.items() if "secret" not in key and "password" not in key}, indent=2) + "\n")
+    saved = {
+        key: value
+        for key, value in answers.items()
+        if "secret" not in key and "password" not in key and key not in {"allow_unfit", "model_warning"}
+    }
+    (STATE / "answers.json").write_text(json.dumps(saved, indent=2) + "\n")
     (STATE / "answers.json").chmod(0o600)
     env_path = STATE / "env"
     env_path.write_text(format_env(env))
@@ -294,19 +323,33 @@ def apply(raw: dict, log=log_print) -> dict:
         folder = SHARED / name
         folder.mkdir(parents=True, exist_ok=True)
         os.chmod(folder, 0o2770)
-    _write_gpu_override(info)
+    _write_gpu_override({"gpu_vram_gb": info.vram_gb})
     if "laya" in answers["addons"]:
         _ensure_laya(env, log)
-    log("Starting containers.")
+    log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
     _compose(env, log, "up", "-d", "--remove-orphans")
+    engine = env.get("LOCALDESK_ENGINE", "ollama")
+    if engine == "ollama":
+        # The vLLM container is stopped, not removed, and its weight cache stays.
+        log("Stopping vLLM if it was running. Downloaded weights and the database stay on disk.")
+        _compose(env, log, "stop", "vllm", extra_profiles=("vllm",), check=False)
     log("Waiting for the assistant to answer.")
-    _wait_http(f"http://127.0.0.1/health", log)
-    model = env["LOCALDESK_MODEL"]
+    _wait_http("http://127.0.0.1/health", log)
     embed = env["LOCALDESK_EMBED_MODEL"]
     embed_pull = embed if ":" in embed else f"{embed}:latest"
-    log(f"Downloading the chat model ({model}) and the search model ({embed_pull}).")
-    _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
+    if engine in {"ollama", "both"}:
+        model = env.get("LOCALDESK_OLLAMA_MODEL") or env["LOCALDESK_MODEL"]
+        log(f"Downloading the Ollama chat model ({model}).")
+        _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
+    else:
+        log("Chat is served by vLLM. Ollama is kept for embeddings only.")
+    log(f"Downloading the embedding model ({embed_pull}).")
     _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", embed_pull)
+    if engine in {"vllm", "both"}:
+        log("Waiting for vLLM to load its AWQ or GPTQ weights.")
+        _wait_vllm(env, log)
+    if not answers.get("e2e"):
+        _capability_check(env, log)
     log("Restricting models to the selected groups.")
     _run(["python3", str(ROOT / "scripts" / "apply_access.py")], log, env={**os.environ, "LOCALDESK_ENV": str(env_path), "LOCALDESK_WEBUI": "http://127.0.0.1"})
     _close_setup_port()
@@ -345,6 +388,106 @@ def _wait_http(url: str, log, attempts: int = 90) -> None:
         except Exception:
             time.sleep(2)
     raise RuntimeError(f"Timed out waiting for {url}")
+
+
+_PROBE = """
+import json, os, urllib.request
+body = json.loads(os.environ["LOCALDESK_PROBE"])
+request = urllib.request.Request(
+    os.environ["LOCALDESK_PROBE_URL"],
+    data=json.dumps(body).encode(),
+    headers={
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + os.environ.get("LOCALDESK_PROBE_KEY", "localdesk"),
+    },
+)
+with urllib.request.urlopen(request, timeout=180) as response:
+    print(response.read().decode())
+"""
+
+
+def _probe(env: dict, url: str, body: dict) -> dict:
+    command = [
+        "docker",
+        "compose",
+        "--env-file",
+        str(STATE / "env"),
+        "-f",
+        str(COMPOSE),
+        "exec",
+        "-T",
+        "-e",
+        "LOCALDESK_PROBE=" + json.dumps(body),
+        "-e",
+        "LOCALDESK_PROBE_URL=" + url,
+        "-e",
+        "LOCALDESK_PROBE_KEY=" + (env.get("VLLM_API_KEY") or "localdesk"),
+        "open-webui",
+        "python3",
+        "-c",
+        _PROBE,
+    ]
+    completed = subprocess.run(command, cwd=ROOT / "compose", text=True, capture_output=True, timeout=200, check=False)
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "probe failed").strip().splitlines()
+        raise RuntimeError(detail[-1] if detail else "probe failed")
+    return json.loads(completed.stdout)
+
+
+def _wait_vllm(env: dict, log, attempts: int = 120) -> None:
+    import time
+
+    script = (
+        "import os, urllib.request\n"
+        "with urllib.request.urlopen(os.environ['LOCALDESK_PROBE_URL'], timeout=10) as response:\n"
+        "    raise SystemExit(0 if response.status == 200 else 1)\n"
+    )
+    for attempt in range(attempts):
+        command = [
+            "docker",
+            "compose",
+            "--env-file",
+            str(STATE / "env"),
+            "-f",
+            str(COMPOSE),
+            "exec",
+            "-T",
+            "-e",
+            "LOCALDESK_PROBE_URL=http://vllm:8000/health",
+            "open-webui",
+            "python3",
+            "-c",
+            script,
+        ]
+        completed = subprocess.run(command, cwd=ROOT / "compose", capture_output=True, timeout=30, check=False)
+        if completed.returncode == 0:
+            return
+        if attempt % 4 == 0:
+            log("vLLM is still loading the model.")
+        time.sleep(15)
+    raise RuntimeError("Timed out waiting for vLLM. The weights stay cached; rerun setup when the download can finish.")
+
+
+def _capability_check(env: dict, log) -> None:
+    engine = env.get("LOCALDESK_ENGINE", "ollama")
+    runtime = "vllm" if engine in {"vllm", "both"} else "ollama"
+    model = env.get("LOCALDESK_MODEL") or env.get("LOCALDESK_OLLAMA_MODEL")
+    url = "http://vllm:8000/v1/chat/completions" if runtime == "vllm" else "http://ollama:11434/api/chat"
+    log("Running a short capability check: tool call, JSON, a markdown report, and a cited answer.")
+
+    def chat(kind: str) -> dict:
+        return _probe(env, url, probe_body(kind, model, runtime))
+
+    try:
+        results = run_capability_suite(chat)
+    except Exception as exc:
+        log(f"Warning: capability self-test did not run: {exc}")
+        return
+    for item in results:
+        if item["ok"]:
+            log(f"Check passed: {item['name']}.")
+        else:
+            log(f"Warning: {item['name']} failed. {item['detail']}")
 
 
 def _close_setup_port() -> None:

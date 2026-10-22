@@ -49,7 +49,7 @@ Caddy requests a certificate by itself. Leave ports 80 and 443 open.
 
 ## What you get
 
-- Open WebUI and Ollama, with versions pinned in `VERSIONS`
+- Open WebUI, Ollama, and optional vLLM, with versions pinned in `VERSIONS`
 - Postgres with pgvector
 - Caddy for HTTP and, once a domain is set, automatic HTTPS
 - Docling for office documents, and a code runner with no outbound network
@@ -58,7 +58,19 @@ Caddy requests a certificate by itself. Leave ports 80 and 443 open.
 
 Laya is off unless you enable it. It cannot attach a knowledge base outside the signed-in person's groups.
 
-CPU-only servers get a small model. A machine with an NVIDIA GPU is offered a larger one. The first run installs Docker. An NVIDIA driver is installed when a GPU is present and `nvidia-smi` does not work yet; reboot if it says so, then run setup again.
+The installer reads the GPU count, VRAM, compute capability, CPU, memory, and free disk, then ranks models that fit. A model is offered only when it can call tools, hold at least a 32k context for document search, and follow instructions well enough to draft a report. Ollama is the GGUF 4-bit default. vLLM (AWQ or GPTQ 4-bit) is the better engine when many people chat at once. Either engine, or both, can be selected in the wizard and changed later without reinstalling or deleting chats:
+
+```bash
+sudo localdesk engine set ollama
+sudo localdesk engine set vllm
+sudo localdesk engine set both
+sudo localdesk engine status
+sudo localdesk models recommend
+sudo localdesk models install qwen2.5:7b
+sudo localdesk models test
+```
+
+`models test` warns if a tool call, JSON reply, markdown report, or cited answer fails. It does not remove the model. The first run installs Docker. An NVIDIA driver is installed when a GPU is present and `nvidia-smi` does not work yet; reboot if it says so, then run setup again.
 
 ## After setup
 

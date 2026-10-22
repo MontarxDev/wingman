@@ -13,6 +13,7 @@ volumes:
   caddy-config:
   n8n:
   searxng:
+  hf-cache:
 
 services:
   caddy:
@@ -196,7 +197,24 @@ services:
     restart: unless-stopped
     environment:
       HF_HUB_DISABLE_TELEMETRY: "1"
-    command: ["--model", "${VLLM_MODEL:-openai/gpt-oss-20b}"]
+      VLLM_API_KEY: ${VLLM_API_KEY:-localdesk}
+    command:
+      - --model
+      - ${VLLM_MODEL:-Qwen/Qwen2.5-7B-Instruct-AWQ}
+      - --served-model-name
+      - ${VLLM_SERVED_NAME:-qwen2.5:7b}
+      - --quantization
+      - ${VLLM_QUANTIZATION:-awq}
+      - --max-model-len
+      - ${VLLM_MAX_MODEL_LEN:-32768}
+      - --gpu-memory-utilization
+      - "0.90"
+      - --tensor-parallel-size
+      - ${VLLM_TENSOR_PARALLEL:-1}
+      - --api-key
+      - ${VLLM_API_KEY:-localdesk}
+    volumes:
+      - hf-cache:/root/.cache/huggingface
     networks: [web]
     ipc: host
     deploy:

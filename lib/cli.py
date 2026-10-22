@@ -13,6 +13,8 @@ from pathlib import Path
 
 from lib import setup, wizard
 from lib.access import membership_edits
+from lib.models import engine_status_lines, format_report, mapped_model_id, rank, try_refresh
+from lib.models import detect_hardware
 from lib.render_env import parse_env
 from lib.webui import WebUI
 
@@ -39,12 +41,17 @@ def _ask(tty, prompt: str, default: str = "", secret: bool = False) -> str:
 def prompt_answers() -> dict:
     tty = _tty()
     info = setup.hardware()
-    print(f"Memory: {info['ram_gb']} GB. Graphics: {info['gpu_name'] or 'CPU only'}.")
-    print(f"Recommended model: {info['recommended_model']}")
+    print(f"Memory: {info['ram_gb']} GB. Processor: {info['cpu_cores']} cores. Disk free: {info['disk_free_gb']} GB.")
+    print(f"Graphics: {info['gpu_label'] or 'CPU only'}.")
+    print(info["concurrency_note"])
+    print(f"Recommended: {info['recommended_model']} on {info['engine']}.")
+    print(info["note"])
     answers = {
         "org_name": _ask(tty, "Organization name", "LocalDesk"),
         "admin_email": _ask(tty, "Break-glass admin email"),
         "auth": _ask(tty, "Sign-in: entra, ldap, or later", "later"),
+        "engine": _ask(tty, "Engine: ollama, vllm, or both", info["engine"] or "ollama"),
+        "concurrent_users": int(_ask(tty, "People chatting at once", str(info.get("concurrent_users") or 4)) or "4"),
         "model": _ask(tty, "Model", info["recommended_model"]),
         "groups": _ask(tty, "Groups, comma separated", "staff"),
         "addons": _ask(tty, "Add-ons (searxng,n8n,laya) or blank", ""),
@@ -270,6 +277,72 @@ def cmd_sync_groups(args) -> None:
             print(f"{email}: already matches the directory")
 
 
+def _require_root(command: str) -> None:
+    if os.geteuid() != 0:
+        raise SystemExit(f"Run as root: sudo localdesk {command}")
+
+
+def _load_answers() -> dict:
+    path = setup.STATE / "answers.json"
+    if not path.exists():
+        raise SystemExit("LocalDesk is not installed yet.")
+    return json.loads(path.read_text())
+
+
+def cmd_engine_set(args) -> None:
+    _require_root("engine set")
+    answers = _load_answers()
+    answers["engine"] = args.name
+    if answers.get("model"):
+        mapped = mapped_model_id(answers["model"], args.name)
+        if mapped:
+            answers["model"] = mapped
+        else:
+            answers.pop("model", None)
+            print(f"{args.name} has no build of the current model. LocalDesk will pick one that fits.")
+    # apply() runs compose up -d. It does not delete volumes.
+    result = setup.apply(answers)
+    print(f"Engine is {args.name}. Open {result['url']}")
+
+
+def cmd_engine_status(_args) -> None:
+    path = setup.STATE / "env"
+    if not path.exists():
+        raise SystemExit("LocalDesk is not installed yet.")
+    env = parse_env(path.read_text())
+    print("\n".join(engine_status_lines(env)))
+
+
+def cmd_models_recommend(args) -> None:
+    hardware = detect_hardware()
+    kwargs = {"users": args.users, "vision": args.vision, "engine": args.engine}
+    if not args.offline:
+        kwargs["catalog"] = try_refresh(log=print)
+    report = rank(hardware, **kwargs)
+    print(format_report(report))
+
+
+def cmd_models_install(args) -> None:
+    _require_root("models install")
+    answers = _load_answers()
+    answers["model"] = args.name
+    answers["allow_unfit"] = True
+    if args.engine:
+        answers["engine"] = args.engine
+    result = setup.apply(answers)
+    print(f"Installed {args.name}. Open {result['url']}")
+    print("If a capability check warned, the model is still installed. Read the lines above before pointing staff at it.")
+
+
+def cmd_models_test(_args) -> None:
+    _require_root("models test")
+    path = setup.STATE / "env"
+    if not path.exists():
+        raise SystemExit("LocalDesk is not installed yet.")
+    env = parse_env(path.read_text())
+    setup._capability_check(env, print)
+
+
 def cmd_domain(args) -> None:
     result = setup.set_domain(args.name)
     print(result["url"])
@@ -336,6 +409,27 @@ def main() -> None:
     sync = sub.add_parser("sync-groups")
     sync.add_argument("--map", required=True, help="JSON file of email to group names")
     sync.set_defaults(func=cmd_sync_groups)
+    engine = sub.add_parser("engine")
+    engine_sub = engine.add_subparsers(dest="engine_command", required=True)
+    engine_set = engine_sub.add_parser("set")
+    engine_set.add_argument("name", choices=["ollama", "vllm", "both"])
+    engine_set.set_defaults(func=cmd_engine_set)
+    engine_status = engine_sub.add_parser("status")
+    engine_status.set_defaults(func=cmd_engine_status)
+    models = sub.add_parser("models")
+    models_sub = models.add_subparsers(dest="models_command", required=True)
+    recommend = models_sub.add_parser("recommend")
+    recommend.add_argument("--users", type=int, default=4)
+    recommend.add_argument("--vision", action="store_true")
+    recommend.add_argument("--engine", choices=["ollama", "vllm", "both"], default=None)
+    recommend.add_argument("--offline", action="store_true")
+    recommend.set_defaults(func=cmd_models_recommend)
+    install_model = models_sub.add_parser("install")
+    install_model.add_argument("name")
+    install_model.add_argument("--engine", choices=["ollama", "vllm", "both"])
+    install_model.set_defaults(func=cmd_models_install)
+    test_model = models_sub.add_parser("test")
+    test_model.set_defaults(func=cmd_models_test)
     domain = sub.add_parser("domain")
     domain.add_argument("name")
     domain.set_defaults(func=cmd_domain)

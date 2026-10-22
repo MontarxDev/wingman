@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lib.render_env import SECRET_KEYS, build_env, format_env, load_versions, parse_env, quote_env, recommend_model
+from lib.render_env import SECRET_KEYS, build_env, format_env, load_versions, parse_env, quote_env
 from lib.setup import assert_groups_private, normalize
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,12 +20,6 @@ class RenderEnvTests(unittest.TestCase):
     def setUp(self):
         os.environ.pop("LOCALDESK_E2E", None)
         os.environ.pop("LOCALDESK_SKIP_FIREWALL", None)
-
-    def test_recommend_model_follows_memory(self):
-        self.assertEqual(recommend_model(8, 0), "qwen2.5:0.5b")
-        self.assertEqual(recommend_model(16, 0), "qwen2.5:3b")
-        self.assertEqual(recommend_model(32, 0), "qwen3:8b")
-        self.assertEqual(recommend_model(8, 24), "gpt-oss:20b")
 
     def test_quote_roundtrip_keeps_json(self):
         payload = json.dumps({"key": 'say "hello"', "dollar": "a$b"}, separators=(",", ":"))
