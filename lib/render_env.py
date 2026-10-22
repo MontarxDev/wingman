@@ -54,7 +54,9 @@ def parse_env(text: str) -> dict[str, str]:
         key, value = line.split("=", 1)
         if len(value) >= 2 and value[0] == value[-1] == '"':
             value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\").replace("$$", "$")
-        values[key] = value
+        # A later empty copy of the same key must not wipe a value already read.
+        if key not in values or (values[key] == "" and value != ""):
+            values[key] = value
     return alias_env(values)
 
 
@@ -289,6 +291,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "WINGMAN_SMTP_TO": answers.get("smtp_to") or "",
             "WINGMAN_SMTP_USER": answers.get("smtp_user") or "",
             "WINGMAN_SMTP_PASSWORD": answers.get("smtp_password") or "",
+            "WINGMAN_SMTP_SECURITY": answers.get("smtp_security") or "",
             "WINGMAN_AUTO_REBOOT": answers.get("auto_reboot") or "off",
             "WINGMAN_TLS_SOURCE": answers.get("tls_source") or "acme",
             "HF_HUB_OFFLINE": "1",

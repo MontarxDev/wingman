@@ -5,9 +5,26 @@
 set -euo pipefail
 
 REF=""
+DEB=""
 ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --deb)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Give a package file after --deb." >&2
+        exit 1
+      fi
+      DEB="$2"
+      shift 2
+      ;;
+    --deb=*)
+      DEB="${1#--deb=}"
+      if [[ -z "${DEB}" ]]; then
+        echo "Give a package file after --deb." >&2
+        exit 1
+      fi
+      shift
+      ;;
     --version)
       if [[ $# -lt 2 || -z "${2:-}" ]]; then
         echo "Give a tag or branch after --version." >&2
@@ -43,6 +60,15 @@ fi
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Run as root: sudo bash install.sh" >&2
   exit 1
+fi
+
+if [[ -n "${DEB}" ]]; then
+  if [[ ! -f "${DEB}" ]]; then
+    echo "That package file was not found." >&2
+    exit 1
+  fi
+  apt-get install -y "${DEB}"
+  exit 0
 fi
 
 promote_wingman_env() {

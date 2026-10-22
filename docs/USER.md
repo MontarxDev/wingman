@@ -1,8 +1,8 @@
 # Using Wingman
 
-Open the address your administrator gave you, for example `https://assistant.example.edu`. Sign in with the same work account you use on your PC.
+Open the address your administrator gave you, for example `https://assistant.example.edu`. The sign-in page asks for your email, your password, and the 6-digit code from your authenticator app.
 
-If your organization uses Microsoft Entra ID, choose the Microsoft button. On a domain-joined or Entra-joined computer, Edge or Chrome may already know that account. If your organization uses on-premises Active Directory, sign in with the short username you use for Windows and your Windows password.
+If your organization uses Microsoft Entra ID, choose the Microsoft button when it is shown. On a domain-joined or Entra-joined computer, Edge or Chrome may already know that account. If your organization uses on-premises Active Directory, sign in with the short username you use for Windows, your Windows password, and the authenticator code. A local account uses the password and the code an administrator gave you once. Ask the administrator to enroll you with `sudo wingman mfa enroll you@example.edu` if you do not have an authenticator yet. That command shows the secret one time. You type later codes on the sign-in page. Do not send the secret in chat.
 
 You stay signed in for a workday (usually 8 hours). An idle browser is signed out after about an hour. When you are done on a shared computer, sign out yourself.
 
@@ -22,7 +22,7 @@ Mail help writes a draft in your mailbox or shows you a draft on this server. It
 
 You can ask for a Word, Excel, PowerPoint, or PDF file built from documents your group is allowed to read. The file is created on this server. Text from a group you are not in is left out.
 
-Meeting notes take a recording you upload and the notes you type or that local speech-to-text produces. Speaker names are not detected. The local diarization tool that was reviewed did not pass a safety check, so names are not added. Treat the timing line on that page as a planning estimate. The recording is not sent to a cloud transcription service by Wingman.
+Meeting notes take a recording you upload, or a transcript you type when you do not have a recording. Speaker names are not detected. The local diarization tool that was reviewed did not pass a safety check, so names are not added. Treat the timing line on that page as a planning estimate. The recording is not sent to a cloud transcription service by Wingman.
 
 Spreadsheet help runs on this server against a workbook you are allowed to use. It does not upload the workbook to a public website.
 

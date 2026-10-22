@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -57,7 +58,7 @@ def identity() -> int:
     return 0
 
 
-def retention() -> int:
+def retention(run=None) -> int:
     path = STATE / "chat-index.json"
     records = json.loads(path.read_text()) if path.exists() else []
     holds = set()
@@ -69,13 +70,43 @@ def retention() -> int:
     if env.exists():
         for line in env.read_text().splitlines():
             found = prefixed_value(line, "CHAT_RETENTION_DAYS")
-            if found is not None:
+            if found is not None and str(found).strip() != "":
                 days = found
     plan = purge_plan(records, datetime.now(timezone.utc), days, holds)
     from lib.copilot import purge_expired
 
     removed = purge_expired(STATE / "runtime", datetime.now(timezone.utc), days, holds)
-    _note("retention.purge", {"count": plan["count"], "copilot": removed})
+    postgres = "skipped"
+    if str(days).strip().lower() != "never":
+        try:
+            window = int(str(days).strip())
+        except ValueError:
+            window = 0
+        if window > 0:
+            from lib.security.chats import DELETE_OLD, holds_value, psql_argv
+
+            cutoff = int((datetime.now(timezone.utc) - timedelta(days=window)).timestamp())
+            argv = [
+                "docker",
+                "compose",
+                "--env-file",
+                str(env),
+                "--project-directory",
+                "/opt/wingman/compose",
+                "-f",
+                "/opt/wingman/compose/docker-compose.yml",
+                "exec",
+                "-T",
+                "db",
+                *psql_argv(DELETE_OLD, {"wingman_cutoff": str(cutoff), "wingman_holds": holds_value(holds)}),
+            ]
+            runner = run or subprocess.run
+            completed = runner(argv, capture_output=True, text=True, check=False)
+            postgres = "deleted" if getattr(completed, "returncode", 1) == 0 else "failed"
+            if postgres == "failed":
+                _note("retention.purge", {"count": plan["count"], "copilot": removed, "postgres": postgres})
+                return 1
+    _note("retention.purge", {"count": plan["count"], "copilot": removed, "postgres": postgres})
     return 0
 
 

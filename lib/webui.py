@@ -145,10 +145,54 @@ class WebUI:
 
 
 def citation_filename(relative: str) -> str:
-    """Group plus file name, with no slash, so Open WebUI keeps the whole label."""
-    parts = [part for part in Path(relative).parts if part not in {"", ".", ".."}]
-    name = " / ".join(parts) if parts else Path(relative).name
+    """File name only. The group folder is not the label a person sees."""
+    parts = [part for part in Path(str(relative).replace(" / ", "/")).parts if part not in {"", ".", ".."}]
+    name = parts[-1] if parts else Path(str(relative)).name
     return name.replace('"', "'").replace("\r", " ").replace("\n", " ").strip()
+
+
+def _user_rows(payload) -> list:
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict):
+        for key in ("users", "items", "data"):
+            rows = payload.get(key)
+            if isinstance(rows, list):
+                return [item for item in rows if isinstance(item, dict)]
+    return []
+
+
+def push_user_password(client, email: str, password: str) -> str:
+    """Set an existing chat password with the user update API. Add only a new account."""
+    address = email.strip().lower()
+    try:
+        payload = client.request("GET", "/api/v1/users/all")
+    except WebUIError:
+        payload = client.request("GET", "/api/v1/users/")
+    match = None
+    for row in _user_rows(payload):
+        if str(row.get("email") or "").strip().lower() == address:
+            match = row
+            break
+    if match and match.get("id"):
+        client.request(
+            "POST",
+            f"/api/v1/users/{match['id']}/update",
+            {
+                "role": match.get("role") or "user",
+                "name": match.get("name") or address.split("@", 1)[0],
+                "email": match.get("email") or address,
+                "profile_image_url": match.get("profile_image_url") or "/user.png",
+                "password": password,
+            },
+        )
+    else:
+        client.request(
+            "POST",
+            "/api/v1/auths/add",
+            {"name": address.split("@", 1)[0], "email": address, "password": password, "role": "user"},
+        )
+    return "The chat service accepted a new local password."
 
 
 def encode_upload(path: Path, filename: str) -> tuple[bytes, str]:

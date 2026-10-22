@@ -72,6 +72,14 @@ _COPILOT_PAGES = {
     "/wingman/copilot/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/wingman/copilot/app.css": ("app.css", "text/css; charset=utf-8"),
 }
+_AUTH_PAGES = {
+    "/auth": ("index.html", "text/html; charset=utf-8"),
+    "/auth/": ("index.html", "text/html; charset=utf-8"),
+    "/auth/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/auth/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/auth/app.css": ("app.css", "text/css; charset=utf-8"),
+}
+_SIGNIN_PAGE = ("index.html", "text/html; charset=utf-8")
 LOCKDOWN = "Ordinary sign-in is stopped. The break-glass account on this server is still accepted."
 
 
@@ -276,6 +284,8 @@ class Gate:
             branded = self._brand_asset(target)
             if branded is not None:
                 return branded
+        if method == "GET" and target in _AUTH_PAGES:
+            return self._static_page("auth", _AUTH_PAGES[target])
         if target not in {"/health", "/healthz"} and client and not self.rates.allow(client, self.clock()):
             self._note("refused: rate limit")
             return self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."})
@@ -287,6 +297,8 @@ class Gate:
             return self._proxy(method, path, headers, body)
         email, failure = self._authenticate(headers, touch=counts_as_activity(method, target))
         if failure:
+            if method == "GET" and target == "/":
+                return self._static_page("auth", _SIGNIN_PAGE)
             self._note(f"refused {method} {target}: session closed")
             return failure
         action, groups = self._directory(email, headers)

@@ -240,12 +240,18 @@ services:
       WINGMAN_SECRETS: /etc/wingman/secrets
       WINGMAN_SESSIONS: /etc/wingman/runtime/chat-sessions.json
       WINGMAN_AUDIT_DIR: /audit
+      CLAMD_HOST: ${CLAMD_HOST}
+      CLAMD_SOCKET: ${CLAMD_SOCKET:-/run/clamav/clamd.ctl}
+      CLAMD_REQUIRED: ${CLAMD_REQUIRED}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
       - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
       - ${WINGMAN_STATE_DIR}/secrets:/etc/wingman/secrets:ro
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime
       - /srv/wingman/audit:/audit
+      - /run/clamav:/run/clamav:ro
     tmpfs:
       - /tmp
       - /run
@@ -325,6 +331,19 @@ services:
   code-runner:
     <<: *lockdown
     profiles: ["code"]
+    # The image entrypoint starts as root and drops privileges. no-new-privileges
+    # blocks that drop and the container exits, then unless-stopped starts it again.
+    user: "0:0"
+    security_opt:
+      - no-new-privileges:false
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
     # gVisor wraps this runner. The root stays read-only; the workspace is a tmpfs.
     # A new container per calculation would need the Docker socket, which is not mounted.
     runtime: runsc
@@ -343,6 +362,8 @@ services:
       HOME: /tmp
       MPLCONFIGDIR: /tmp
       XDG_CACHE_HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPYCACHEPREFIX: /tmp
     # gVisor rejects writes on the read-only root. Charts and the terminal
     # need a home directory and shared memory, or the runner exits at start.
     shm_size: 256mb
@@ -414,6 +435,10 @@ services:
       OAUTH2_PROXY_UPSTREAMS: "http://n8n:5678/"
       OAUTH2_PROXY_PROVIDER: "oidc"
       OAUTH2_PROXY_OIDC_ISSUER_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/v2.0"
+      OAUTH2_PROXY_SKIP_OIDC_DISCOVERY: "true"
+      OAUTH2_PROXY_LOGIN_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/oauth2/v2.0/authorize"
+      OAUTH2_PROXY_REDEEM_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/oauth2/v2.0/token"
+      OAUTH2_PROXY_OIDC_JWKS_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/discovery/v2.0/keys"
       OAUTH2_PROXY_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-wingman}
       OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
       OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
@@ -436,6 +461,19 @@ services:
   kuma:
     <<: *lockdown
     profiles: ["kuma"]
+    # Uptime Kuma's data directory is root-owned and the image then drops to node.
+    # no-new-privileges blocks that drop and the container restart-loops.
+    user: "0:0"
+    security_opt:
+      - no-new-privileges:false
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
     image: ${KUMA_IMAGE}
     restart: unless-stopped
     env_file:
@@ -461,6 +499,10 @@ services:
       OAUTH2_PROXY_UPSTREAMS: "http://kuma:3001/"
       OAUTH2_PROXY_PROVIDER: "oidc"
       OAUTH2_PROXY_OIDC_ISSUER_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/v2.0"
+      OAUTH2_PROXY_SKIP_OIDC_DISCOVERY: "true"
+      OAUTH2_PROXY_LOGIN_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/oauth2/v2.0/authorize"
+      OAUTH2_PROXY_REDEEM_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/oauth2/v2.0/token"
+      OAUTH2_PROXY_OIDC_JWKS_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/discovery/v2.0/keys"
       OAUTH2_PROXY_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-wingman}
       OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET_KUMA}
       OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET_KUMA}

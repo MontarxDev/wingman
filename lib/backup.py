@@ -51,9 +51,9 @@ def extract_latest_dump(repository: Path, password: str, dest: Path, snapshot_pa
         raise RuntimeError("restic is not installed, so the restore test cannot run.")
     if not password:
         raise RuntimeError("RESTIC_PASSWORD is missing.")
-    env = os.environ.copy()
-    env["RESTIC_REPOSITORY"] = str(repository)
-    env["RESTIC_PASSWORD"] = password
+    from lib.supply import restic_environment
+
+    env = restic_environment(repository, password)
     dest.parent.mkdir(parents=True, exist_ok=True)
     completed = run(
         [restic, "dump", "latest", snapshot_path],

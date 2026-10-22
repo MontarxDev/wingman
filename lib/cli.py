@@ -755,6 +755,10 @@ def cmd_rotate_secrets(_args) -> None:
 def cmd_uninstall(args) -> None:
     if not args.yes:
         raise SystemExit("Refusing to uninstall without --yes")
+    from lib.units import stop_command
+
+    subprocess.run(stop_command(), check=False)
+    subprocess.run(["systemctl", "daemon-reload"], check=False)
     try:
         _compose("down")
     except SystemExit:
@@ -912,7 +916,12 @@ def main() -> None:
     uninstall.add_argument("--yes", action="store_true")
     uninstall.set_defaults(func=cmd_uninstall)
     args = parser.parse_args()
-    args.func(args)
+    if args.command != "help" and os.geteuid() != 0:
+        raise SystemExit(f"Run as root: sudo wingman {args.command}")
+    try:
+        args.func(args)
+    except PermissionError:
+        raise SystemExit(f"Run as root: sudo wingman {args.command}") from None
 
 
 if __name__ == "__main__":
@@ -920,3 +929,5 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         sys.exit(130)
+    except PermissionError:
+        sys.exit("Run as root: sudo wingman")

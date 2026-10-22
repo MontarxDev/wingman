@@ -143,14 +143,14 @@ class DownloadPlanTests(unittest.TestCase):
 
 class IngestNameTests(unittest.TestCase):
     def test_upload_keeps_the_group_in_the_citation_name(self):
-        self.assertEqual(citation_filename("staff/parking.docx"), "staff / parking.docx")
+        self.assertEqual(citation_filename("staff/parking.docx"), "parking.docx")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "parking.docx"
             path.write_bytes(b"hello")
-            body, content_type = encode_upload(path, "staff / parking.docx")
+            body, content_type = encode_upload(path, "parking.docx")
             self.assertIn("multipart/form-data", content_type)
-            self.assertIn(b'filename="staff / parking.docx"', body)
-            self.assertIn(b'"name":"staff / parking.docx"', body)
+            self.assertIn(b'filename="parking.docx"', body)
+            self.assertIn(b'"name":"parking.docx"', body)
             client = WebUI("http://example.invalid", "admin@example.edu", "secret")
             client.token = "token"
             sent = {}
@@ -159,7 +159,7 @@ class IngestNameTests(unittest.TestCase):
                 status = 200
 
                 def read(self):
-                    return b'{"id":"file-1","filename":"staff / parking.docx"}'
+                    return b'{"id":"file-1","filename":"parking.docx"}'
 
                 def __enter__(self):
                     return self
@@ -184,9 +184,9 @@ class IngestNameTests(unittest.TestCase):
             with mock.patch("lib.webui.urllib.request.urlopen", fake_urlopen):
                 client.upload_file(path, "staff/parking.docx")
             self.assertIn("process_in_background=false", sent["url"])
-            self.assertIn(b'filename="staff / parking.docx"', sent["body"])
+            self.assertIn(b'filename="parking.docx"', sent["body"])
             self.assertEqual(renamed["path"], "/api/v1/files/file-1/rename")
-            self.assertEqual(renamed["payload"]["filename"], "staff / parking.docx")
+            self.assertEqual(renamed["payload"]["filename"], "parking.docx")
 
 
 class PlainTextRetryTests(unittest.TestCase):

@@ -450,13 +450,16 @@ class Store:
             ok = folder.is_dir() and os.access(folder, os.R_OK)
             message = "The folder is readable." if ok else "That folder is not readable on this server."
         elif source["type"] in {"smb", "nfs"} and self.execute and self.runner is not None:
+            mountpoint = self.root / source_id / "remote"
+            mountpoint.mkdir(parents=True, exist_ok=True)
             if source["type"] == "smb":
                 self._write_cifs(source_id)
             completed = self.runner(plan["argv"])
             code = getattr(completed, "returncode", 1)
-            ok = code == 0
+            output = ((getattr(completed, "stdout", "") or "") + (getattr(completed, "stderr", "") or "")).lower()
+            ok = code == 0 or "already mounted" in output
             message = plan["message"] if ok else "The read-only mount did not succeed."
-            self.runner(["umount", str(self.root / source_id / "remote")])
+            self.runner(["umount", str(mountpoint)])
         source["status"]["last_test"] = _now()
         source["status"]["message"] = message
         self._write_public(source)

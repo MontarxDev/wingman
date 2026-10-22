@@ -525,6 +525,12 @@
         <input id="smtp-host" type="text" placeholder="mail.example.edu" autocomplete="off">
         <label for="smtp-port">Port</label>
         <input id="smtp-port" type="text" value="587" inputmode="numeric" autocomplete="off">
+        <label for="smtp-security">Encryption</label>
+        <select id="smtp-security">
+          <option value="starttls">STARTTLS</option>
+          <option value="ssl">SSL</option>
+          <option value="none">None</option>
+        </select>
         <label for="smtp-from">From address</label>
         <input id="smtp-from" type="email" autocomplete="off">
         <label for="smtp-to">To address</label>

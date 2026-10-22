@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Build dist/wingman_<version>_amd64.deb from this tree.
+# The same SOURCE_DATE_EPOCH produces the same sha256.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -8,25 +9,42 @@ ARCH="amd64"
 STAGE="$(mktemp -d)"
 PKG="${STAGE}/wingman_${VERSION}_${ARCH}"
 
+export TZ=UTC
+export LC_ALL=C
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+  SOURCE_DATE_EPOCH="$(git -C "${ROOT}" log -1 --format=%ct 2>/dev/null || true)"
+  if [[ -z "${SOURCE_DATE_EPOCH}" ]]; then
+    SOURCE_DATE_EPOCH=1700000000
+  fi
+fi
+export SOURCE_DATE_EPOCH
+
 cleanup() { rm -rf "${STAGE}"; }
 trap cleanup EXIT
 
 mkdir -p "${PKG}/DEBIAN" "${PKG}/usr/bin" "${PKG}/lib/systemd/system" "${PKG}/opt/wingman"
-tar -C "${ROOT}" \
-  --exclude .git \
-  --exclude dist \
-  --exclude tests \
-  --exclude packaging \
-  --exclude .github \
-  --exclude __pycache__ \
-  --exclude '*.pyc' \
-  --exclude '*.deb' \
-  -cf - . | tar -C "${PKG}/opt/wingman" -xf -
+list="$(mktemp)"
+(
+  cd "${ROOT}"
+  find . \
+    -path './.git' -prune -o \
+    -path './dist' -prune -o \
+    -path './tests' -prune -o \
+    -path './packaging' -prune -o \
+    -path './.github' -prune -o \
+    -name '__pycache__' -prune -o \
+    -name '*.pyc' -prune -o \
+    -name '*.deb' -prune -o \
+    -print
+) | sed '/^\.$/d' | LC_ALL=C sort > "${list}"
+tar --no-recursion --mtime="@${SOURCE_DATE_EPOCH}" -C "${ROOT}" -T "${list}" -cf - | tar -C "${PKG}/opt/wingman" -xf -
+rm -f "${list}"
 install -m 0755 "${ROOT}/bin/wingman" "${PKG}/usr/bin/wingman"
 install -m 0755 "${ROOT}/bin/localdesk" "${PKG}/usr/bin/localdesk"
 install -m 0644 "${ROOT}/packaging/wingman-setup.service" "${PKG}/lib/systemd/system/wingman-setup.service"
 install -m 0755 "${ROOT}/packaging/postinst" "${PKG}/DEBIAN/postinst"
 install -m 0755 "${ROOT}/packaging/prerm" "${PKG}/DEBIAN/prerm"
+install -m 0755 "${ROOT}/packaging/postrm" "${PKG}/DEBIAN/postrm"
 
 cat > "${PKG}/DEBIAN/control" <<EOF
 Package: wingman
@@ -46,6 +64,13 @@ Description: Private local AI server
  Wingman installs a local chat assistant and a browser setup wizard.
  Docker is installed on first setup. Knowledge bases stay on this machine.
 EOF
+
+clamp_mtime() {
+  find "$1" -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' path; do
+    touch -h -d "@${SOURCE_DATE_EPOCH}" "${path}" 2>/dev/null || touch -d "@${SOURCE_DATE_EPOCH}" "${path}"
+  done
+}
+clamp_mtime "${PKG}"
 
 mkdir -p "${ROOT}/dist"
 DEB="${ROOT}/dist/wingman_${VERSION}_${ARCH}.deb"

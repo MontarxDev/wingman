@@ -596,6 +596,16 @@ def assert_groups_private(answers: dict, env: dict) -> None:
         raise ValueError("Refusing public groups without allow_public. Knowledge bases are private by default.")
 
 
+def install_skillspector(answers: dict, log, run=None) -> bool:
+    """Install the pinned SkillSpector wheel. End-to-end and offline runs skip the download."""
+    if answers.get("e2e") or answers.get("skip_supply"):
+        log("SkillSpector download skipped for this run.")
+        return False
+    script = ROOT / "scripts" / "install_skillspector.sh"
+    (run or _run)(["bash", str(script)], log)
+    return True
+
+
 def apply(raw: dict, log=log_print) -> dict:
     from lib.progress import InstallLog
 
@@ -637,6 +647,8 @@ def _apply(raw: dict, log=log_print) -> dict:
     else:
         log("Preparing the server (Docker, firewall, folders).")
     prepare_host(answers, log)
+    log("Installing the pinned SkillSpector scanner.")
+    install_skillspector(answers, log)
     STATE.mkdir(parents=True, exist_ok=True)
     cert = STATE / "ldap-ca.crt"
     provided = answers.get("ldap_ca_cert") or ""

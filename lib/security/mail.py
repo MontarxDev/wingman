@@ -36,6 +36,7 @@ def write_alert_config(state: Path, answers: dict) -> None:
         "channel": channel,
         "smtp_host": str(answers.get("smtp_host") or "").strip(),
         "smtp_port": port,
+        "smtp_security": smtp_mode({"smtp_security": answers.get("smtp_security")}, port),
         "smtp_from": str(answers.get("smtp_from") or "").strip(),
         "smtp_to": str(answers.get("smtp_to") or "").strip(),
         "smtp_user": str(answers.get("smtp_user") or "").strip(),
@@ -70,6 +71,30 @@ def load_password(state: Path, env: dict | None = None) -> str:
     return str((env or {}).get("WINGMAN_SMTP_PASSWORD") or "")
 
 
+def smtp_mode(settings: dict, port: int) -> str:
+    """starttls, ssl, or none. An empty choice follows the port: 465, 25, otherwise STARTTLS."""
+    text = str((settings or {}).get("smtp_security") or "").strip().lower()
+    if text in {"starttls", "ssl", "none"}:
+        return text
+    if port == 465:
+        return "ssl"
+    if port == 25:
+        return "none"
+    return "starttls"
+
+
+def _smtp_failure(exc: BaseException) -> str:
+    name = type(exc).__name__.lower()
+    text = str(exc).lower()
+    if "starttls" in name or "starttls" in text or "encryption" in text:
+        return "The mail relay did not start encryption."
+    if "auth" in name or "login" in name or "auth" in text or "535" in text:
+        return "The mail relay rejected the username or password."
+    if "recipient" in name or "recipient" in text or "550" in text or "mailbox" in text:
+        return "The mail relay refused the recipient."
+    return "The mail relay refused the message."
+
+
 def deliver(settings: dict, password: str, subject: str, body: str, connect=None) -> None:
     host = str(settings.get("smtp_host") or "").strip()
     try:
@@ -81,6 +106,7 @@ def deliver(settings: dict, password: str, subject: str, body: str, connect=None
     user = str(settings.get("smtp_user") or "").strip()
     if not host or not sender or not recipient:
         raise SmtpError("The mail relay is not fully configured.")
+    mode = smtp_mode(settings, port)
     secret = password or ""
     if secret:
         subject = subject.replace(secret, "[redacted]")
@@ -88,13 +114,18 @@ def deliver(settings: dict, password: str, subject: str, body: str, connect=None
     try:
         if connect is not None:
             client = connect(host, port, timeout=15)
-        elif port == 465:
+        elif mode == "ssl":
             client = smtplib.SMTP_SSL(host, port, timeout=15)
         else:
             client = smtplib.SMTP(host, port, timeout=15)
+    except SmtpError:
+        raise
+    except Exception:
+        raise SmtpError("Could not connect to the mail relay.") from None
+    try:
         try:
             client.ehlo()
-            if port not in {25, 465}:
+            if mode == "starttls":
                 client.starttls()
                 client.ehlo()
             if user:
@@ -104,17 +135,16 @@ def deliver(settings: dict, password: str, subject: str, body: str, connect=None
             message["From"] = sender
             message["To"] = recipient
             message.set_content(body)
+            refused = getattr(client, "send_message", None)
+            if refused is None:
+                raise SmtpError("The mail relay refused the message.")
             client.send_message(message)
-        finally:
-            try:
-                client.quit()
-            except Exception:
-                pass
-    except SmtpError:
-        raise
-    except Exception as exc:
-        text = str(exc)
-        if secret and secret in text:
-            text = text.replace(secret, "[redacted]")
-        del text
-        raise SmtpError("The mail relay refused the message.") from None
+        except SmtpError:
+            raise
+        except Exception as exc:
+            raise SmtpError(_smtp_failure(exc)) from None
+    finally:
+        try:
+            client.quit()
+        except Exception:
+            pass

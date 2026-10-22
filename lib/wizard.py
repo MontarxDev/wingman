@@ -11,6 +11,7 @@ import secrets
 import shutil
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -20,6 +21,28 @@ from lib.guide import as_dicts
 
 PAGE = Path(__file__).resolve().parents[1] / "share" / "wizard" / "index.html"
 STATE_DIR = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
+
+
+def stop_setup_listener(server=None, run=None, leave=None) -> None:
+    """Stop the setup service and leave the process. Tests pass leave so this does not exit the suite."""
+    runner = run or subprocess.run
+    runner(["systemctl", "disable", "--now", "wingman-setup.service"], check=False, capture_output=True)
+    if leave is None:
+        try:
+            delay = float(env_get("WINGMAN_SETUP_EXIT_DELAY", "2"))
+        except ValueError:
+            delay = 2
+        time.sleep(max(0.0, min(delay, 2.0)))
+    if server is not None:
+        try:
+            server.shutdown()
+        except Exception:
+            pass
+        try:
+            server.server_close()
+        except Exception:
+            pass
+    (leave or os._exit)(0)
 
 
 class WizardState:
@@ -214,9 +237,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = setup.apply(data, tracker)
                 publish(result=result, done=True, running=False, error="")
                 if state.mode == "setup":
-                    subprocess.run(["systemctl", "disable", "wingman-setup.service"], check=False, capture_output=True)
-                    delay = float(env_get("WINGMAN_SETUP_EXIT_DELAY", "60"))
-                    threading.Timer(delay, self.server.shutdown).start()
+                    stop_setup_listener(self.server)
             except Exception as exc:
                 info = tracker.failure or tracker.fail(exc)
                 publish(error=info["text"], done=True, running=False)

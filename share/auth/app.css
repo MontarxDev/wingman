@@ -1,0 +1,16 @@
+body {
+  font-family: sans-serif;
+  margin: 2rem auto;
+  max-width: 28rem;
+  color: #1a1a1a;
+  background: #fff;
+}
+label, input, button {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
+label { margin-top: 0.8rem; }
+input { margin-top: 0.2rem; padding: 0.4rem; }
+button { margin-top: 1rem; padding: 0.5rem; }
+#status { min-height: 1.2rem; }

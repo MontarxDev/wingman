@@ -208,7 +208,14 @@ class SessionBook:
 
         def change(data: dict) -> None:
             data["cutoffs"][address] = now.isoformat()
-            counted["count"] = sum(1 for row in data["sessions"].values() if str(row.get("email")) == address)
+            gone = [
+                key
+                for key, row in data["sessions"].items()
+                if str(row.get("email") or "").strip().lower() == address
+            ]
+            for key in gone:
+                data["sessions"].pop(key, None)
+            counted["count"] = len(gone)
 
         self._mutate(change)
         return {"count": counted["count"], "email": address, "actor": actor, "reason": why}
@@ -263,13 +270,16 @@ class SessionBook:
 
     def _judge_row(self, data: dict, row: dict, now: datetime, settings: dict) -> tuple[str, dict]:
         email = str(row.get("email") or "")
-        if email in (data.get("disabled") or {}):
+        folded = email.strip().lower()
+        disabled = data.get("disabled") or {}
+        if email in disabled or folded in disabled:
             return "disabled", row
         issued = _parse(row.get("issued_at"))
         if issued is None:
             return "missing", row
         everyone = _parse(data.get("everyone_cutoff"))
-        personal = _parse((data.get("cutoffs") or {}).get(email))
+        cutoffs = data.get("cutoffs") or {}
+        personal = _parse(cutoffs.get(folded) or cutoffs.get(email))
         if (everyone and issued <= everyone) or (personal and issued <= personal):
             return "revoked", row
         hours = int(settings.get("session_hours") or 8)

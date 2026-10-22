@@ -120,7 +120,7 @@ Wingman pages, alerts, and generated documents take the institution record. The 
 | Contrast | built | Accent and primary must be at least 4.5 to 1 against white. | `tests/test_branding.py` |
 | Open WebUI name | built | `WEBUI_NAME` is `Open WebUI` and `EXTERNAL_PWA_MANIFEST_URL` is unset unless `under_50`, `written_permission`, or `enterprise` is recorded. The image still appends ` (Open WebUI)` when the name changes. The favicon URL is not a setting. | `tests/test_branding.py` |
 | Subordinate banner | built | One text banner, `Managed by {organization}`, with no logo. | `tests/test_branding.py` |
-| Where it shows | built | Admin console, browser title, Wingman PWA manifest, `/wingman` pages, alert text, and default Word, PowerPoint, and PDF output. The Open WebUI sign-in page is not replaced. | `tests/test_branding.py` |
+| Where it shows | built | Admin console, browser title, Wingman PWA manifest, `/wingman` pages, alert text, and default Word, PowerPoint, and PDF output. The chat gate shows its own sign-in form before Open WebUI. The institution logo is not placed on that form. | `tests/test_branding.py`; `tests/test_rc3.py` |
 | Who can edit | built | Admins save with a fresh authenticator code and the word SAVE. Auditors can read. Helpdesk cannot save. Image bytes and the license reference are not written to the audit log. | `tests/test_branding.py` |
 
 ## Product name 0.2.12
@@ -142,5 +142,5 @@ The admin page Updates & Components and `wingman components` list every pinned i
 - A longer Open WebUI JWT applies after the container restarts.
 - Whisper weights are not in the package.
 - The code-runner image is not rebuilt here, so the pinned pip line is not installed on an already-built runner.
-- `privacy.erase` deletes that person's Postgres chat rows when the agent is allowed to run SQL. A legal hold still refuses the erase. `privacy.purge` applies the retention window.
+- `privacy.erase` deletes that person's Postgres chat rows when the agent is allowed to run SQL. A legal hold still refuses the erase. `privacy.purge` and the nightly retention job apply the retention window. `never` does not call the database.
 - The auditor role is the admin console, not Open WebUI's chat role.

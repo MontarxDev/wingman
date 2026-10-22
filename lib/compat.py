@@ -169,10 +169,46 @@ def in_group(groups, name: str) -> bool:
 
 
 def rewrite_config(text: str) -> str:
-    """Rewrite path strings and LOCALDESK_ keys. Values such as the Postgres role stay."""
+    """Rewrite path strings and LOCALDESK_ keys. Values such as the Postgres role stay.
+
+    A WINGMAN_* value that is already set is kept. An empty later LOCALDESK_*
+    line is dropped so it cannot clear that value on the next read.
+    """
     for old, new in PATH_PAIRS:
         text = text.replace(old, new)
-    return re.sub(r"(^|[^A-Za-z0-9_])LOCALDESK_", r"\1WINGMAN_", text)
+    lines = text.splitlines(keepends=True)
+    occupied: set[str] = set()
+    for line in lines:
+        key, value = _env_assignment(line)
+        if key.startswith("WINGMAN_") and value.strip().strip('"'):
+            occupied.add(key)
+    rewritten: list[str] = []
+    renamed: set[str] = set()
+    for line in lines:
+        key, value = _env_assignment(line)
+        if key.startswith("LOCALDESK_"):
+            current = "WINGMAN_" + key[len("LOCALDESK_") :]
+            if current in occupied or current in renamed:
+                continue
+            ending = "\n" if line.endswith("\n") else ""
+            indent = line[: len(line) - len(line.lstrip(" \t"))]
+            rewritten.append(f"{indent}{current}={value}{ending}")
+            if value.strip().strip('"'):
+                renamed.add(current)
+                occupied.add(current)
+            continue
+        if key.startswith("WINGMAN_") and key in renamed and not value.strip().strip('"'):
+            continue
+        rewritten.append(re.sub(r"(^|[^A-Za-z0-9_])LOCALDESK_", r"\1WINGMAN_", line))
+    return "".join(rewritten)
+
+
+def _env_assignment(line: str) -> tuple[str, str]:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#") or "=" not in stripped:
+        return "", ""
+    key, value = stripped.split("=", 1)
+    return key.strip(), value
 
 
 def migrate(root: str | Path = "/") -> list[str]:

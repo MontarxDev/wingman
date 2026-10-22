@@ -278,7 +278,7 @@ class SessionBookTests(unittest.TestCase):
             now=NOW + timedelta(seconds=2),
         )
         self.assertGreaterEqual(counted["count"], 1)
-        self.assertEqual(self.book.accept("staff-token", NOW + timedelta(seconds=3), self.book.settings())[0], "revoked")
+        self.assertEqual(self.book.accept("staff-token", NOW + timedelta(seconds=3), self.book.settings())[0], "missing")
         self.assertEqual(self.book.accept("finance-token", NOW + timedelta(seconds=3), self.book.settings())[0], "ok")
         self.book.record("staff-token-2", "staff.user@example.edu", device="Chrome on Linux", ip="10.1.2.3", now=NOW + timedelta(seconds=4))
         self.assertEqual(self.book.accept("staff-token-2", NOW + timedelta(seconds=5), self.book.settings())[0], "ok")
@@ -626,7 +626,7 @@ class AdminAndCliTests(unittest.TestCase):
         with self.assertRaises(AgentError):
             agent.dispatch("chat.revoke", {"email": "staff.user@example.edu"}, session)
         agent.dispatch("chat.revoke", {"email": "staff.user@example.edu", "reason": "Lost laptop in the lobby", "totp": totp_code(secret, int(time.time()))}, session)
-        self.assertEqual(book.accept("staff-token", datetime.now(timezone.utc), book.settings())[0], "revoked")
+        self.assertEqual(book.accept("staff-token", datetime.now(timezone.utc), book.settings())[0], "missing")
         book.record("finance-token", "finance.user@example.edu", device="Edge on Windows", ip="10.4.4.4", now=stamp)
         agent.dispatch(
             "chat.revoke_all",
@@ -688,7 +688,7 @@ class AdminAndCliTests(unittest.TestCase):
         self.assertNotIn("staff-token", listed)
         with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["wingman", "sessions", "revoke", "ada@example.edu", "--reason", "Lost laptop in the lobby"]), patch.dict(os.environ, env, clear=False):
             main()
-        self.assertEqual(book.accept("staff-token", datetime.now(timezone.utc), book.settings())[0], "revoked")
+        self.assertEqual(book.accept("staff-token", datetime.now(timezone.utc), book.settings())[0], "missing")
         book.record("other-token", "bea@example.edu", device="Firefox on Linux", ip="10.8.8.8", now=stamp)
         with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["wingman", "sessions", "revoke-all", "--reason", "End of term"]), patch.dict(os.environ, env, clear=False):
             with self.assertRaises(SystemExit):
@@ -741,7 +741,7 @@ class AdminAndCliTests(unittest.TestCase):
         self.assertIn("runtime", block)
         self.assertIn("/audit", block)
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("wingman_1.0.0-rc2_amd64.deb", readme)
+        self.assertIn("wingman_1.0.0-rc3_amd64.deb", readme)
         self.assertIn('id="reauth-code"', html)
         self.assertNotIn("denied until they sign in again", readme)
 

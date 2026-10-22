@@ -589,13 +589,28 @@ def create_meeting(
     policy = load_policy(runtime)
     _require(policy, list(user.get("groups") or []), "meetings")
     owner = str(user.get("email") or "").strip().lower()
-    suffix = Path(name or "recording.webm").suffix.lower()
-    if suffix not in MEDIA:
-        raise CopilotError("Upload an audio or video file.")
-    raw = _decode(content_b64)
+    spoken = (transcript or "").strip()
+    suffix = Path(name or "").suffix.lower()
     ident = _new_id(now)
     folder = runtime / "copilot" / "meetings"
-    meta = _store(folder, ident, f"{ident}{suffix}", owner, raw, now, "meeting")
+    if content_b64:
+        if suffix not in MEDIA:
+            raise CopilotError("Upload an audio or video file.")
+        raw = _decode(content_b64)
+        meta = _store(folder, ident, f"{ident}{suffix}", owner, raw, now, "meeting")
+    elif not spoken:
+        raise CopilotError("Add a recording or type the transcript.")
+    else:
+        folder.mkdir(parents=True, exist_ok=True)
+        safe_name = Path(name or "transcript.txt").name or "transcript.txt"
+        meta = {
+            "id": ident,
+            "name": safe_name,
+            "owner": owner,
+            "kind": "meeting",
+            "created": now.astimezone(timezone.utc).isoformat(),
+            "retention_days": retention_days(),
+        }
     notes = structure_notes(transcript)
     weights = "The base model is not in the cache. This package does not download it."
     spoken = transcript.strip()

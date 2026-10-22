@@ -821,6 +821,7 @@ function loadAlerts() {
     });
     document.getElementById("smtp-host").value = result.smtp_host || "";
     document.getElementById("smtp-port").value = result.smtp_port || "587";
+    document.getElementById("smtp-security").value = result.smtp_security || "starttls";
     document.getElementById("smtp-from").value = result.smtp_from || "";
     document.getElementById("smtp-to").value = result.smtp_to || "";
     document.getElementById("smtp-user").value = result.smtp_user || "";
@@ -1185,14 +1186,23 @@ document.getElementById("updates-apply").addEventListener("click", function () {
 });
 document.getElementById("backups-run").addEventListener("click", function () {
   call("backups.run").then(function (result) {
-    showStatus(result.note || "Backup finished.", "ok");
+    if (!result.ran) {
+      showStatus(result.note || "The backup did not run.", "bad");
+      return null;
+    }
+    showStatus("Backup finished.", "ok");
     return loadBackups();
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("backups-restore").addEventListener("click", function () {
   const snapshot = document.getElementById("snapshot").value.trim();
   confirmed("RESTORE", "This restores snapshot " + snapshot + " over the data. Type RESTORE.", function () {
-    return call("backups.restore", { snapshot: snapshot, confirm: "RESTORE" });
+    return call("backups.restore", { snapshot: snapshot, confirm: "RESTORE" }).then(function (result) {
+      if (!result.ran) {
+        throw new Error(result.note || "The restore did not run.");
+      }
+      return result;
+    });
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("alerts-save").addEventListener("click", function () {
@@ -1201,6 +1211,7 @@ document.getElementById("alerts-save").addEventListener("click", function () {
       channel: selected("channel") || "dashboard",
       smtp_host: document.getElementById("smtp-host").value,
       smtp_port: document.getElementById("smtp-port").value,
+      smtp_security: document.getElementById("smtp-security").value,
       smtp_from: document.getElementById("smtp-from").value,
       smtp_to: document.getElementById("smtp-to").value,
       smtp_user: document.getElementById("smtp-user").value,

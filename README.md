@@ -4,22 +4,20 @@ Wingman turns an Ubuntu 24.04 server into a private chat assistant for a team of
 
 Two installers share one setup program (`lib/setup.py`):
 
-- `curl … | sudo bash`, or `sudo wingman install --config answers.json`
-- `sudo apt install ./wingman_<version>_amd64.deb`, then a browser wizard at `http://127.0.0.1:8790/setup` on the server (SSH tunnel from another computer)
+- The supported path is the `.deb` attached to a GitHub Release. The repository is private, so a raw `install.sh` one-liner returns 404.
+- `sudo wingman install --config answers.json` after that package is installed
+- `sudo apt install ./wingman_<version>_amd64.deb`, then a browser wizard at `http://127.0.0.1:8790/setup` on the server (SSH tunnel from another computer). The wizard exits when install finishes.
 
 ## Quick start
 
-On the Ubuntu server:
+Download `wingman_1.0.0-rc3_amd64.deb` and `SHA256SUMS` from the GitHub Release, check the hash, and install:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash
+sha256sum -c SHA256SUMS
+sudo apt install ./wingman_1.0.0-rc3_amd64.deb
 ```
 
-Or build and install the package (GitHub Releases also attaches `wingman_<version>_amd64.deb` when a `v*` tag is pushed):
-
-```bash
-sudo apt install ./wingman_1.0.0-rc2_amd64.deb
-```
+A token that can read release assets can download the same file. See `docs/QUICKSTART.md`. After this branch is merged, `https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh` is the script on `main`. That address returns 404 while the repository is private. The Release asset stays the install to use. GitHub Releases attaches `wingman_<version>_amd64.deb` when a `v*` tag is pushed. You can also build that file with `bash packaging/build-deb.sh` and install `wingman_1.0.0-rc3_amd64.deb`.
 
 The package prints a one-time setup code and this line:
 
@@ -29,7 +27,7 @@ Open http://127.0.0.1:8790/setup
 
 The wizard listens on localhost port 8790 and is not opened in the firewall. From another computer, forward that port with SSH. Set `WINGMAN_SETUP_PORT` before install (for example in `/etc/wingman/setup.env`) to choose another one. If the port is already taken, setup stops and names the port instead of continuing. ClamAV is installed from the Ubuntu packages. Only virus signatures and operating-system security patches update themselves.
 
-The code is also written to `/etc/wingman/setup-code` (root can read it; other users cannot). The package does not open a desktop browser. Open the printed address on this server, or forward the port with SSH. The wizard asks for the organization, a break-glass admin, Entra ID or on-premises LDAP, group folders, optional Microsoft 365, and optional add-ons. When setup finishes, the wizard turns itself off.
+The code is also written to `/etc/wingman/setup-code` (root can read it; other users cannot). The package does not open a desktop browser. Open the printed address on this server, or forward the port with SSH. The wizard asks for the organization, a break-glass admin, Entra ID or on-premises LDAP, group folders, optional Microsoft 365, and optional add-ons. When setup finishes, the wizard exits and port 8790 stops listening.
 
 You can skip the prompts with a config file. Copy `examples/answers.example.json`, then:
 

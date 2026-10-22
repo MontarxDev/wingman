@@ -551,7 +551,7 @@ class InstallerFlagTests(unittest.TestCase):
         docs = (ROOT / "docs" / "QUICKSTART.md").read_text()
         self.assertIn("--version cursor/localdesk-installer-4185", docs)
         matrix = (ROOT / "docs" / "requirements-matrix.md").read_text()
-        self.assertIn("1.0.0-rc2", matrix)
+        self.assertIn("1.0.0-rc3", matrix)
         self.assertIn("account.reset", matrix)
         self.assertIn("Speaker labels", matrix.split("## Not done", 1)[1])
         self.assertNotIn("Send alert email", matrix.split("## Not done", 1)[1])

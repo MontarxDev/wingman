@@ -1181,10 +1181,9 @@ class AdminAgent:
         except ValueError as exc:
             raise AgentError(str(exc)) from exc
         completed = self._completed(argv)
-        text = ((getattr(completed, "stdout", "") or "") + (getattr(completed, "stderr", "") or "")).strip()
-        if getattr(completed, "returncode", 0) or "ERROR" in text:
+        if getattr(completed, "returncode", 0):
             raise AgentError("The database refused the chat deletion.")
-        return text
+        return (getattr(completed, "stdout", "") or "").strip()
 
     def _temp_secret(self, text: str) -> Path:
         import tempfile
@@ -1242,9 +1241,11 @@ class AdminAgent:
 
     def _local_reset(self, email: str, actor: str) -> dict:
         creds = new_breakglass()
+        if self.execute:
+            self._push_chat_password(email, creds["password"])
         self._write_user_secret(email, creds["password"], creds["totp_secret"])
         self._revoke_person(email, actor, "Local password and authenticator reset")
-        chat = self._push_chat_password(email, creds["password"])
+        chat = "The chat service accepted a new local password." if self.execute else "The chat service was not called."
         admin = self._credentials().get("email", "").strip().lower()
         if email == admin:
             note = (
@@ -1267,21 +1268,25 @@ class AdminAgent:
             return "The chat service was not called."
         hook = getattr(self, "chat_password", None)
         if hook is not None:
-            return str(hook(email, password))
+            try:
+                return str(hook(email, password))
+            except AgentError:
+                raise
+            except Exception:
+                raise AgentError("The chat service was not updated.") from None
         try:
-            from lib.webui import WebUI
+            from lib.webui import WebUI, push_user_password
 
             env = self._env()
             client = WebUI("http://127.0.0.1", env.get("WEBUI_ADMIN_EMAIL", ""), env.get("WEBUI_ADMIN_PASSWORD", ""))
             client.signin()
-            client.request(
-                "POST",
-                "/api/v1/auths/add",
-                {"name": email.split("@", 1)[0], "email": email, "password": password, "role": "user"},
-            )
-        except Exception:
-            return "The chat service was not updated. Share the one-time password from this screen."
-        return "The chat service accepted a new local password."
+            return push_user_password(client, email, password)
+        except AgentError:
+            raise
+        except Exception as exc:
+            if password and password in str(exc):
+                raise AgentError("The chat service was not updated.") from None
+            raise AgentError("The chat service was not updated.") from None
 
     def _ldap_reset(self, email: str, actor: str) -> dict:
         from lib.security.accounts import first_dn, interpret_ldap_reset, ldap_password_plan
@@ -1782,8 +1787,9 @@ class AdminAgent:
         if shutil.which("restic") is None:
             self._mark_backup_failed()
             raise AgentError("restic is not installed, so the backup cannot run.")
-        text = self._run(["wingman", "backup"])
-        if "Encrypted backup stored" not in text:
+        completed = self._completed(["wingman", "backup"])
+        text = ((getattr(completed, "stdout", "") or "") + (getattr(completed, "stderr", "") or "")).strip()
+        if getattr(completed, "returncode", 1) or "Encrypted backup stored" not in text:
             self._mark_backup_failed()
             raise AgentError("The backup did not finish.")
         status = {"last_success": _now(), "last_failure": "", "restore_tests": []}
@@ -1808,7 +1814,9 @@ class AdminAgent:
         if not self.execute:
             return {"ran": False, "note": "Restore is armed. It replaces the database and asks for the snapshot you named."}
         snapshot = _name(str(args.get("snapshot", "latest")))
-        self._run(["restic", "restore", snapshot, "--target", str(self.data / "restore")])
+        completed = self._completed(["restic", "restore", snapshot, "--target", str(self.data / "restore")])
+        if getattr(completed, "returncode", 1):
+            raise AgentError("The restore did not finish.")
         return {"ran": True, "snapshot": snapshot}
 
     def _recent_quarantine(self) -> bool:
@@ -1859,6 +1867,7 @@ class AdminAgent:
         payload.setdefault("channel", env.get("WINGMAN_ALERT_CHANNEL", "dashboard"))
         payload.setdefault("smtp_host", env.get("WINGMAN_SMTP_HOST", ""))
         payload.setdefault("smtp_port", int(env.get("WINGMAN_SMTP_PORT") or 587))
+        payload.setdefault("smtp_security", env.get("WINGMAN_SMTP_SECURITY", ""))
         payload.setdefault("smtp_from", env.get("WINGMAN_SMTP_FROM", ""))
         payload.setdefault("smtp_to", env.get("WINGMAN_SMTP_TO", ""))
         payload.setdefault("smtp_user", env.get("WINGMAN_SMTP_USER", ""))
@@ -1954,6 +1963,9 @@ class AdminAgent:
         smtp_to = _mail_address(str(args.get("smtp_to", "")))
         smtp_user = _plain(str(args.get("smtp_user", "")), "That username is not allowed.")
         smtp_port = _port(args.get("smtp_port", "587"))
+        from lib.security.mail import smtp_mode
+
+        smtp_security = smtp_mode({"smtp_security": args.get("smtp_security", "")}, smtp_port)
         password = str(args.get("smtp_password") or "")
         if any(char in password for char in "\r\n\x00"):
             raise AgentError("That mail password is not allowed.")
@@ -1965,6 +1977,7 @@ class AdminAgent:
             "channel": channel,
             "smtp_host": smtp_host,
             "smtp_port": smtp_port,
+            "smtp_security": smtp_security,
             "smtp_from": smtp_from,
             "smtp_to": smtp_to,
             "smtp_user": smtp_user,
@@ -1977,6 +1990,8 @@ class AdminAgent:
             secret = self.state / "secrets" / "smtp.password"
             secret.write_text(password + "\n")
             os.chmod(secret, 0o600)
+        if (self.state / "env").is_file():
+            self._update_env({"WINGMAN_SMTP_SECURITY": smtp_security})
         (self.state / "rsyslog-wingman.conf").write_text(syslog_snippet("syslog" if channel == "syslog" else "local", syslog_host))
         saved = dict(payload)
         saved["smtp_password_set"] = (self.state / "secrets" / "smtp.password").is_file()

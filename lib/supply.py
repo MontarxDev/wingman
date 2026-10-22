@@ -175,6 +175,25 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def restic_environment(repository: Path, password: str) -> dict:
+    """Give restic a writable home. A systemd oneshot does not set HOME."""
+    env = os.environ.copy()
+    home = repository.parent / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    cache = home / "cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(home, 0o700)
+    except OSError:
+        pass
+    env["HOME"] = str(home)
+    env["XDG_CACHE_HOME"] = str(cache)
+    env["RESTIC_CACHE_DIR"] = str(home / "restic")
+    env["RESTIC_REPOSITORY"] = str(repository)
+    env["RESTIC_PASSWORD"] = password
+    return env
+
+
 def restic_backup(paths: list[Path], repository: Path, password: str, log=print) -> None:
     restic = shutil.which("restic")
     if not restic:
@@ -183,9 +202,7 @@ def restic_backup(paths: list[Path], repository: Path, password: str, log=print)
         raise RuntimeError("RESTIC_PASSWORD is missing.")
     repository.mkdir(parents=True, exist_ok=True)
     os.chmod(repository, 0o700)
-    env = os.environ.copy()
-    env["RESTIC_REPOSITORY"] = str(repository)
-    env["RESTIC_PASSWORD"] = password
+    env = restic_environment(repository, password)
     probe = subprocess.run([restic, "snapshots"], cwd=str(repository), env=env, capture_output=True, text=True, check=False)
     if probe.returncode != 0:
         subprocess.run([restic, "init"], cwd=str(repository), env=env, check=True)

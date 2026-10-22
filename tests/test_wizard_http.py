@@ -42,6 +42,8 @@ class WizardHttpTests(unittest.TestCase):
 
         self.original = wizard.setup.apply
         wizard.setup.apply = fake_apply
+        self.original_stop = wizard.stop_setup_listener
+        wizard.stop_setup_listener = lambda *args, **kwargs: None
         self.thread = threading.Thread(
             target=lambda: wizard.serve("setup", host="127.0.0.1", port=PORT),
             daemon=True,
@@ -51,6 +53,7 @@ class WizardHttpTests(unittest.TestCase):
 
     def tearDown(self):
         wizard.setup.apply = self.original
+        wizard.stop_setup_listener = self.original_stop
         urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/meta", timeout=2).close()
 
     def _wait_for_port(self):

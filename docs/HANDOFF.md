@@ -1,16 +1,16 @@
-# Wingman 1.0.0-rc2 handoff
+# Wingman 1.0.0-rc3 handoff
 
 This is the package to review before a general release. It is not merged, and it is not a support contract or a compliance attestation. The requirement-by-requirement list is `docs/requirements-matrix.md`. Day-to-day operation is `docs/ADMIN.md`. Staff language is `docs/USER.md`. The one-page install is `docs/QUICKSTART.md`.
 
-Package file: `wingman_1.0.0-rc2_amd64.deb`. CI uploads that file and `SHA256SUMS` only on a push whose version contains `rc`, or on a tag, and keeps the artifact for 1 day. Check the hash with `sha256sum -c SHA256SUMS`.
+Package file: `wingman_1.0.0-rc3_amd64.deb`. Attach it to a GitHub Release. That is the download a colleague should use, because the repository is private and Actions artifact storage is exhausted. CI still uploads the file and `SHA256SUMS` only on a push whose version contains `rc`, or on a tag, and keeps the artifact for 1 day. Check the hash with `sha256sum -c SHA256SUMS`. The same source date produces the same package hash.
 
 Install this candidate from the package:
 
 ```bash
-sudo apt install ./wingman_1.0.0-rc2_amd64.deb
+sudo apt install ./wingman_1.0.0-rc3_amd64.deb
 ```
 
-The one-liner on `main` does not yet have `--version`. Until this branch is merged, install the candidate from this branch's script:
+The one-liner on `main` does not yet have `--version`, and a private raw URL returns 404. Until this branch is merged, the branch script is only a fallback:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/cursor/localdesk-installer-4185/install.sh | sudo bash -s -- --version cursor/localdesk-installer-4185
@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/cursor/localdesk
 After merge, the same flag works from `main`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash -s -- --version 1.0.0-rc2
+curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash -s -- --version 1.0.0-rc3
 ```
 
 The old repository URL `https://github.com/MontarxDev/localdesk-ai` redirects to `https://github.com/MontarxDev/wingman`.

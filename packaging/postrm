@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Purge runs after the package files are gone, so this list cannot live only in Python.
+set -euo pipefail
+
+if [[ "${1:-}" != "purge" ]]; then
+  exit 0
+fi
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl disable --now \
+    wingman-setup.service \
+    wingman-admin-agent.service \
+    wingman-security.timer \
+    wingman-security.service \
+    wingman-egress.timer \
+    wingman-egress.service \
+    wingman-sources.timer \
+    wingman-sources.service \
+    wingman-freshness.timer \
+    wingman-identity.timer \
+    wingman-retention.timer \
+    wingman-restore.timer \
+    wingman-advisory.timer \
+    wingman-backup.timer \
+    wingman-reboot.timer \
+    localdesk-setup.service \
+    localdesk-admin-agent.service \
+    || true
+  systemctl daemon-reload || true
+fi

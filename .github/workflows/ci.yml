@@ -12,7 +12,7 @@ jobs:
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Shellcheck
-        run: shellcheck install.sh scripts/host_setup.sh scripts/egress.sh scripts/promote-env.sh bin/wingman bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm
+        run: shellcheck install.sh scripts/host_setup.sh scripts/egress.sh scripts/promote-env.sh bin/wingman bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm packaging/postrm
       - name: Unit tests
         run: |
           # Ubuntu 24.04 blocks unprivileged user namespaces. The offline
@@ -24,6 +24,11 @@ jobs:
           python3 -m venv --system-site-packages /tmp/wingman-tests
           /tmp/wingman-tests/bin/pip install 'python-docx==1.2.0'
           /tmp/wingman-tests/bin/python -m unittest discover -s tests -t . -p 'test_*.py'
+      - name: Browser sign-in
+        run: |
+          /tmp/wingman-tests/bin/pip install playwright
+          sudo /tmp/wingman-tests/bin/playwright install --with-deps chromium
+          WINGMAN_BROWSER=1 /tmp/wingman-tests/bin/python -m unittest tests.test_browser_gate
       - name: Install syft
         run: |
           curl -fsSL -o /tmp/syft.tar.gz https://github.com/anchore/syft/releases/download/v1.55.0/syft_1.55.0_linux_amd64.tar.gz

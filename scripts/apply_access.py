@@ -87,7 +87,11 @@ def main() -> None:
     base = env_get("WINGMAN_WEBUI", "http://127.0.0.1")
     client = WebUI(base, env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
     sign_in(client)
-    wanted = [name for name in env.get("WINGMAN_MODEL_GROUPS", "").split(",") if name]
+    if "WINGMAN_MODEL_GROUPS" in env:
+        raw_groups = env.get("WINGMAN_MODEL_GROUPS", "")
+    else:
+        raw_groups = env.get("WINGMAN_GROUPS", "")
+    wanted = [name for name in raw_groups.split(",") if name]
     tool_names = [name for name in env.get("WINGMAN_TOOL_GROUPS", "").split(",") if name]
     groups = as_groups(client.request("GET", "/api/v1/groups/"))
     by_name = {group["name"]: group["id"] for group in groups}
