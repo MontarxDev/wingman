@@ -97,6 +97,7 @@ def drop_and_wait(client: WebUI) -> dict[str, dict]:
                 found[name] = item
         if len(found) == 2:
             return found
+        join_operator(client)
         time.sleep(5)
     logs = compose("logs", "--tail", "80", "ingest")
     fail(f"Ingest did not index both folders. Have {list(found)}.\n{logs}")
@@ -110,6 +111,38 @@ def body_of(exc: WebUIError) -> str:
 def must_not_contain(label: str, text: str, canary: str) -> None:
     if canary in text:
         fail(f"{label} leaked {canary}")
+
+
+def ensure_secret(email: str) -> None:
+    from lib.retrieval import enroll_totp
+
+    folder = Path("/etc/localdesk/secrets/totp")
+    if (folder / email.strip().lower()).exists():
+        return
+    enroll_totp(Path("/etc/localdesk/secrets"), email)
+
+
+def ensure_member(admin: WebUI, group_id: str, user_id: str) -> None:
+    try:
+        admin.request("POST", f"/api/v1/groups/id/{group_id}/users/add", {"user_ids": [user_id]})
+    except WebUIError as exc:
+        if exc.status not in {400, 409}:
+            fail(f"Could not add {user_id} to {group_id}: {exc}")
+
+
+def join_operator(admin: WebUI) -> None:
+    """The break-glass operator needs the group too, or the gate hides the library."""
+    try:
+        profile = admin.request("GET", "/api/v1/auths/")
+        groups = as_list(admin.request("GET", "/api/v1/groups/"), ("items", "groups", "data"))
+    except WebUIError:
+        return
+    admin_id = profile.get("id")
+    if not admin_id:
+        return
+    for group in groups:
+        if group.get("name") in {"staff", "finance"} and group.get("id"):
+            ensure_member(admin, group["id"], admin_id)
 
 
 def chat(client: WebUI, model: str, knowledge_id: str, prompt: str) -> str:
@@ -181,6 +214,8 @@ def main() -> None:
             fail(f"Group {name} was not created")
 
     password = "staff-user-pass-1"
+    ensure_secret("staff.user@example.edu")
+    ensure_secret("finance.user@example.edu")
     try:
         created = admin.request(
             "POST",
@@ -217,6 +252,45 @@ def main() -> None:
     staff_chat = chat(staffer, model, staff_id, "Quote the staff office code exactly.")
     if STAFF_CANARY not in staff_chat:
         fail("Staff user could not retrieve their own document through chat.\n" + staff_chat[:1500])
+    try:
+        search = staffer.request(
+            "POST",
+            "/api/v1/retrieval/query/collection",
+            {"collection_names": [finance_id, staff_id], "query": "office code", "k": 4},
+        )
+        must_not_contain("staff retrieval", json.dumps(search), FINANCE_CANARY)
+    except WebUIError as exc:
+        must_not_contain("staff retrieval error", body_of(exc), FINANCE_CANARY)
+
+    finance_password = "finance-user-pass-1"
+    try:
+        finance_created = admin.request(
+            "POST",
+            "/api/v1/auths/add",
+            {"name": "Finance User", "email": "finance.user@example.edu", "password": finance_password, "role": "user"},
+        )
+        finance_user_id = finance_created["id"]
+    except WebUIError:
+        existing = as_list(admin.request("GET", "/api/v1/users/"), ("users", "items", "data"))
+        finance_user_id = next(user["id"] for user in existing if user.get("email") == "finance.user@example.edu")
+    ensure_member(admin, by_name["finance"]["id"], finance_user_id)
+    try:
+        admin.request("POST", f"/api/v1/groups/id/{by_name['staff']['id']}/users/remove", {"user_ids": [finance_user_id]})
+    except WebUIError as exc:
+        if exc.status not in {400, 404}:
+            fail(f"Could not clear a stale staff membership: {exc}")
+    financier = WebUI("http://127.0.0.1", "finance.user@example.edu", finance_password)
+    financier.signin()
+    other_status, other_body = read_knowledge(financier, staff_id)
+    if other_status == 200:
+        fail(f"Finance user could open the staff knowledge base: {other_body[:400]}")
+    must_not_contain("staff knowledge read", other_body, STAFF_CANARY)
+    finance_chat = chat(financier, model, finance_id, "Quote the finance office code exactly.")
+    if FINANCE_CANARY not in finance_chat:
+        fail("Finance user could not retrieve their own document through chat.\n" + finance_chat[:1500])
+    staff_from_finance = chat(financier, model, staff_id, "Quote the staff office code exactly.")
+    must_not_contain("staff chat", staff_from_finance, STAFF_CANARY)
+    must_not_contain("staff citation", staff_from_finance, "staff / note.txt")
 
     admin.request("POST", f"/api/v1/groups/id/{by_name['finance']['id']}/users/add", {"user_ids": [user_id]})
     granted_status, granted_body = read_knowledge(staffer, finance_id)

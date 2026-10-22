@@ -209,6 +209,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "BYPASS_RETRIEVAL_ACCESS_CONTROL": "false",
             "ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS": "false",
             "ENABLE_OAUTH_ID_TOKEN_COOKIE": "false",
+            "LOCALDESK_MFA": "totp",
             "OAUTH_MERGE_ACCOUNTS_BY_EMAIL": "false",
             "ENABLE_OAUTH_ROLE_MANAGEMENT": "true",
             "OAUTH_ROLES_CLAIM": "groups",
@@ -365,6 +366,10 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             }
         )
     env["TOOL_SERVER_CONNECTIONS"] = json.dumps(mcp, separators=(",", ":"))
+    mfa = str(answers.get("mfa") or "").strip().lower()
+    env["LOCALDESK_MFA"] = mfa if mfa in {"totp", "entra"} else ("entra" if auth == "entra" else "totp")
+    if env["LOCALDESK_MFA"] == "entra":
+        env["ENABLE_OAUTH_ID_TOKEN_COOKIE"] = "true"
     env["LOCALDESK_SSO"] = _flag(sso)
     return env
 
@@ -445,7 +450,7 @@ def render_caddy(env: dict[str, str]) -> str:
 
 {domain} {{
 {security}{tls}	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
-{breakglass}{m365}{admin_proxy}	reverse_proxy open-webui:8080
+{breakglass}{m365}{admin_proxy}	reverse_proxy chat-gate:8080
 }}
 """
     return f"""{{
@@ -457,7 +462,7 @@ def render_caddy(env: dict[str, str]) -> str:
 }}
 
 :80 {{
-{security}{breakglass}{m365}{admin_proxy}	reverse_proxy open-webui:8080
+{security}{breakglass}{m365}{admin_proxy}	reverse_proxy chat-gate:8080
 }}
 """
 

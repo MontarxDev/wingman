@@ -92,6 +92,7 @@ def ensure_knowledge(client: WebUI, group: dict) -> dict:
             {"access_grants": grants},
         )
         existing["access_grants"] = grants
+        _note_catalog({"id": existing["id"], "knowledge": name, "kind": "collection", "name": name, "text": "", "allow_groups": [name]})
         return existing
     created = client.request(
         "POST",
@@ -102,10 +103,34 @@ def ensure_knowledge(client: WebUI, group: dict) -> dict:
             "access_grants": grants,
         },
     )
+    _note_catalog({"id": created["id"], "knowledge": name, "kind": "collection", "name": name, "text": "", "allow_groups": [name]})
     return created
 
 
-def ingest_file(client: WebUI, knowledge_id: str, path: Path, citation: str | None = None) -> None:
+def _note_catalog(document: dict) -> None:
+    raw = os.environ.get("LOCALDESK_CATALOG", "")
+    if not raw:
+        return
+    from lib.retrieval import remember
+
+    remember(Path(raw), document)
+
+
+def _snippet(path: Path) -> str:
+    try:
+        return path.read_bytes()[:200_000].decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def ingest_file(
+    client: WebUI,
+    knowledge_id: str,
+    path: Path,
+    citation: str | None = None,
+    knowledge_name: str = "",
+    allow_groups: list[str] | None = None,
+) -> None:
     verdict = gate(path)
     if verdict == "infected":
         raise RuntimeError(f"{path.name} was blocked by the virus scan and was not sent to Docling.")
@@ -116,6 +141,17 @@ def ingest_file(client: WebUI, knowledge_id: str, path: Path, citation: str | No
     uploaded_id = file_id(uploaded)
     wait_until_processed(client, uploaded_id)
     client.request("POST", f"/api/v1/knowledge/{knowledge_id}/file/add", {"file_id": uploaded_id})
+    if knowledge_name:
+        _note_catalog(
+            {
+                "id": uploaded_id,
+                "knowledge": knowledge_name,
+                "kind": "file",
+                "name": citation or path.name,
+                "text": _snippet(path),
+                "allow_groups": list(allow_groups if allow_groups is not None else ([knowledge_name] if knowledge_name else [])),
+            }
+        )
 
 
 def source_mirrors(root: Path) -> list[tuple[Path, dict]]:
@@ -146,12 +182,33 @@ def ensure_source_knowledge(client: WebUI, meta: dict) -> dict:
     if existing:
         client.request("POST", f"/api/v1/knowledge/{existing['id']}/access/update", {"access_grants": grants})
         existing["access_grants"] = grants
+        _note_catalog(
+            {
+                "id": existing["id"],
+                "knowledge": name,
+                "kind": "collection",
+                "name": name,
+                "text": "",
+                "allow_groups": list(meta.get("groups") or []),
+            }
+        )
         return existing
-    return client.request(
+    created = client.request(
         "POST",
         "/api/v1/knowledge/create",
         {"name": name, "description": f"Read-only source {name}", "access_grants": grants},
     )
+    _note_catalog(
+        {
+            "id": created["id"],
+            "knowledge": name,
+            "kind": "collection",
+            "name": name,
+            "text": "",
+            "allow_groups": list(meta.get("groups") or []),
+        }
+    )
+    return created
 
 
 def scan_sources(client: WebUI, state: dict, root: Path | None = None) -> None:
@@ -169,7 +226,14 @@ def scan_sources(client: WebUI, state: dict, root: Path | None = None) -> None:
             if state["files"].get(key) == digest:
                 continue
             try:
-                ingest_file(client, knowledge["id"], file_path, citation_filename(f"{meta['name']}/{relative}"))
+                ingest_file(
+                    client,
+                    knowledge["id"],
+                    file_path,
+                    citation_filename(f"{meta['name']}/{relative}"),
+                    meta["name"],
+                    list(meta.get("groups") or []),
+                )
             except (WebUIError, RuntimeError, TimeoutError, IngestBlocked) as exc:
                 print(f"ingest: {key} failed: {exc}", flush=True)
                 continue
@@ -194,7 +258,7 @@ def scan_once(client: WebUI, state: dict) -> None:
             if state["files"].get(key) == digest:
                 continue
             try:
-                ingest_file(client, knowledge["id"], file_path)
+                ingest_file(client, knowledge["id"], file_path, knowledge_name=folder.name)
             except (WebUIError, RuntimeError, TimeoutError, IngestBlocked) as exc:
                 print(f"ingest: {key} failed: {exc}", flush=True)
                 continue

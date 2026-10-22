@@ -228,7 +228,7 @@ class AdminTests(unittest.TestCase):
             caddy = render_caddy(env)
             self.assertIn("@localdesk_admin path /admin /admin/", caddy)
             self.assertIn("reverse_proxy admin:8080", caddy)
-            self.assertIn("reverse_proxy open-webui:8080", caddy)
+            self.assertIn("reverse_proxy chat-gate:8080", caddy)
             self.assertIn("admin off", caddy)
 
     def test_web_forwards_only_with_the_session_cookie(self):

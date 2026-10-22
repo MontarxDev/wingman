@@ -476,12 +476,26 @@ def _write_secrets(env: dict) -> None:
         path = secret_dir / key.lower()
         path.write_text(value + "\n")
         path.chmod(0o600)
+    totp_path = secret_dir / "breakglass.totp"
+    if not totp_path.exists() or not totp_path.read_text().strip():
+        from lib.security.controls import new_breakglass
+
+        totp_path.write_text(new_breakglass()["totp_secret"] + "\n")
+        totp_path.chmod(0o600)
 
 
 def _write_access_policy(answers: dict) -> None:
     path = STATE / "access.yaml"
     path.write_text(access_policy_text(list(answers.get("groups") or [])))
     path.chmod(0o600)
+    catalog = STATE / "retrieval-catalog.json"
+    if not catalog.exists():
+        catalog.write_text('{"documents":[]}\n')
+    catalog.chmod(0o600)
+    membership = STATE / "membership.json"
+    if not membership.exists():
+        membership.write_text("{}\n")
+    membership.chmod(0o600)
     note = STATE / "rsyslog-localdesk.conf"
     note.write_text(syslog_snippet(answers.get("offbox") or "local", answers.get("syslog_host") or ""))
     note.chmod(0o600)
@@ -576,7 +590,7 @@ def _apply(raw: dict, log=log_print) -> dict:
     _write_secrets(env)
     _write_access_policy(answers)
     if answers.get("auth") == "ldap":
-        log("Warning: LDAP-only sign-in has no MFA. Entra ID is recommended. LDAPS is port 636 only.")
+        log("LDAP sign-in uses LDAPS on port 636 and an authenticator code. Entra ID uses Microsoft MFA instead.")
     for name in answers["groups"]:
         folder = SHARED / name
         folder.mkdir(parents=True, exist_ok=True)

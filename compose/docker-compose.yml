@@ -59,7 +59,7 @@ services:
     pids_limit: 128
     networks: [web]
     depends_on:
-      - open-webui
+      - chat-gate
       - admin
 
   admin:
@@ -166,9 +166,18 @@ services:
     volumes:
       - webui:/app/backend/data
       - ${LOCALDESK_STATE_DIR}/ldap-ca.crt:/etc/localdesk/ldap-ca.crt:ro
+      - ${LOCALDESK_INSTALL_DIR}/lib:/opt/localdesk/lib:ro
+      - ${LOCALDESK_INSTALL_DIR}/share/filters:/opt/localdesk/share/filters:ro
+      - ${LOCALDESK_STATE_DIR}/access.yaml:/etc/localdesk/access.yaml:ro
+      - ${LOCALDESK_STATE_DIR}/retrieval-catalog.json:/etc/localdesk/retrieval-catalog.json:ro
+      - ${LOCALDESK_STATE_DIR}/membership.json:/etc/localdesk/membership.json:ro
     environment:
       # Container-only listener. This service publishes no host port.
       PORT: "8080"
+      PYTHONPATH: /opt/localdesk
+      LOCALDESK_ACCESS: /etc/localdesk/access.yaml
+      LOCALDESK_CATALOG: /etc/localdesk/retrieval-catalog.json
+      LOCALDESK_MEMBERSHIP: /etc/localdesk/membership.json
     tmpfs:
       - /tmp
       - /run
@@ -178,7 +187,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    networks: [web, private, sandbox]
+    networks: [private, sandbox]
     healthcheck:
       test:
         [
@@ -191,6 +200,39 @@ services:
       timeout: 5s
       retries: 40
       start_period: 30s
+
+  chat-gate:
+    <<: *lockdown
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ${LOCALDESK_ENV_FILE}
+      - ./telemetry.env
+    environment:
+      PYTHONPATH: /opt/localdesk
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      LOCALDESK_UPSTREAM: http://open-webui:8080
+      LOCALDESK_ACCESS: /etc/localdesk/access.yaml
+      LOCALDESK_CATALOG: /etc/localdesk/retrieval-catalog.json
+      LOCALDESK_MEMBERSHIP: /etc/localdesk/membership.json
+      LOCALDESK_SECRETS: /etc/localdesk/secrets
+    volumes:
+      - ${LOCALDESK_INSTALL_DIR}:/opt/localdesk:ro
+      - ${LOCALDESK_STATE_DIR}/access.yaml:/etc/localdesk/access.yaml:ro
+      - ${LOCALDESK_STATE_DIR}/retrieval-catalog.json:/etc/localdesk/retrieval-catalog.json:ro
+      - ${LOCALDESK_STATE_DIR}/membership.json:/etc/localdesk/membership.json
+      - ${LOCALDESK_STATE_DIR}/secrets:/etc/localdesk/secrets:ro
+    tmpfs:
+      - /tmp
+      - /run
+    command: ["python", "-u", "/opt/localdesk/compose/chat_gate.py"]
+    mem_limit: 256m
+    pids_limit: 64
+    networks: [web, private]
+    depends_on:
+      open-webui:
+        condition: service_healthy
 
   ingest:
     <<: *lockdown
@@ -210,6 +252,7 @@ services:
       LOCALDESK_QUARANTINE: /quarantine
       LOCALDESK_AUDIT_DIR: /audit
       LOCALDESK_SOURCES: /sources
+      LOCALDESK_CATALOG: /catalog/retrieval-catalog.json
       PYTHONPATH: /opt/localdesk
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -221,6 +264,7 @@ services:
       - /srv/localdesk/audit:/audit
       - /run/clamav:/run/clamav:ro
       - ${LOCALDESK_STATE_DIR}/sources:/sources:ro
+      - ${LOCALDESK_STATE_DIR}/retrieval-catalog.json:/catalog/retrieval-catalog.json
     tmpfs:
       - /tmp
       - /run

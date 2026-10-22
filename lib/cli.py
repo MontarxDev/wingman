@@ -72,6 +72,19 @@ def prompt_answers() -> dict:
     return answers
 
 
+def cmd_mfa_enroll(args) -> None:
+    if os.geteuid() != 0:
+        raise SystemExit("Run as root: sudo localdesk mfa enroll user@example.edu")
+    email = str(args.email or "").strip()
+    if "@" not in email:
+        raise SystemExit("Give the person's email address.")
+    from lib.retrieval import enroll_totp
+
+    secret = enroll_totp(setup.STATE / "secrets", email)
+    print(f"Authenticator secret for {email} (shown once): {secret}")
+    print("Put it in an authenticator app. The file is root-only.")
+
+
 def cmd_sources_sync(_args) -> None:
     if os.geteuid() != 0:
         raise SystemExit("Run as root: sudo localdesk sources sync")
@@ -610,6 +623,11 @@ def main() -> None:
         help="Download container images and Ollama models, then stop so setup can be finished later.",
     )
     install.set_defaults(func=cmd_install)
+    mfa = sub.add_parser("mfa")
+    mfa_sub = mfa.add_subparsers(dest="mfa_command", required=True)
+    enroll = mfa_sub.add_parser("enroll")
+    enroll.add_argument("email")
+    enroll.set_defaults(func=cmd_mfa_enroll)
     sources = sub.add_parser("sources")
     sources_sub = sources.add_subparsers(dest="sources_command", required=True)
     sources_sub.add_parser("sync").set_defaults(func=cmd_sources_sync)

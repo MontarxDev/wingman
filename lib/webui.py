@@ -4,10 +4,32 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
+import time
 import uuid
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+
+def _totp_for(email: str) -> str:
+    """Authenticator code for the chat gate. Empty when this host has no secret yet."""
+    secrets = Path(os.environ.get("LOCALDESK_SECRETS", "/etc/localdesk/secrets"))
+    if not secrets.exists():
+        return ""
+    admin = os.environ.get("WEBUI_ADMIN_EMAIL", "")
+    env_path = Path(os.environ.get("LOCALDESK_ENV_FILE", "/etc/localdesk/env"))
+    if not admin and env_path.is_file():
+        for line in env_path.read_text().splitlines():
+            if line.startswith("WEBUI_ADMIN_EMAIL="):
+                admin = line.split("=", 1)[1].strip().strip('"').strip("'")
+    from lib.retrieval import totp_secret
+    from lib.security.controls import totp_code
+
+    secret = totp_secret(secrets, email, admin)
+    if not secret:
+        return ""
+    return totp_code(secret, int(time.time()))
 
 
 class WebUIError(RuntimeError):
@@ -25,13 +47,12 @@ class WebUI:
         self.password = password
         self.token = ""
 
-    def signin(self) -> dict:
-        data = self.request(
-            "POST",
-            "/api/v1/auths/signin",
-            {"email": self.email, "password": self.password},
-            auth=False,
-        )
+    def signin(self, totp: str | None = None) -> dict:
+        payload = {"email": self.email, "password": self.password}
+        code = totp if totp is not None else _totp_for(self.email)
+        if code:
+            payload["totp"] = code
+        data = self.request("POST", "/api/v1/auths/signin", payload, auth=False)
         self.token = data["token"]
         return data
 

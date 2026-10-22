@@ -172,7 +172,7 @@ _TOPICS: tuple[Topic, ...] = (
         tip="Directory connections use LDAPS on port 636. The bind account only needs to look up users and groups.",
         more=(
             "Plain LDAP on port 389 is not offered. The host is a domain controller. The search base is the folder in the directory where staff accounts live, such as OU=Staff. "
-            "LDAP-only sign-in does not add MFA. That misses the CIS and 800-171 multi-factor check. Entra ID is the recommended directory. "
+            "LDAP sign-in also asks for an authenticator code. Entra ID uses Microsoft multi-factor authentication instead, and that is the recommended directory. "
             "The test button checks that the server is reachable and, when ldapsearch is installed, that the bind account can see that folder. "
             "Use the group's common name (CN) as the folder name on the next step."
         ),
@@ -772,6 +772,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
                 "You run and patch the domain controllers yourselves.",
                 "The bind account is a standing key. Keep it read-only and rotate the password.",
                 "Plain LDAP on port 389 is not offered, so a controller without TLS cannot be used.",
+                "Password sign-in also needs an authenticator code. Entra checks Microsoft MFA instead.",
             ),
         ),
         _opt(

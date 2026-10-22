@@ -39,7 +39,7 @@ from lib.security.controls import (
 from lib.security.malware import IngestBlocked, gate, signature_status
 
 ADMIN_GROUP = "LocalDesk-Admins"
-SERVICES = ("caddy", "open-webui", "db", "ollama", "vllm", "docling", "ingest", "admin")
+SERVICES = ("caddy", "chat-gate", "open-webui", "db", "ollama", "vllm", "docling", "ingest", "admin")
 ENGINES = ("ollama", "vllm", "both")
 EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 HIDDEN = {"password", "totp", "token", "secret", "client_secret", "secret_access_key", "private_key"}

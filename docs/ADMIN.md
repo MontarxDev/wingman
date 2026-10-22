@@ -16,6 +16,12 @@ Credentials are encrypted under `/etc/localdesk/secrets/`. The audit log records
 
 `sudo localdesk sources sync` runs the sources that are due. A timer on the office server calls it about every 15 minutes.
 
+## Retrieval and sign-in
+
+Chat, search, citations, file reads, and knowledge reads pass through the chat gate before Open WebUI returns them. A collection, upload, or model attachment is included only when the person's current groups are allowed to read it. An unknown id is left out. If their directory check is older than 15 minutes, retrieval stops until they sign in again.
+
+Password sign-in needs the authenticator code as well as the password. That covers the emergency admin and LDAP. Entra sign-in is kept only when the Microsoft token says MFA was used. `sudo localdesk mfa enroll person@school.edu` creates that person's secret, shows it once, and stores it under `/etc/localdesk/secrets/totp/`. The emergency admin secret is `/etc/localdesk/secrets/breakglass.totp`.
+
 ## Install progress
 
 The browser wizard and `sudo localdesk install` show the current step, an overall percent, download progress for images and models, time remaining, and a heartbeat. The file `/etc/localdesk/install.log` does not contain the progress bars. A failure names the step, a plain-English reason, and the retry command, usually `sudo localdesk install --config /etc/localdesk/answers.json`.

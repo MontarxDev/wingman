@@ -206,7 +206,7 @@
           <div><label for="ldap-port">Port</label><input id="ldap-port" inputmode="numeric" value="636" readonly></div>
         </div>
         <label class="check"><input id="ldap-tls" type="checkbox" checked disabled> LDAPS only (TLS on port 636)</label>
-        <p class="note">LDAP-only has no multi-factor sign-in here. That misses the CIS and 800-171 MFA check. Entra ID is the recommended directory.</p>
+        <p class="note">LDAP sign-in also asks for an authenticator code. Entra ID uses Microsoft multi-factor authentication, and that is the recommended directory.</p>
         <label for="ldap-bind">Bind DN</label>
         <input id="ldap-bind" spellcheck="false" placeholder="CN=localdesk,OU=Service,DC=example,DC=edu">
         <label for="ldap-password">Bind password</label>
@@ -266,7 +266,7 @@
 
     <section id="step-security" hidden>
       <h2>Security choices</h2>
-      <p class="note">Entra ID on the sign-in step is the recommended directory. LDAP-only has no multi-factor sign-in in this version. The badge on each card marks the choice recommended for most offices.</p>
+      <p class="note">Entra ID on the sign-in step is the recommended directory. LDAP sign-in asks for an authenticator code as well as the directory password. The badge on each card marks the choice recommended for most offices.</p>
       <fieldset>
         <legend>Disk unlock</legend>
         <label class="check"><input type="radio" name="luks" value="tpm2" checked> TPM unlock at boot</label>

@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/MontarxDev/localdesk-ai/main/instal
 Or build and install the package (GitHub Releases also attaches `localdesk_<version>_amd64.deb` when a `v*` tag is pushed):
 
 ```bash
-sudo apt install ./localdesk_0.2.3_amd64.deb
+sudo apt install ./localdesk_0.2.4_amd64.deb
 ```
 
 The package prints a one-time setup code and this line:
@@ -76,6 +76,8 @@ sudo localdesk models test
 `models test` warns if a native tool call, JSON reply, markdown report, or cited answer fails. An empty tool response is a failed check. It does not remove the model. The first run installs Docker and prints an approximate download size before the large pulls. The terminal and the wizard then show step X of N, an overall percent, a per-download line for image and model pulls (MB done and total, speed, and ETA), time remaining, and an elapsed heartbeat that keeps moving during quiet steps. `/etc/localdesk/install.log` keeps ordinary lines and errors, not progress bars. A failed step names the step, the reason, and the retry command. `sudo localdesk install --config answers.json --pull-only` downloads images and models, then stops so you can finish setup later. An NVIDIA driver is installed when a GPU is present and `nvidia-smi` does not work yet; reboot if it says so, then run setup again. A GPU also selects the larger CUDA Docling image.
 
 Knowledge sources are added in the admin console: a local folder, SMB, NFS, SharePoint, work or school OneDrive, WebDAV, S3, or optional Google Drive. Credentials are encrypted, the audit log does not store them, and access is read-only. `sudo localdesk sources sync` copies sources that are due. Removing a source purges its index entries after the name is typed.
+
+Chat, search, citations, and the knowledge API go through a gate that drops any collection, upload, or model attachment the signed-in person's groups cannot read. A directory check older than 15 minutes is denied until they sign in again. Password sign-in, including LDAP and the emergency admin, needs an authenticator code (`sudo localdesk mfa enroll user@school.edu` writes a root-only secret and shows it once). Entra sign-in is accepted only when Microsoft reports MFA. The authenticator secret for the emergency admin is `/etc/localdesk/secrets/breakglass.totp` and is not printed.
 
 Each setup choice has a short explanation in the wizard (What is this?, When to pick it, a tip, and Learn more) and on the command line:
 
