@@ -1,1 +1,1 @@
-"""LocalDesk installer library."""
+"""Wingman installer library."""

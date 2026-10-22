@@ -1,6 +1,8 @@
-"""The one LocalDesk setup path used by the CLI and the browser wizard."""
+"""The one Wingman setup path used by the CLI and the browser wizard."""
 
 from __future__ import annotations
+
+from lib.compat import env_get
 
 import json
 import os
@@ -24,9 +26,9 @@ from lib.models import (
 from lib.render_env import build_env, format_env, load_versions, parse_env, render_caddy
 from lib.security.controls import access_policy_text, apply_security_defaults, syslog_snippet
 
-ROOT = Path(os.environ.get("LOCALDESK_ROOT", Path(__file__).resolve().parents[1]))
-STATE = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk"))
-SHARED = Path(os.environ.get("LOCALDESK_SHARED_DIR", "/srv/localdesk/shared"))
+ROOT = Path(env_get("WINGMAN_ROOT", Path(__file__).resolve().parents[1]))
+STATE = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
+SHARED = Path(env_get("WINGMAN_SHARED_DIR", "/srv/wingman/shared"))
 COMPOSE = ROOT / "compose" / "docker-compose.yml"
 VERSIONS = ROOT / "VERSIONS"
 GROUP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}")
@@ -38,31 +40,31 @@ def log_print(line: str) -> None:
 
 
 def setup_port() -> int:
-    raw = os.environ.get("LOCALDESK_SETUP_PORT", "").strip() or str(DEFAULT_SETUP_PORT)
+    raw = env_get("WINGMAN_SETUP_PORT", "").strip() or str(DEFAULT_SETUP_PORT)
     try:
         port = int(raw)
     except ValueError:
-        raise SystemExit(f"LOCALDESK_SETUP_PORT must be a TCP port from 1 to 65535, not {raw!r}.") from None
+        raise SystemExit(f"WINGMAN_SETUP_PORT must be a TCP port from 1 to 65535, not {raw!r}.") from None
     if not 1 <= port <= 65535:
-        raise SystemExit(f"LOCALDESK_SETUP_PORT must be a TCP port from 1 to 65535, not {port}.")
+        raise SystemExit(f"WINGMAN_SETUP_PORT must be a TCP port from 1 to 65535, not {port}.")
     return port
 
 
 def normalize(raw: dict) -> dict:
     answers = dict(raw)
-    if os.environ.get("LOCALDESK_E2E") == "1":
+    if env_get("WINGMAN_E2E") == "1":
         answers["e2e"] = True
         answers["skip_docling"] = True
         answers.setdefault("model", "qwen2.5:0.5b")
         answers.setdefault("embed_model", "all-minilm")
-    if os.environ.get("LOCALDESK_SKIP_FIREWALL") == "1":
+    if env_get("WINGMAN_SKIP_FIREWALL") == "1":
         answers["skip_firewall"] = True
-    if os.environ.get("LOCALDESK_SKIP_GPU") == "1":
+    if env_get("WINGMAN_SKIP_GPU") == "1":
         answers["skip_gpu"] = True
     if answers.get("auth") == "later":
         answers["auth"] = "local"
     answers.setdefault("auth", "local")
-    answers.setdefault("org_name", "LocalDesk")
+    answers.setdefault("org_name", "Wingman")
     groups = answers.get("groups") or ["staff"]
     if isinstance(groups, str):
         groups = [part.strip() for part in groups.replace("\n", ",").split(",") if part.strip()]
@@ -98,7 +100,7 @@ def normalize(raw: dict) -> dict:
     from lib.branding import BrandingError, accept_answers
 
     try:
-        record, assets = accept_answers(answers.get("branding"), answers.get("org_name") or "LocalDesk")
+        record, assets = accept_answers(answers.get("branding"), answers.get("org_name") or "Wingman")
     except BrandingError as exc:
         raise ValueError(str(exc)) from exc
     answers["branding"] = record
@@ -108,7 +110,7 @@ def normalize(raw: dict) -> dict:
 
 def hardware(users: int = 4, vision: bool = False, engine: str | None = None) -> dict:
     hw = detect_hardware()
-    if os.environ.get("LOCALDESK_E2E") == "1":
+    if env_get("WINGMAN_E2E") == "1":
         info = describe(hw, users=1, vision=False, engine="ollama")
         info["recommended_model"] = "qwen2.5:0.5b"
         info["engine"] = "ollama"
@@ -264,16 +266,16 @@ def _run(command: list[str], log, *, cwd: Path | None = None, env: dict | None =
 def prepare_host(answers: dict, log=log_print) -> None:
     env = os.environ.copy()
     if answers.get("skip_firewall") or answers.get("e2e"):
-        env["LOCALDESK_SKIP_FIREWALL"] = "1"
+        env["WINGMAN_SKIP_FIREWALL"] = "1"
     if answers.get("skip_gpu") or answers.get("e2e"):
-        env["LOCALDESK_SKIP_GPU"] = "1"
-    env["LOCALDESK_TLS_SOURCE"] = answers.get("tls_source") or "acme"
-    env["LOCALDESK_AUTO_REBOOT"] = answers.get("auto_reboot") or "off"
-    env["LOCALDESK_OFFBOX"] = answers.get("offbox") or "local"
+        env["WINGMAN_SKIP_GPU"] = "1"
+    env["WINGMAN_TLS_SOURCE"] = answers.get("tls_source") or "acme"
+    env["WINGMAN_AUTO_REBOOT"] = answers.get("auto_reboot") or "off"
+    env["WINGMAN_OFFBOX"] = answers.get("offbox") or "local"
     if answers.get("e2e"):
-        env["LOCALDESK_SKIP_SUPPLY"] = "1"
-        env["LOCALDESK_SKIP_EGRESS"] = "1"
-    env["LOCALDESK_SETUP_PORT"] = str(setup_port())
+        env["WINGMAN_SKIP_SUPPLY"] = "1"
+        env["WINGMAN_SKIP_EGRESS"] = "1"
+    env["WINGMAN_SETUP_PORT"] = str(setup_port())
     _run(["bash", str(ROOT / "scripts" / "host_setup.sh")], log, env=env)
 
 
@@ -333,17 +335,17 @@ def ensure_postgres_tls(folder: Path) -> None:
 
 
 def profiles_for(env: dict) -> list[str]:
-    e2e = env.get("LOCALDESK_E2E") == "1" or os.environ.get("LOCALDESK_E2E") == "1"
+    e2e = env.get("WINGMAN_E2E") == "1" or env_get("WINGMAN_E2E") == "1"
     selected = []
     if env.get("CONTENT_EXTRACTION_ENGINE") == "docling" and not e2e:
         selected.append("docling")
     if not e2e:
         selected.append("code")
         selected.append("kuma")
-    for addon in env.get("LOCALDESK_ADDONS", "").split(","):
+    for addon in env.get("WINGMAN_ADDONS", "").split(","):
         if addon and addon != "vllm" and not (e2e and addon == "laya"):
             selected.append(addon)
-    engine = env.get("LOCALDESK_ENGINE", "ollama")
+    engine = env.get("WINGMAN_ENGINE", "ollama")
     if engine in {"vllm", "both"} and not e2e:
         selected.append("vllm")
     return selected
@@ -453,28 +455,28 @@ _IMAGE_GB = {
 
 def download_plan_lines(env: dict, *, gpu: bool) -> list[str]:
     parts = [("base container images", _IMAGE_GB["base"])]
-    e2e = env.get("LOCALDESK_E2E") == "1"
+    e2e = env.get("WINGMAN_E2E") == "1"
     if env.get("CONTENT_EXTRACTION_ENGINE") == "docling" and not e2e:
         if gpu:
             parts.append(("GPU Docling image, which is larger than the CPU image", _IMAGE_GB["docling-gpu"]))
         else:
             parts.append(("CPU Docling image", _IMAGE_GB["docling-cpu"]))
-    engine = env.get("LOCALDESK_ENGINE") or "ollama"
+    engine = env.get("WINGMAN_ENGINE") or "ollama"
     if not e2e and engine in {"vllm", "both"}:
         parts.append(("vLLM image", _IMAGE_GB["vllm"]))
-    addons = set(filter(None, (env.get("LOCALDESK_ADDONS") or "").split(",")))
+    addons = set(filter(None, (env.get("WINGMAN_ADDONS") or "").split(",")))
     for addon, label in (("searxng", "web search image"), ("n8n", "n8n image"), ("m365", "Microsoft 365 image"), ("laya", "Laya image")):
         if addon in addons:
             parts.append((label, _IMAGE_GB[addon]))
     image_total = sum(size for _, size in parts)
-    chat = env.get("LOCALDESK_MODEL") or ""
+    chat = env.get("WINGMAN_MODEL") or ""
     entry = catalog_entry(chat)
     chat_gb = None
     vllm_gb = None
     if entry is not None:
         chat_gb = entry.ollama_gb
         vllm_gb = entry.vllm_gb
-    embed = env.get("LOCALDESK_EMBED_MODEL") or ""
+    embed = env.get("WINGMAN_EMBED_MODEL") or ""
     if embed.startswith("all-minilm"):
         embed_gb = 0.1
     elif embed.startswith("nomic-embed-text"):
@@ -507,7 +509,7 @@ def download_plan_lines(env: dict, *, gpu: bool) -> list[str]:
     lines.append(
         f"At about 50 megabits per second, the known pieces take roughly {minutes} minutes. A faster link finishes sooner."
     )
-    lines.append("To download first and finish setup later: sudo localdesk install --config <file> --pull-only")
+    lines.append("To download first and finish setup later: sudo wingman install --config <file> --pull-only")
     return lines
 
 
@@ -583,13 +585,13 @@ def _write_access_policy(answers: dict) -> None:
             "grace_minutes": answers.get("grace_minutes") or "15",
         }
     )
-    note = STATE / "rsyslog-localdesk.conf"
+    note = STATE / "rsyslog-wingman.conf"
     note.write_text(syslog_snippet(answers.get("offbox") or "local", answers.get("syslog_host") or ""))
     note.chmod(0o600)
 
 
 def assert_groups_private(answers: dict, env: dict) -> None:
-    public = [name for name in answers["groups"] if name in set(env.get("LOCALDESK_PUBLIC_GROUPS", "").split(",")) and name]
+    public = [name for name in answers["groups"] if name in set(env.get("WINGMAN_PUBLIC_GROUPS", "").split(",")) and name]
     if public and not answers.get("allow_public"):
         raise ValueError("Refusing public groups without allow_public. Knowledge bases are private by default.")
 
@@ -640,7 +642,7 @@ def _apply(raw: dict, log=log_print) -> dict:
     provided = answers.get("ldap_ca_cert") or ""
     if provided and Path(provided).is_file():
         cert.write_bytes(Path(provided).read_bytes())
-        answers["ldap_ca_cert"] = "/etc/localdesk/ldap-ca.crt"
+        answers["ldap_ca_cert"] = "/etc/wingman/ldap-ca.crt"
     elif not cert.exists():
         cert.write_text("")
     cert.chmod(0o600)
@@ -731,7 +733,7 @@ def _apply(raw: dict, log=log_print) -> dict:
             log.begin("assistant")
         log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
         _compose(env, log, "up", "-d", "--remove-orphans")
-    engine = env.get("LOCALDESK_ENGINE", "ollama")
+    engine = env.get("WINGMAN_ENGINE", "ollama")
     if not pull_only and engine == "ollama":
         # The vLLM container is stopped, not removed, and its weight cache stays.
         log("Stopping vLLM if it was running. Downloaded weights and the database stay on disk.")
@@ -739,11 +741,11 @@ def _apply(raw: dict, log=log_print) -> dict:
     if not pull_only:
         log("Waiting for the assistant to answer.")
         _wait_http("http://127.0.0.1/health", log)
-    embed_pull = env["LOCALDESK_EMBED_MODEL"]
+    embed_pull = env["WINGMAN_EMBED_MODEL"]
     if ":latest" in embed_pull:
         raise RuntimeError(f"Refusing to download a floating tag ({embed_pull}).")
     if engine in {"ollama", "both"}:
-        model = env.get("LOCALDESK_OLLAMA_MODEL") or env["LOCALDESK_MODEL"]
+        model = env.get("WINGMAN_OLLAMA_MODEL") or env["WINGMAN_MODEL"]
         if ":latest" in model:
             raise RuntimeError(f"Refusing to download a floating tag ({model}).")
         if hasattr(log, "begin"):
@@ -772,7 +774,7 @@ def _apply(raw: dict, log=log_print) -> dict:
             log.begin("ready")
         message = (
             "Images and models are on disk. "
-            "Run sudo localdesk install again without --pull-only to finish setup."
+            "Run sudo wingman install again without --pull-only to finish setup."
         )
         log(message)
         return {
@@ -781,8 +783,8 @@ def _apply(raw: dict, log=log_print) -> dict:
             "url": env["WEBUI_URL"],
             "ip": lan_ip(),
             "admin_email": env["WEBUI_ADMIN_EMAIL"],
-            "credentials_file": "/etc/localdesk/admin-credentials",
-            "shared_dir": "/srv/localdesk/shared",
+            "credentials_file": "/etc/wingman/admin-credentials",
+            "shared_dir": "/srv/wingman/shared",
             "domain_help": "",
         }
     if engine in {"vllm", "both"}:
@@ -809,7 +811,7 @@ def _apply(raw: dict, log=log_print) -> dict:
     if hasattr(log, "begin"):
         log.begin("access")
     log("Restricting models to the selected groups.")
-    _run(["python3", str(ROOT / "scripts" / "apply_access.py")], log, env={**os.environ, "LOCALDESK_ENV": str(env_path), "LOCALDESK_WEBUI": "http://127.0.0.1"})
+    _run(["python3", str(ROOT / "scripts" / "apply_access.py")], log, env={**os.environ, "WINGMAN_ENV": str(env_path), "WINGMAN_WEBUI": "http://127.0.0.1"})
     _close_setup_port()
     if hasattr(log, "begin"):
         log.begin("ready")
@@ -819,18 +821,18 @@ def _apply(raw: dict, log=log_print) -> dict:
         "url": url,
         "ip": address,
         "admin_email": env["WEBUI_ADMIN_EMAIL"],
-        "credentials_file": "/etc/localdesk/admin-credentials",
-        "shared_dir": "/srv/localdesk/shared",
+        "credentials_file": "/etc/wingman/admin-credentials",
+        "shared_dir": "/srv/wingman/shared",
         "domain_help": domain_help(address),
     }
-    log(f"LocalDesk is ready at {url}")
+    log(f"Wingman is ready at {url}")
     return result
 
 
 def domain_help(ip: str) -> str:
     return (
         f"To use a hostname later, create a DNS A record that points at {ip}. "
-        "Then run: sudo localdesk domain assistant.example.edu\n"
+        "Then run: sudo wingman domain assistant.example.edu\n"
         "Caddy requests a certificate by itself. Leave ports 80 and 443 open. "
         "In Entra, register https://assistant.example.edu/oauth/microsoft/callback "
         "as the redirect URI."
@@ -852,10 +854,22 @@ def _wait_http(url: str, log, attempts: int = 90) -> None:
 
 _PROBE = """
 import json, os, urllib.request
-body = json.loads(os.environ["LOCALDESK_PROBE"])
-url = os.environ["LOCALDESK_PROBE_URL"]
+
+def _env(name, default=None):
+    current = "WINGMAN_" + name
+    previous = "LOCALDESK_" + name
+    if current in os.environ:
+        return os.environ[current]
+    if previous in os.environ:
+        return os.environ[previous]
+    if default is None:
+        raise KeyError(current)
+    return default
+
+body = json.loads(_env("PROBE"))
+url = _env("PROBE_URL")
 headers = {"Content-Type": "application/json"}
-if os.environ.get("LOCALDESK_PROBE_SIGNIN") == "1":
+if _env("PROBE_SIGNIN") == "1":
     signin = json.dumps({
         "email": os.environ["WEBUI_ADMIN_EMAIL"],
         "password": os.environ["WEBUI_ADMIN_PASSWORD"],
@@ -866,7 +880,7 @@ if os.environ.get("LOCALDESK_PROBE_SIGNIN") == "1":
         token = json.loads(response.read().decode())["token"]
     headers["Authorization"] = "Bearer " + token
 else:
-    headers["Authorization"] = "Bearer " + os.environ.get("LOCALDESK_PROBE_KEY", "localdesk")
+    headers["Authorization"] = "Bearer " + _env("PROBE_KEY", "localdesk")
 request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
 with urllib.request.urlopen(request, timeout=180) as response:
     print(response.read().decode())
@@ -886,13 +900,13 @@ def _probe(env: dict, url: str, body: dict, *, signin: bool = False) -> dict:
         "exec",
         "-T",
         "-e",
-        "LOCALDESK_PROBE=" + json.dumps(body),
+        "WINGMAN_PROBE=" + json.dumps(body),
         "-e",
-        "LOCALDESK_PROBE_URL=" + url,
+        "WINGMAN_PROBE_URL=" + url,
         "-e",
-        "LOCALDESK_PROBE_KEY=" + (env.get("VLLM_API_KEY") or "localdesk"),
+        "WINGMAN_PROBE_KEY=" + (env.get("VLLM_API_KEY") or "localdesk"),
         "-e",
-        "LOCALDESK_PROBE_SIGNIN=" + ("1" if signin else "0"),
+        "WINGMAN_PROBE_SIGNIN=" + ("1" if signin else "0"),
         "open-webui",
         "python3",
         "-c",
@@ -910,7 +924,8 @@ def _wait_vllm(env: dict, log, attempts: int = 120) -> None:
 
     script = (
         "import os, urllib.request\n"
-        "with urllib.request.urlopen(os.environ['LOCALDESK_PROBE_URL'], timeout=10) as response:\n"
+        "url = os.environ.get('WINGMAN_PROBE_URL') or os.environ['LOCALDESK_PROBE_URL']\n"
+        "with urllib.request.urlopen(url, timeout=10) as response:\n"
         "    raise SystemExit(0 if response.status == 200 else 1)\n"
     )
     for attempt in range(attempts):
@@ -924,7 +939,7 @@ def _wait_vllm(env: dict, log, attempts: int = 120) -> None:
             "exec",
             "-T",
             "-e",
-            "LOCALDESK_PROBE_URL=http://vllm:8000/health",
+            "WINGMAN_PROBE_URL=http://vllm:8000/health",
             "open-webui",
             "python3",
             "-c",
@@ -940,9 +955,9 @@ def _wait_vllm(env: dict, log, attempts: int = 120) -> None:
 
 
 def _capability_check(env: dict, log) -> None:
-    engine = env.get("LOCALDESK_ENGINE", "ollama")
+    engine = env.get("WINGMAN_ENGINE", "ollama")
     runtime = "vllm" if engine in {"vllm", "both"} else "ollama"
-    model = env.get("LOCALDESK_MODEL") or env.get("LOCALDESK_OLLAMA_MODEL")
+    model = env.get("WINGMAN_MODEL") or env.get("WINGMAN_OLLAMA_MODEL")
     url = "http://vllm:8000/v1/chat/completions" if runtime == "vllm" else "http://ollama:11434/api/chat"
     log("Running a short capability check: native tool call, JSON, a markdown report, and a cited answer.")
 
@@ -970,14 +985,14 @@ def _capability_check(env: dict, log) -> None:
 
 
 def _close_setup_port() -> None:
-    if os.environ.get("LOCALDESK_SKIP_FIREWALL") == "1" or os.environ.get("LOCALDESK_E2E") == "1":
+    if env_get("WINGMAN_SKIP_FIREWALL") == "1" or env_get("WINGMAN_E2E") == "1":
         return
     if shutil.which("ufw"):
         subprocess.run(["ufw", "delete", "allow", f"{setup_port()}/tcp"], check=False, capture_output=True)
 
 
 def _ensure_laya(env: dict, log) -> None:
-    dest = Path("/var/lib/localdesk/src/laya")
+    dest = Path("/var/lib/wingman/src/laya")
     if not dest.exists():
         _run(["git", "clone", env["LAYA_GIT"], str(dest)], log)
     _run(["git", "fetch", "--depth", "1", "origin", env["LAYA_REF"]], log, cwd=dest)
@@ -1008,7 +1023,7 @@ def _ensure_laya(env: dict, log) -> None:
             "LAYA_API_KEY": env["LAYA_API_KEY"],
             "LAYA_DEVICE": "cpu",
             "LAYA_PYTHON_IMAGE": env.get("LAYA_PYTHON_IMAGE", ""),
-            "COMPOSE_PROJECT_NAME": "localdesk-laya",
+            "COMPOSE_PROJECT_NAME": "wingman-laya",
             "DO_NOT_TRACK": "1",
             "HF_HUB_DISABLE_TELEMETRY": "1",
         },

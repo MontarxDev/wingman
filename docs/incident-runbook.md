@@ -14,15 +14,15 @@ Contacts: security lead, records officer, FERPA / ADHE contact, counsel. Arkansa
 
 ## 2. Contain
 
-`sudo localdesk lockdown` writes `/etc/localdesk/lockdown` and `/etc/localdesk/runtime/lockdown`. The chat gate refuses ordinary sign-in and ordinary sessions while the runtime flag is present. The break-glass account named in the installer can still sign in. Logs stay. The command does not change firewall or egress rules.
+`sudo wingman lockdown` writes `/etc/wingman/lockdown` and `/etc/wingman/runtime/lockdown`. The chat gate refuses ordinary sign-in and ordinary sessions while the runtime flag is present. The break-glass account named in the installer can still sign in. Logs stay. The command does not change firewall or egress rules.
 
 ## 3. Preserve
 
-`sudo localdesk evidence-pack` writes a zip and a SHA-256 sidecar: audit sample, chain check, config hashes, firewall and allowlist notes, and the control checklist. Do this before you rebuild.
+`sudo wingman evidence-pack` writes a zip and a SHA-256 sidecar: audit sample, chain check, config hashes, firewall and allowlist notes, and the control checklist. Do this before you rebuild.
 
 ## 4. Recover
 
-Restore from the restic snapshot after `localdesk backup` has a good restore test. `localdesk rotate-secrets` replaces application secrets and does not print them. Revoke Microsoft 365 consent in Entra if tokens may have been copied. `localdesk user disable <upn>` records the offboarding actions.
+Restore from the restic snapshot after `wingman backup` has a good restore test. `wingman rotate-secrets` replaces application secrets and does not print them. Revoke Microsoft 365 consent in Entra if tokens may have been copied. `wingman user disable <upn>` records the offboarding actions.
 
 ## 5. Notify
 

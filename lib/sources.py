@@ -80,7 +80,7 @@ def _types(value) -> list[str]:
     for name in names:
         ext = _bare(name)
         if f".{ext}" not in ALLOWED:
-            raise SourceError(f"{ext} is not a file type LocalDesk indexes.")
+            raise SourceError(f"{ext} is not a file type Wingman indexes.")
         picked.append(ext)
     return picked
 
@@ -179,7 +179,7 @@ def validate(spec: dict, *, existing_secrets: bool = False) -> tuple[dict, dict]
     if kind not in TYPES:
         raise SourceError("Choose a source type from the list.")
     if spec.get("read_only") is False:
-        raise SourceError("Sources are read-only. LocalDesk will not write or delete remote files.")
+        raise SourceError("Sources are read-only. Wingman will not write or delete remote files.")
     name = str(spec.get("name") or "").strip()
     if not name:
         raise SourceError("Name this source.")
@@ -202,7 +202,7 @@ def validate(spec: dict, *, existing_secrets: bool = False) -> tuple[dict, dict]
         "acl": (
             "The sync account only reads files it is allowed to read. "
             "People in the groups named here can ask about those files. "
-            "LocalDesk does not copy every file permission onto each chunk."
+            "Wingman does not copy every file permission onto each chunk."
         ),
     }
     if not existing_secrets:
@@ -419,7 +419,7 @@ class Store:
                 "type": kind,
                 "read_only": True,
                 "argv": nfs_argv(source, mount),
-                "message": "Read-only NFS mount. LocalDesk does not write to the export.",
+                "message": "Read-only NFS mount. Wingman does not write to the export.",
             }
         elif kind in {"sharepoint", "onedrive"}:
             requests = graph_requests(source, secrets)
@@ -621,6 +621,7 @@ class Store:
 
     def _seal(self, source_id: str, secrets: dict) -> None:
         nonce = os.urandom(12)
+        # The associated data stays localdesk-source so secrets saved before the rename still open.
         blob = nonce + AESGCM(self._key()).encrypt(nonce, json.dumps(secrets).encode(), b"localdesk-source")
         path = self.secret_dir / f"{source_id}.bin"
         path.write_bytes(blob)

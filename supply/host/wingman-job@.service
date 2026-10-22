@@ -1,0 +1,8 @@
+[Unit]
+Description=Wingman scheduled job %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/wingman/scripts/jobs.py %i
+Nice=10

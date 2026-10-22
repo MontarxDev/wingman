@@ -1,4 +1,4 @@
-"""Plain-language help shared by the wizard and `localdesk help`."""
+"""Plain-language help shared by the wizard and `wingman help`."""
 
 import argparse
 import sys
@@ -137,7 +137,7 @@ class GuideTests(unittest.TestCase):
         self.assertIn("Cons", model)
         self.assertIn("Recommended for most", model)
         index = render_index()
-        self.assertIn("localdesk help <topic>", index)
+        self.assertIn("wingman help <topic>", index)
         self.assertIn("docling", index)
 
         buf = StringIO()

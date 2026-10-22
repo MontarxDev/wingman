@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh the Wingman container egress allowlist
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/wingman/scripts/egress.sh

@@ -4,11 +4,11 @@
 set -euo pipefail
 
 cat <<'EOF'
-LocalDesk CIS-oriented checks (not applied by this run)
+Wingman CIS-oriented checks (not applied by this run)
 - PermitRootLogin no
 - PasswordAuthentication no
 - PubkeyAuthentication yes
-- auditd rules installed from supply/host/audit/localdesk.rules
+- auditd rules installed from supply/host/audit/wingman.rules
 - unattended-upgrades security pocket only
 - AppArmor stays enforcing
 - unused filesystems are an accepted review item, not disabled here
@@ -16,7 +16,7 @@ LocalDesk CIS-oriented checks (not applied by this run)
 OpenSCAP ssg-ubuntu2404 is not bundled. Run it on the office server and file the HTML report in the evidence pack.
 EOF
 
-if [[ "${LOCALDESK_APPLY_CIS:-}" == "1" ]]; then
-  echo "Refusing to rewrite sshd from the installer. Copy supply/host/ssh/99-localdesk.conf yourself." >&2
+if [[ "${WINGMAN_APPLY_CIS:-}" == "1" ]]; then
+  echo "Refusing to rewrite sshd from the installer. Copy supply/host/ssh/99-wingman.conf yourself." >&2
   exit 1
 fi

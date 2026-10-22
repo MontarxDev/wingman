@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from lib.compat import env_get
+
 import hashlib
 import json
 import os
@@ -44,7 +46,7 @@ def luhn_ok(number: str) -> bool:
 def redact_text(value: str) -> str:
     value = SSN.sub("[ssn]", value)
     value = DOB.sub("[dob]", value)
-    student = os.environ.get("LOCALDESK_STUDENT_ID_REGEX", "").strip()
+    student = env_get("WINGMAN_STUDENT_ID_REGEX", "").strip()
     if student:
         value = re.sub(student, "[student-id]", value)
 

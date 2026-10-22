@@ -7,10 +7,13 @@ if [[ "${1:-}" != "remove" && "${1:-}" != "upgrade" ]]; then
 fi
 
 if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+  systemctl disable --now wingman-setup.service || true
   systemctl disable --now localdesk-setup.service || true
 fi
 
-if [[ -f /run/localdesk-setup.pid ]]; then
-  kill "$(cat /run/localdesk-setup.pid)" >/dev/null 2>&1 || true
-  rm -f /run/localdesk-setup.pid
-fi
+for pidfile in /run/wingman-setup.pid /run/localdesk-setup.pid; do
+  if [[ -f "${pidfile}" ]]; then
+    kill "$(cat "${pidfile}")" >/dev/null 2>&1 || true
+    rm -f "${pidfile}"
+  fi
+done

@@ -1,4 +1,4 @@
-"""Plain-language explanations shared by the setup wizard and `localdesk help`."""
+"""Plain-language explanations shared by the setup wizard and `wingman help`."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ _TOPICS: tuple[Topic, ...] = (
     Topic(
         id="welcome",
         title="Welcome",
-        what="LocalDesk is a private chat assistant that runs on this server. Staff files and chats stay on this machine.",
+        what="Wingman is a private chat assistant that runs on this server. Staff files and chats stay on this machine.",
         when="Use it when the office needs a shared assistant and the documents cannot be sent to a public chatbot.",
         tip="You can change these choices later. The first-run page closes itself after setup.",
         more=(
@@ -59,12 +59,12 @@ _TOPICS: tuple[Topic, ...] = (
         title="Ollama or vLLM",
         what="The engine is the program that runs the chat model. Ollama is the simpler one. vLLM is the one that keeps up when many people type at the same time.",
         when="Pick Ollama for a few people at a time, or when this machine has no NVIDIA graphics card. Pick vLLM when several people will chat during the same minute. Pick both if you want to switch later without installing again.",
-        tip="Switching engines later does not erase chats, folders, or downloaded models. Run: sudo localdesk engine set ollama, vllm, or both.",
+        tip="Switching engines later does not erase chats, folders, or downloaded models. Run: sudo wingman engine set ollama, vllm, or both.",
         more=(
             "Ollama is easier to run and is the right start for one person or a small office. "
             "vLLM is built for a queue of people. It needs an NVIDIA graphics card that is new enough for 4-bit AWQ or GPTQ models. "
             "With both installed, Open WebUI is connected to each one. The search index still uses Ollama even when chat uses vLLM. "
-            "You can change the engine from the settings page or the localdesk command. The database is not rebuilt."
+            "You can change the engine from the settings page or the wingman command. The database is not rebuilt."
         ),
         aliases=("ollama", "vllm", "both"),
     ),
@@ -121,7 +121,7 @@ _TOPICS: tuple[Topic, ...] = (
     Topic(
         id="organization",
         title="Organization name",
-        what="This is the name of the office. It is used on LocalDesk pages, alerts, and generated documents.",
+        what="This is the name of the office. It is used on Wingman pages, alerts, and generated documents.",
         when="Use the name people already use for the office. It does not have to be a legal name.",
         tip="You can change it later. It is a label, not a security setting.",
         more=(
@@ -132,12 +132,12 @@ _TOPICS: tuple[Topic, ...] = (
     Topic(
         id="branding",
         title="Branding",
-        what="This step sets the organization name, assistant name, logo, colors, and the words on LocalDesk pages. Skipping it keeps a plain wordmark.",
+        what="This step sets the organization name, assistant name, logo, colors, and the words on Wingman pages. Skipping it keeps a plain wordmark.",
         when="Fill it in when staff should see the office name on the admin console, alerts, and generated documents. Leave the chat product as Open WebUI unless a license exception applies.",
         tip="Logos are PNG or SVG, size limited, scanned, and an SVG is cleaned of scripts. Colors must stay readable on a white page.",
         more=(
             "Open WebUI's license forbids removing its name and logo except for 50 or fewer end users in any 30 days, prior written permission, or an enterprise license. "
-            "LocalDesk does not check that claim with the copyright holder. The pinned chat program still adds (Open WebUI) to a changed name, and its favicon is not a setting. "
+            "Wingman does not check that claim with the copyright holder. The pinned chat program still adds (Open WebUI) to a changed name, and its favicon is not a setting. "
             "A short Managed by line is the banner on the chat page. The institution logo is not placed beside the Open WebUI logo. "
             "This explanation is not legal advice. The LICENSE file is the binding text."
         ),
@@ -147,7 +147,7 @@ _TOPICS: tuple[Topic, ...] = (
         title="Emergency admin",
         what="This emergency account can sign in when the directory is down. Its password is written to a root-only file and is not shown here.",
         when="Use a mailbox the operators already watch. Do not use it as a daily staff login.",
-        tip="The password file is /etc/localdesk/admin-credentials. Keep it for emergencies.",
+        tip="The password file is /etc/wingman/admin-credentials. Keep it for emergencies.",
         more=(
             "Local signup is turned off, so strangers cannot create accounts. "
             "The emergency admin is not given a screen that browses other people's chats. Someone with root on the server can still read the database."
@@ -157,7 +157,7 @@ _TOPICS: tuple[Topic, ...] = (
     Topic(
         id="sign-in",
         title="How people sign in",
-        what="Staff should use the same work account they already have. LocalDesk can use Microsoft Entra ID or an on-premises Active Directory.",
+        what="Staff should use the same work account they already have. Wingman can use Microsoft Entra ID or an on-premises Active Directory.",
         when="Pick Entra if work accounts live in Microsoft's cloud, including Active Directory synced with Entra Connect. Pick on-premises LDAP if the domain controllers are in your own building and Entra is not the front door. Pick 'not yet' to finish setup with only the emergency admin.",
         tip="You can connect the directory later. Chat still works for the emergency admin in the meantime.",
         more=(
@@ -214,9 +214,9 @@ _TOPICS: tuple[Topic, ...] = (
         when="List the real groups that should have a shared folder, such as Admissions or Financial Aid. Start with one or two.",
         tip="Access is denied unless someone is in the group. There is no everyone folder unless you later opt in on purpose.",
         more=(
-            "Folders live at /srv/localdesk/shared/<group>. Drop files there and the indexer adds them to that group's library. "
+            "Folders live at /srv/wingman/shared/<group>. Drop files there and the indexer adds them to that group's library. "
             "Use the Entra display name or the Active Directory CN, with no slashes. "
-            "If someone leaves their last group, run sudo localdesk sync-groups so the old access is removed. "
+            "If someone leaves their last group, run sudo wingman sync-groups so the old access is removed. "
             "A public folder requires both a public group and an explicit allow_public setting. Leave that off."
         ),
         aliases=("folders", "permissions"),
@@ -229,7 +229,7 @@ _TOPICS: tuple[Topic, ...] = (
         tip="Each person connects their own account. One user cannot open another person's mail. Leave the group list blank to keep the tool off until you grant it.",
         more=(
             "The permissions asked for are Mail.Read, Calendars.Read, Files.Read, and User.Read. There is no send, delete, or edit scope. "
-            "LocalDesk does not keep one shared Microsoft token. The connection uses the signed-in person's own approval. "
+            "Wingman does not keep one shared Microsoft token. The connection uses the signed-in person's own approval. "
             "Work and school accounts only. There is no personal Outlook.com mode and no device-code sign-in. "
             "You can limit which groups are even offered the tool."
         ),
@@ -267,7 +267,7 @@ _TOPICS: tuple[Topic, ...] = (
         id="code-runner",
         title="Code runner",
         what="The code runner lets the assistant run a small calculation or build a spreadsheet in a locked box. It cannot reach the internet or other people's files.",
-        when="Keep it. Grant it to a group only when that group should run code: sudo localdesk grant Admissions code.",
+        when="Keep it. Grant it to a group only when that group should run code: sudo wingman grant Admissions code.",
         tip="Until you grant a group, only the emergency admin can use it.",
         more=(
             "The box has no route to the outside world, no published port, and no access to the Docker control socket. "
@@ -295,9 +295,9 @@ _TOPICS: tuple[Topic, ...] = (
         title="Web search",
         what="SearXNG is a private search box on this server. The assistant can use it to look at the public web. It is off by default.",
         when="Turn it on only if answers should include public web pages. Leave it off if questions must stay inside your documents.",
-        tip="Even then, staff cannot use it until you grant a group: sudo localdesk grant Admissions search.",
+        tip="Even then, staff cannot use it until you grant a group: sudo wingman grant Admissions search.",
         more=(
-            "SearXNG does not build an advertising profile, and LocalDesk does not send chat logs to a search vendor. "
+            "SearXNG does not build an advertising profile, and Wingman does not send chat logs to a search vendor. "
             "A search still asks public search engines about the words in the question, so those words leave the building. "
             "Do not enable it for folders that hold private records if the questions would include those records. "
             "Metrics that would describe how the search box is used are turned off."
@@ -314,7 +314,7 @@ _TOPICS: tuple[Topic, ...] = (
             "n8n uses the Sustainable Use License, which is not a standard open-source license. Internal use at your organization is allowed. Reselling it or offering it as a hosted product is not. "
             "Workflows can move data, and n8n has had serious security bugs, so only an administrator who can sign in on the server itself should open it. "
             "It sits on its own network, away from the database and the models, and it is not exposed through the public chat address. "
-            "You can enable it later with sudo localdesk enable n8n."
+            "You can enable it later with sudo wingman enable n8n."
         ),
         aliases=("workflows",),
     ),
@@ -323,7 +323,7 @@ _TOPICS: tuple[Topic, ...] = (
         title="A hostname and HTTPS",
         what="At first, people open the server by its address. A hostname plus HTTPS gives them a normal lock icon and a name they can remember.",
         when="Add a name when the network team can point assistant.example.edu at this server. You can do that after setup.",
-        tip="Run: sudo localdesk domain assistant.example.edu. Leave ports 80 and 443 open so the certificate can be issued.",
+        tip="Run: sudo wingman domain assistant.example.edu. Leave ports 80 and 443 open so the certificate can be issued.",
         more=(
             "Caddy requests the certificate by itself once the name points here. "
             "Update the Entra redirect to https://assistant.example.edu/oauth/microsoft/callback. "
@@ -347,7 +347,7 @@ _TOPICS: tuple[Topic, ...] = (
         title="Virus scan",
         what="Every file dropped in a shared folder is scanned for malware before it is read for search. Infected files are not indexed.",
         when="This is always on. You do not pick it. Leave the drop folder for office documents, not for programs.",
-        tip="A blocked file is moved to /srv/localdesk/quarantine and an admin alert is recorded. It is not sent to Docling.",
+        tip="A blocked file is moved to /srv/wingman/quarantine and an admin alert is recorded. It is not sent to Docling.",
         more=(
             "ClamAV comes from the Ubuntu packages clamav-daemon and clamav-freshclam, not from a container. "
             "freshclam checks the signature mirror about every two hours. Only those signatures and Ubuntu security patches update themselves. "
@@ -361,9 +361,9 @@ _TOPICS: tuple[Topic, ...] = (
         title="Backups",
         what="Backups are encrypted copies of the database and the shared folders. They are stored on this server unless you point them somewhere else.",
         when="Run a backup before an update, and on a schedule you trust. The update command refuses to continue until a backup has been made.",
-        tip="sudo localdesk backup writes a new snapshot. The password is in the root-only environment file and is not printed.",
+        tip="sudo wingman backup writes a new snapshot. The password is in the root-only environment file and is not printed.",
         more=(
-            "restic keeps older snapshots, so a bad day can be rolled back. The backup includes the database dump and /srv/localdesk/shared. "
+            "restic keeps older snapshots, so a bad day can be rolled back. The backup includes the database dump and /srv/wingman/shared. "
             "Copy the restic folder off the server as well if this disk is the only copy. "
             "An update shows what changed and asks you to type yes. It does not pull a floating latest image."
         ),
@@ -397,8 +397,8 @@ _TOPICS: tuple[Topic, ...] = (
         id="updates",
         title="Updates and scans",
         what="Container images are pinned by a digest in a lockfile. An update does not float to whatever was published today.",
-        when="Run sudo localdesk update when you mean to move to the versions in a new package. It shows the notes, takes a backup, and waits for you to type yes.",
-        tip="sudo localdesk security shows the latest image scan and advisory check. A weekly timer runs the same check.",
+        when="Run sudo wingman update when you mean to move to the versions in a new package. It shows the notes, takes a backup, and waits for you to type yes.",
+        tip="sudo wingman security shows the latest image scan and advisory check. A weekly timer runs the same check.",
         more=(
             "Where the publisher signs an image, the update checks that signature. Otherwise the digest must match the lockfile, and a vulnerability scan is recorded. "
             "Downloaded tools are checked against a SHA-256 sum. The Debian package is published with SHA256SUMS and a software bill of materials, and it is GPG-signed when a release key is configured. "
@@ -414,7 +414,7 @@ _TOPICS: tuple[Topic, ...] = (
         when="Use the TPM choice when the server should come back by itself after a power cut. Use a passphrase when someone can type it at the console.",
         tip="The installer prints a recovery key once. Store it offline. It is not written into the chat logs.",
         more=(
-            "If the data directory is not already on an encrypted disk, the installer plans a LUKS2 volume for /srv/localdesk. "
+            "If the data directory is not already on an encrypted disk, the installer plans a LUKS2 volume for /srv/wingman. "
             "It does not encrypt the disk it is running from during a test. On the office server, confirm the health check says the data directory is on dm-crypt. "
             "TPM unlock is convenient and is the usual office choice. A passphrase is stronger against someone who has the machine and the TPM, and it needs a person on site."
         ),
@@ -493,7 +493,7 @@ _TOPICS: tuple[Topic, ...] = (
         tip="TLS is limited to versions 1.2 and 1.3. The setup wizard itself stays on localhost and is not the staff certificate.",
         more=(
             "A public certificate renews by itself while port 80 is reachable. "
-            "A company certificate is a file you place at /etc/localdesk/tls. An internal certificate is trusted only by browsers you configure. "
+            "A company certificate is a file you place at /etc/wingman/tls. An internal certificate is trusted only by browsers you configure. "
             "Staff chat is the service on 443. The wizard port is not published to the office network."
         ),
         aliases=("certificate-source", "acme"),
@@ -673,7 +673,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
             (
                 "Often about four times the memory and disk, so most office servers cannot hold it.",
                 "Slower to download and more power to keep loaded.",
-                "LocalDesk does not offer this size. The catalog stays on 4-bit so the server can actually run.",
+                "Wingman does not offer this size. The catalog stays on 4-bit so the server can actually run.",
             ),
         ),
     ),
@@ -758,7 +758,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
             "office-name",
             "Use the name staff already say",
             (
-                "People see a label they recognize on LocalDesk pages and documents.",
+                "People see a label they recognize on Wingman pages and documents.",
                 "Changing it later does not move files or permissions.",
                 "It is not sent to a model vendor.",
             ),
@@ -780,7 +780,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
                 "You can add a logo later from the admin console.",
             ),
             (
-                "Staff see LocalDesk until you set the office name.",
+                "Staff see Wingman until you set the office name.",
                 "There is no custom icon in the browser tab yet.",
                 "Generated documents use the plain name and a dark blue.",
             ),
@@ -806,7 +806,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
             (
                 "A deployment of 50 or fewer end users may change the chat name.",
                 "Written permission or an enterprise license is the other path.",
-                "LocalDesk stores the reference you type and does not send it.",
+                "Wingman stores the reference you type and does not send it.",
             ),
             (
                 "The pinned chat program still appends (Open WebUI) to the name.",
@@ -903,7 +903,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
                 "Less group setup on the first day.",
             ),
             (
-                "LocalDesk does not create that folder unless you set allow_public on purpose.",
+                "Wingman does not create that folder unless you set allow_public on purpose.",
                 "One over-broad group leaks every file dropped there later.",
                 "It fights deny-by-default. Use it only when the whole office is one audience.",
             ),
@@ -946,7 +946,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
             (
                 "A reply can be saved as a draft in the signed-in person's own mailbox.",
                 "Mail.ReadWrite is requested only for that draft opt-in.",
-                "The draft is saved. LocalDesk never sends the message.",
+                "The draft is saved. Wingman never sends the message.",
             ),
             (
                 "The extra scope can create and edit drafts, so turn it on only for groups that asked.",
@@ -1272,7 +1272,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
             (
                 "Malware in a drop folder would be parsed by the document tools.",
                 "That is a direct path from a shared folder into the indexer.",
-                "LocalDesk does not offer this switch. The speed is not worth the file.",
+                "Wingman does not offer this switch. The speed is not worth the file.",
             ),
         ),
     ),
@@ -1302,7 +1302,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
             ),
             (
                 "A bad update or a dead disk deletes chats and files.",
-                "localdesk update stops until a backup runs. There is no skip.",
+                "wingman update stops until a backup runs. There is no skip.",
                 "There is no second copy. This path is described so the cost is clear, and it is not offered.",
             ),
         ),
@@ -1381,7 +1381,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
             (
                 "You have to schedule the update. A new image does not arrive on its own.",
                 "The digest check needs the registry to be reachable.",
-                "A missed month leaves known bugs in place until you run localdesk update.",
+                "A missed month leaves known bugs in place until you run wingman update.",
             ),
             recommended=True,
         ),
@@ -1396,7 +1396,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
             (
                 "A bad or compromised publish becomes the running image.",
                 "Watchtower is not installed, on purpose. It would skip the backup and the advisory list.",
-                "LocalDesk refuses this path. Operating-system patches stay on. Container tags do not float.",
+                "Wingman refuses this path. Operating-system patches stay on. Container tags do not float.",
             ),
         ),
     ),
@@ -1457,7 +1457,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
             ),
             (
                 "A wrong host, or a host you do not run, receives staff audit records.",
-                "You have to name the server. LocalDesk does not guess one.",
+                "You have to name the server. Wingman does not guess one.",
                 "The local chain still has to verify. Syslog is a copy, not a replacement.",
             ),
         ),
@@ -1620,7 +1620,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
                 "The dashboard banner remains, so mail is an extra channel.",
             ),
             (
-                "You must provide a relay you control. LocalDesk does not pick one.",
+                "You must provide a relay you control. Wingman does not pick one.",
                 "Alert text can mention a file name, so the mailbox is sensitive.",
                 "A broken relay looks like a quiet system unless the banner is checked.",
             ),
@@ -2090,7 +2090,7 @@ def as_dicts() -> list[dict[str, object]]:
 def render_index() -> str:
     lines = [
         "Explanations for setup choices.",
-        "Try: localdesk help <topic>",
+        "Try: wingman help <topic>",
         "",
     ]
     for topic in TOPICS:

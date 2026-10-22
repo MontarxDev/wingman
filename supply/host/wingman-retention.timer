@@ -2,7 +2,7 @@
 Description=Nightly chat retention
 
 [Timer]
-Unit=localdesk-job@retention.service
+Unit=wingman-job@retention.service
 OnCalendar=daily
 Persistent=true
 

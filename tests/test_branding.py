@@ -52,7 +52,7 @@ def _versions():
 def _env():
     previous = {
         key: os.environ.get(key)
-        for key in ("CLAMD_HOST", "CLAMD_REQUIRED", "LOCALDESK_QUARANTINE", "LOCALDESK_AUDIT_DIR", "LOCALDESK_CLAMSCAN", "LOCALDESK_USE_CLAMSCAN", "PATH", "CLAMD_SOCKET")
+        for key in ("CLAMD_HOST", "CLAMD_REQUIRED", "WINGMAN_QUARANTINE", "WINGMAN_AUDIT_DIR", "WINGMAN_CLAMSCAN", "WINGMAN_USE_CLAMSCAN", "PATH", "CLAMD_SOCKET")
     }
     return previous
 
@@ -71,10 +71,10 @@ class BrandingTests(unittest.TestCase):
         os.environ.pop("CLAMD_HOST", None)
         os.environ["CLAMD_SOCKET"] = str(self.root / "missing.sock")
         os.environ["CLAMD_REQUIRED"] = "0"
-        os.environ["LOCALDESK_QUARANTINE"] = str(self.root / "quarantine")
-        os.environ["LOCALDESK_AUDIT_DIR"] = str(self.root / "audit")
-        os.environ["LOCALDESK_CLAMSCAN"] = "auto"
-        os.environ["LOCALDESK_USE_CLAMSCAN"] = "1"
+        os.environ["WINGMAN_QUARANTINE"] = str(self.root / "quarantine")
+        os.environ["WINGMAN_AUDIT_DIR"] = str(self.root / "audit")
+        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
         os.environ["PATH"] = str(self.fake)
 
     def tearDown(self):
@@ -94,7 +94,7 @@ class BrandingTests(unittest.TestCase):
         record, files = accept_answers(None, "Library")
         self.assertEqual(files, {})
         self.assertEqual(record["organization_name"], "Library")
-        self.assertEqual(record["assistant_name"], "LocalDesk")
+        self.assertEqual(record["assistant_name"], "Wingman")
         self.assertGreaterEqual(contrast_ratio(record["accent"], "#ffffff"), 4.5)
         self.assertGreaterEqual(contrast_ratio(record["primary"], "#ffffff"), 4.5)
         self.assertFalse(chat_rebrand_allowed(record))
@@ -109,7 +109,7 @@ class BrandingTests(unittest.TestCase):
         answers = normalize({"org_name": "Library", "admin_email": "admin@example.edu", "auth": "later", "groups": ["staff"]})
         rendered = build_env(answers, _versions(), {})
         self.assertEqual(rendered["WEBUI_NAME"], "Open WebUI")
-        self.assertEqual(rendered["LOCALDESK_ORG_NAME"], "Library")
+        self.assertEqual(rendered["WINGMAN_ORG_NAME"], "Library")
         self.assertNotIn("EXTERNAL_PWA_MANIFEST_URL", rendered)
         self.assertNotIn("WEBUI_FAVICON_URL", rendered)
 
@@ -127,7 +127,7 @@ class BrandingTests(unittest.TestCase):
         )
         env = webui_env(record)
         self.assertEqual(env["WEBUI_NAME"], "Campus Guide")
-        self.assertEqual(env["EXTERNAL_PWA_MANIFEST_URL"], "/localdesk/manifest.webmanifest")
+        self.assertEqual(env["EXTERNAL_PWA_MANIFEST_URL"], "/wingman/manifest.webmanifest")
         banner = json.loads(env["WEBUI_BANNERS"])[0]
         self.assertNotIn("logo", banner["content"].lower())
         self.assertIn("Internal use only.", document_notes(record)[1] if False else "\n".join(document_notes(record)))
@@ -161,7 +161,7 @@ class BrandingTests(unittest.TestCase):
         with self.assertRaises(BrandingError):
             accept_answers({"logo_light_b64": base64.b64encode(png).decode()}, "Library")
         os.environ["PATH"] = str(self.root / "empty-bin")
-        os.environ["LOCALDESK_CLAMSCAN"] = "socket"
+        os.environ["WINGMAN_CLAMSCAN"] = "socket"
         os.environ["CLAMD_REQUIRED"] = "1"
         os.environ.pop("CLAMD_HOST", None)
         with self.assertRaises(BrandingError):
@@ -227,7 +227,7 @@ class BrandingTests(unittest.TestCase):
         self.assertFalse(saved["chat"]["logo_in_chat"])
         env = parse_env((state / "env").read_text())
         self.assertEqual(env["WEBUI_NAME"], "Campus Guide")
-        self.assertEqual(env["EXTERNAL_PWA_MANIFEST_URL"], "/localdesk/manifest.webmanifest")
+        self.assertEqual(env["EXTERNAL_PWA_MANIFEST_URL"], "/wingman/manifest.webmanifest")
         self.assertNotIn("logo", json.loads(env["WEBUI_BANNERS"])[0]["content"].lower())
         audit = "".join(path.read_text() for path in (self.root / "data" / "audit").glob("*.jsonl"))
         self.assertNotIn("logo_light_b64", audit)
@@ -269,21 +269,21 @@ class BrandingTests(unittest.TestCase):
             self.root / "secrets",
             sessions_path=state / "runtime" / "chat-sessions.json",
         )
-        status, _headers, body = gate.serve("GET", "/localdesk/branding.json", {}, b"", "127.0.0.1")
+        status, _headers, body = gate.serve("GET", "/wingman/branding.json", {}, b"", "127.0.0.1")
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["assistant_name"], "Campus Guide")
         self.assertNotIn("exception_reference", payload)
-        status, headers, icon = gate.serve("GET", "/localdesk/favicon", {}, b"", "127.0.0.1")
+        status, headers, icon = gate.serve("GET", "/wingman/favicon", {}, b"", "127.0.0.1")
         self.assertEqual(status, 200)
         self.assertTrue(icon.startswith(b"\x89PNG") or b"<svg" in icon[:200])
         self.assertTrue(any(value.startswith("image/") for key, value in headers if key == "Content-Type"))
-        css_status, _css_headers, css = gate.serve("GET", "/localdesk/brand.css", {}, b"", "127.0.0.1")
+        css_status, _css_headers, css = gate.serve("GET", "/wingman/brand.css", {}, b"", "127.0.0.1")
         self.assertEqual(css_status, 200)
         self.assertIn(b"#1e3a8a", css)
-        manifest_status, _manifest_headers, manifest = gate.serve("GET", "/localdesk/manifest.webmanifest", {}, b"", "127.0.0.1")
+        manifest_status, _manifest_headers, manifest = gate.serve("GET", "/wingman/manifest.webmanifest", {}, b"", "127.0.0.1")
         self.assertEqual(manifest_status, 200)
         self.assertEqual(json.loads(manifest)["name"], "Campus Guide")
         plain = defaults("")
-        self.assertEqual(plain["assistant_name"], "LocalDesk")
+        self.assertEqual(plain["assistant_name"], "Wingman")
         self.assertEqual(webui_env(plain)["WEBUI_NAME"], "Open WebUI")

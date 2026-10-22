@@ -7,13 +7,18 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lib.compat import alias_env, env_get, env_require
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "supply" / "images.lock.json"
-STATE = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk"))
+STATE = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
 
 
 def advisories(repo_url: str) -> str:
@@ -24,7 +29,7 @@ def advisories(repo_url: str) -> str:
         url = api + "?per_page=3&state=published"
     else:
         return ""
-    request = urllib.request.Request(url, headers={"User-Agent": "localdesk-security", "Accept": "application/vnd.github+json"})
+    request = urllib.request.Request(url, headers={"User-Agent": "wingman-security", "Accept": "application/vnd.github+json"})
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             rows = json.loads(response.read().decode())
@@ -44,13 +49,13 @@ def read_env(path: Path) -> dict[str, str]:
             continue
         key, value = line.split("=", 1)
         found[key] = value.strip().strip('"')
-    return found
+    return alias_env(found)
 
 
 def images_for_scan(lock: dict, env: dict | None = None) -> list[dict]:
     """Skip images this install does not run. vLLM is not scanned on an Ollama server."""
     env = env or {}
-    engine = (env.get("LOCALDESK_ENGINE") or "ollama").strip()
+    engine = (env.get("WINGMAN_ENGINE") or "ollama").strip()
     rows = []
     for row in lock.get("images") or []:
         if row.get("enabled") is False:
@@ -134,7 +139,7 @@ def main() -> None:
             {
                 "id": row["id"],
                 "reference": row["reference"],
-                "trivy": scan_image(row["reference"]) if os.environ.get("LOCALDESK_SKIP_TRIVY") != "1" else "skipped",
+                "trivy": scan_image(row["reference"]) if env_get("WINGMAN_SKIP_TRIVY") != "1" else "skipped",
                 "advisories": advisories(row.get("advisory") or ""),
             }
         )
@@ -142,8 +147,8 @@ def main() -> None:
         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "images": images,
     }
-    if os.environ.get("LOCALDESK_SECURITY_REPORT"):
-        path = Path(os.environ["LOCALDESK_SECURITY_REPORT"])
+    if env_get("WINGMAN_SECURITY_REPORT"):
+        path = Path(env_require("WINGMAN_SECURITY_REPORT"))
     else:
         path = STATE / "security-report.json"
     try:

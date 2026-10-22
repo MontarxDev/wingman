@@ -14,7 +14,7 @@ function showStatus(text) {
 }
 
 async function api(body) {
-  const response = await fetch("/api/localdesk/skills", {
+  const response = await fetch("/api/wingman/skills", {
     method: body ? "POST" : "GET",
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,

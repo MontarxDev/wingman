@@ -108,7 +108,7 @@ class ReuseGlueTests(unittest.TestCase):
             self.assertIn(pin, text)
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
         block = compose.split("\n  admin:\n", 1)[1].split("\n  db:\n", 1)[0]
-        self.assertIn("LOCALDESK_ADMIN_ALLOWLIST", block)
+        self.assertIn("WINGMAN_ADMIN_ALLOWLIST", block)
 
     def test_auditor_is_read_only_and_helpdesk_can_sign_someone_out(self) -> None:
         root = Path(tempfile.mkdtemp())

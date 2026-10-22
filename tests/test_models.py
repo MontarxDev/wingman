@@ -215,7 +215,7 @@ class InstallPlanTests(unittest.TestCase):
             **plan,
         }
         env = build_env(setup.normalize(answers), load_versions(ROOT / "VERSIONS"), {})
-        self.assertEqual(env["LOCALDESK_ENGINE"], "vllm")
+        self.assertEqual(env["WINGMAN_ENGINE"], "vllm")
         self.assertEqual(env["ENABLE_OLLAMA_API"], "false")
         self.assertEqual(env["ENABLE_OPENAI_API"], "true")
         self.assertEqual(env["OPENAI_API_BASE_URL"], "http://vllm:8000/v1")
@@ -226,7 +226,7 @@ class InstallPlanTests(unittest.TestCase):
         self.assertEqual(env["VLLM_QUANTIZATION"], "awq")
         self.assertEqual(env["VLLM_MAX_MODEL_LEN"], "32768")
         self.assertIn("vllm", setup.profiles_for(env))
-        self.assertNotIn("vllm", setup.profiles_for({**env, "LOCALDESK_E2E": "1"}))
+        self.assertNotIn("vllm", setup.profiles_for({**env, "WINGMAN_E2E": "1"}))
 
     def test_both_keeps_distinct_names_and_a_32b_model_is_not_treated_as_3b(self):
         plan = plan_install(PROFILE_2X48, {"engine": "both", "concurrent_users": 4})
@@ -259,11 +259,11 @@ class InstallPlanTests(unittest.TestCase):
         self.assertIn("searxng", answers["addons"])
 
     def test_e2e_hardware_stays_on_the_tiny_model(self):
-        os.environ["LOCALDESK_E2E"] = "1"
+        os.environ["WINGMAN_E2E"] = "1"
         try:
             info = setup.hardware()
         finally:
-            os.environ.pop("LOCALDESK_E2E", None)
+            os.environ.pop("WINGMAN_E2E", None)
         self.assertEqual(info["recommended_model"], "qwen2.5:0.5b")
         self.assertIn("qwen2.5:0.5b", info["note"])
         self.assertEqual(info["engine"], "ollama")
@@ -286,10 +286,10 @@ class InstallPlanTests(unittest.TestCase):
 
 class CommandTests(unittest.TestCase):
     def tearDown(self):
-        os.environ.pop("LOCALDESK_HARDWARE_JSON", None)
+        os.environ.pop("WINGMAN_HARDWARE_JSON", None)
 
     def test_recommend_and_engine_commands(self):
-        os.environ["LOCALDESK_HARDWARE_JSON"] = json.dumps(
+        os.environ["WINGMAN_HARDWARE_JSON"] = json.dumps(
             {
                 "ram_gb": 32,
                 "cpu_cores": 8,
@@ -305,13 +305,13 @@ class CommandTests(unittest.TestCase):
         self.assertIn("ollama", text)
         self.assertIn("many people", text)
 
-        tmp = Path("/tmp") / f"localdesk-engine-{os.getpid()}"
+        tmp = Path("/tmp") / f"wingman-engine-{os.getpid()}"
         tmp.mkdir(parents=True, exist_ok=True)
         (tmp / "answers.json").write_text(
             json.dumps({"org_name": "Library", "admin_email": "a@b.co", "groups": ["staff"], "model": "qwen2.5:7b", "engine": "ollama"})
         )
         (tmp / "env").write_text(
-            "LOCALDESK_ENGINE=vllm\nLOCALDESK_MODEL=qwen2.5:7b\nOPENAI_API_BASE_URL=http://vllm:8000/v1\nENABLE_OPENAI_API=true\nENABLE_OLLAMA_API=false\n"
+            "WINGMAN_ENGINE=vllm\nWINGMAN_MODEL=qwen2.5:7b\nOPENAI_API_BASE_URL=http://vllm:8000/v1\nENABLE_OPENAI_API=true\nENABLE_OLLAMA_API=false\n"
         )
         original_state = cli.setup.STATE
         original_apply = cli.setup.apply
@@ -320,7 +320,7 @@ class CommandTests(unittest.TestCase):
 
         def fake_apply(raw, log=None):
             seen["raw"] = raw
-            return {"url": "http://10.0.0.9", "admin_email": "a@b.co", "credentials_file": "/etc/localdesk/admin-credentials", "domain_help": "dns"}
+            return {"url": "http://10.0.0.9", "admin_email": "a@b.co", "credentials_file": "/etc/wingman/admin-credentials", "domain_help": "dns"}
 
         cli.setup.STATE = tmp
         cli.setup.apply = fake_apply
@@ -339,7 +339,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(seen["raw"]["model"], "qwen2.5:7b")
         self.assertNotIn("allow_unfit", seen["raw"])
         self.assertIn("http://vllm:8000/v1", status.getvalue())
-        lines = engine_status_lines({"LOCALDESK_ENGINE": "both", "OPENAI_API_BASE_URL": "http://vllm:8000/v1"})
+        lines = engine_status_lines({"WINGMAN_ENGINE": "both", "OPENAI_API_BASE_URL": "http://vllm:8000/v1"})
         self.assertTrue(any("http://vllm:8000/v1" in line for line in lines))
 
 

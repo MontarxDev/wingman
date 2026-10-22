@@ -2,7 +2,7 @@
 Description=ClamAV signature freshness
 
 [Timer]
-Unit=localdesk-job@freshness.service
+Unit=wingman-job@freshness.service
 OnCalendar=*:0/30
 Persistent=true
 

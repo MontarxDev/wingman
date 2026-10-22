@@ -8,6 +8,6 @@ search:
     - html
     - json
 general:
-  instance_name: "LocalDesk search"
+  instance_name: "Wingman search"
   donation_url: false
   enable_metrics: false

@@ -27,7 +27,7 @@ class ProgressTests(unittest.TestCase):
         self.assertFalse(hide_progress_line("Error: pull failed at 80%"))
 
     def test_log_stays_clean_while_the_status_line_moves(self):
-        folder = Path("/tmp") / f"localdesk-progress-{time.time_ns()}"
+        folder = Path("/tmp") / f"wingman-progress-{time.time_ns()}"
         folder.mkdir()
         echoed = []
         tty = io.StringIO()
@@ -81,7 +81,7 @@ class ProgressTests(unittest.TestCase):
             self.assertIn("Downloading the chat model", info["text"])
             self.assertIn("Why:", info["text"])
             self.assertIn("required command stopped", info["why"].lower())
-            self.assertIn("sudo localdesk install --config /etc/localdesk/answers.json", info["retry"])
+            self.assertIn("sudo wingman install --config /etc/wingman/answers.json", info["retry"])
             self.assertEqual(info["text"], failure_text(info["step"], info["steps"], info["step_name"], info["why"], info["retry"]))
         finally:
             log.close()

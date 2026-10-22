@@ -16,9 +16,11 @@ import threading
 from datetime import datetime, timezone
 from difflib import unified_diff
 from pathlib import Path
+
+from lib.compat import in_group
 from urllib.parse import urlsplit
 
-SKILL_APPROVER_GROUP = "LocalDesk-SkillApprovers"
+SKILL_APPROVER_GROUP = "Wingman-SkillApprovers"
 
 _LOCK = threading.Lock()
 _URL = re.compile(r"https?://[^\s)>\"]+", re.IGNORECASE)
@@ -398,7 +400,7 @@ def _reader(skill: dict, email: str, groups: list[str]) -> bool:
         return False
     if skill.get("scope") == "org":
         return True
-    if skill.get("scope") == "group" and skill.get("group") in set(groups or []):
+    if skill.get("scope") == "group" and in_group(groups, str(skill.get("group") or "")):
         return True
     return False
 
@@ -406,7 +408,7 @@ def _reader(skill: dict, email: str, groups: list[str]) -> bool:
 def _covers(skill: dict, groups: list[str]) -> bool:
     if skill.get("needs_admin") or skill.get("scope") == "org":
         return False
-    return skill.get("scope") == "group" and skill.get("group") in set(groups or [])
+    return skill.get("scope") == "group" and in_group(groups, str(skill.get("group") or ""))
 
 
 def _can_decide(skill: dict, is_admin: bool, groups: list[str]) -> None:

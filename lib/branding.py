@@ -1,8 +1,8 @@
-"""Institution branding for LocalDesk surfaces, and the Open WebUI license gate.
+"""Institution branding for Wingman surfaces, and the Open WebUI license gate.
 
 The chat image is Open WebUI v0.12.3. Its LICENSE clause 4 forbids changing
 Open WebUI branding except for three named cases. This module does not patch
-that image. LocalDesk pages, alerts, and generated documents always use the
+that image. Wingman pages, alerts, and generated documents always use the
 institution record. The chat product name stays "Open WebUI" unless an
 administrator records one of those three exceptions.
 
@@ -41,10 +41,10 @@ class BrandingError(Exception):
 
 
 def defaults(org_name: str = "") -> dict:
-    org = _plain(org_name, NAME_LIMIT) or "LocalDesk"
+    org = _plain(org_name, NAME_LIMIT) or "Wingman"
     return {
         "organization_name": org,
-        "assistant_name": "LocalDesk",
+        "assistant_name": "Wingman",
         "accent": DEFAULT_ACCENT,
         "primary": DEFAULT_PRIMARY,
         "sign_in_message": "",
@@ -124,7 +124,7 @@ def normalize_record(raw: dict | None, org_name: str = "") -> dict:
     if kind == "under_50" and "50" not in reference:
         raise BrandingError("The 50-user exception needs an attestation that names the limit of 50.")
     if kind in {"written_permission", "enterprise"} and len(reference.split()) < 2:
-        raise BrandingError("That exception needs the reference you were given. LocalDesk does not check it.")
+        raise BrandingError("That exception needs the reference you were given. Wingman does not check it.")
     if not kind:
         reference = ""
     record["license_exception"] = kind
@@ -149,15 +149,15 @@ def chat_rebrand_allowed(record: dict) -> bool:
 
 def _banner(record: dict) -> dict:
     extra = re.sub(r"https?://\S+", "", record.get("sign_in_message") or "").strip()
-    content = f"Managed by {record.get('organization_name') or 'LocalDesk'}."
+    content = f"Managed by {record.get('organization_name') or 'Wingman'}."
     if extra:
         content = f"{content} {extra}"
     content = content[:400]
     lowered = content.lower()
     if "logo" in lowered or "http:" in lowered or "https:" in lowered or "<" in content:
-        content = f"Managed by {record.get('organization_name') or 'LocalDesk'}."
+        content = f"Managed by {record.get('organization_name') or 'Wingman'}."
     return {
-        "id": "localdesk-managed-by",
+        "id": "wingman-managed-by",
         "type": "info",
         "content": content,
         "dismissible": True,
@@ -170,9 +170,9 @@ def webui_env(record: dict) -> dict:
     name = "Open WebUI"
     manifest = None
     if chat_rebrand_allowed(record):
-        chosen = (record.get("assistant_name") or "").strip() or "LocalDesk"
+        chosen = (record.get("assistant_name") or "").strip() or "Wingman"
         name = "Open WebUI" if chosen == "Open WebUI" else chosen
-        manifest = "/localdesk/manifest.webmanifest"
+        manifest = "/wingman/manifest.webmanifest"
     return {
         "WEBUI_NAME": name,
         "WEBUI_BANNERS": json.dumps([_banner(record)], separators=(",", ":")),
@@ -189,7 +189,7 @@ def apply_webui_env(env: dict, record: dict) -> None:
 
 
 def alert_text(record: dict, label: str) -> str:
-    org = record.get("organization_name") or "LocalDesk"
+    org = record.get("organization_name") or "Wingman"
     parts = [f"{org}: {label}"]
     if record.get("support_contact"):
         parts.append("Support: " + record["support_contact"])
@@ -218,7 +218,7 @@ def stylesheet(record: dict) -> str:
 
 
 def manifest(record: dict, icon: str, start: str) -> dict:
-    name = record.get("assistant_name") or record.get("organization_name") or "LocalDesk"
+    name = record.get("assistant_name") or record.get("organization_name") or "Wingman"
     icons = []
     if icon:
         kind = "image/svg+xml" if icon.endswith(".svg") else "image/png"
@@ -341,7 +341,7 @@ def _decode(value, label: str) -> bytes:
 
 
 def _scan(data: bytes, suffix: str) -> None:
-    handle = tempfile.NamedTemporaryFile(prefix="localdesk-brand-", suffix=suffix, delete=False)
+    handle = tempfile.NamedTemporaryFile(prefix="wingman-brand-", suffix=suffix, delete=False)
     path = Path(handle.name)
     handle.close()
     try:
@@ -474,12 +474,12 @@ def describe(record: dict, base: str) -> dict:
         shown = env["WEBUI_NAME"]
         suffix = "" if shown == "Open WebUI" else " The installed chat program still displays that name with (Open WebUI) appended."
         note = (
-            "A license exception is recorded. LocalDesk sets the chat name to "
+            "A license exception is recorded. Wingman sets the chat name to "
             + shown
             + "."
             + suffix
             + " The pinned favicon and logo files are not replaced, and the institution logo is not placed beside the Open WebUI logo. "
-            "LocalDesk does not verify the exception with the copyright holder."
+            "Wingman does not verify the exception with the copyright holder."
         )
     icons = {}
     for key, url in (
@@ -489,8 +489,8 @@ def describe(record: dict, base: str) -> dict:
     ):
         icons[key] = url if key == "favicon" or record.get(key) else ""
     return {
-        "organization_name": record.get("organization_name") or "LocalDesk",
-        "assistant_name": record.get("assistant_name") or "LocalDesk",
+        "organization_name": record.get("organization_name") or "Wingman",
+        "assistant_name": record.get("assistant_name") or "Wingman",
         "accent": record.get("accent") or DEFAULT_ACCENT,
         "primary": record.get("primary") or DEFAULT_PRIMARY,
         "sign_in_message": record.get("sign_in_message") or "",

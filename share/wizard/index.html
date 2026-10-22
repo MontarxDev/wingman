@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LocalDesk setup</title>
+  <title>Wingman setup</title>
   <style>
     :root {
       color-scheme: light;
@@ -112,7 +112,7 @@
 </head>
 <body>
   <header>
-    <h1 id="title">LocalDesk</h1>
+    <h1 id="title">Wingman</h1>
     <p class="lede" id="lede">A private assistant for this server. Nothing here is sent to a model vendor.</p>
     <ol class="steps" id="step-list" aria-label="Setup steps"></ol>
   </header>
@@ -129,7 +129,7 @@
     <section id="step-welcome" hidden>
       <h2>Welcome</h2>
       <p>This wizard installs a local chat assistant for your staff. People sign in with their work accounts. Files stay on this machine.</p>
-      <p class="note">You will choose a model that fits this computer, how people sign in, which groups get a shared folder, and any optional tools. You can change these later with <code>sudo localdesk settings</code> or the <code>localdesk</code> command.</p>
+      <p class="note">You will choose a model that fits this computer, how people sign in, which groups get a shared folder, and any optional tools. You can change these later with <code>sudo wingman settings</code> or the <code>wingman</code> command.</p>
       <div class="guide" data-guide="welcome"></div>
       <div class="actions"><button type="button" data-next>Next</button></div>
     </section>
@@ -182,7 +182,7 @@
       <label for="admin-email">Admin email</label>
       <input id="admin-email" type="email" autocomplete="email" required>
       <div class="guide" data-guide="organization"></div>
-      <p class="note">A password is generated and stored in <code>/etc/localdesk/admin-credentials</code>. It is not shown here. Keep this account for emergencies. Everyday staff use their directory sign-in.</p>
+      <p class="note">A password is generated and stored in <code>/etc/wingman/admin-credentials</code>. It is not shown here. Keep this account for emergencies. Everyday staff use their directory sign-in.</p>
       <div class="guide" data-guide="break-glass"></div>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
@@ -194,7 +194,7 @@
       <label for="brand-org">Organization name</label>
       <input id="brand-org" autocomplete="organization">
       <label for="brand-assistant">Assistant name</label>
-      <input id="brand-assistant" value="LocalDesk">
+      <input id="brand-assistant" value="Wingman">
       <div class="row">
         <div>
           <label for="brand-accent">Accent color</label>
@@ -272,7 +272,7 @@
         <label class="check"><input id="ldap-tls" type="checkbox" checked disabled> LDAPS only (TLS on port 636)</label>
         <p class="note">LDAP sign-in also asks for an authenticator code. Entra ID uses Microsoft multi-factor authentication, and that is the recommended directory.</p>
         <label for="ldap-bind">Bind DN</label>
-        <input id="ldap-bind" spellcheck="false" placeholder="CN=localdesk,OU=Service,DC=example,DC=edu">
+        <input id="ldap-bind" spellcheck="false" placeholder="CN=wingman,OU=Service,DC=example,DC=edu">
         <label for="ldap-password">Bind password</label>
         <input id="ldap-password" type="password" autocomplete="new-password">
         <label for="ldap-base">Search base</label>
@@ -305,7 +305,7 @@
     <section id="step-groups" hidden>
       <h2>Groups and shared folders</h2>
       <div class="guide" data-guide="groups"></div>
-      <p class="note">One folder per directory group. A file dropped in <code>/srv/localdesk/shared/&lt;group&gt;</code> is searchable only by members of that group. There is no everyone access.</p>
+      <p class="note">One folder per directory group. A file dropped in <code>/srv/wingman/shared/&lt;group&gt;</code> is searchable only by members of that group. There is no everyone access.</p>
       <label for="groups">Group names, one per line</label>
       <textarea id="groups">staff</textarea>
       <p class="note">Use the Entra group display name, or the Active Directory group CN. Example: <code>Admissions</code>.</p>
@@ -346,7 +346,7 @@
       <div class="guide" data-guide="restic"></div>
       <div class="guide" data-guide="kuma"></div>
       <div class="guide" data-guide="updates"></div>
-      <p class="note">The code runner is included and has no outbound network. It is admin-only until you grant a group with <code>sudo localdesk grant &lt;group&gt; code</code>.</p>
+      <p class="note">The code runner is included and has no outbound network. It is admin-only until you grant a group with <code>sudo wingman grant &lt;group&gt; code</code>.</p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
@@ -437,7 +437,7 @@
     </section>
 
     <section id="step-done" hidden>
-      <h2>LocalDesk is ready</h2>
+      <h2>Wingman is ready</h2>
       <p>Open <a id="done-url" href=""></a></p>
       <div class="stat"><b>Server IP</b><span id="done-ip"></span></div>
       <div class="stat"><b>Admin</b><span id="done-admin"></span></div>
@@ -445,7 +445,7 @@
       <h3>A domain and HTTPS</h3>
       <div class="guide" data-guide="domain"></div>
       <p id="done-domain"></p>
-      <p class="note">Shared folders are under <code>/srv/localdesk/shared</code>. This setup page will close itself.</p>
+      <p class="note">Shared folders are under <code>/srv/wingman/shared</code>. This setup page will close itself.</p>
     </section>
   </main>
   <script>
@@ -719,7 +719,7 @@
       if (kind === "under_50" && !reference) reference = BRAND_ATTEST;
       return {
         organization_name: $("brand-org").value.trim() || $("org-name").value.trim(),
-        assistant_name: $("brand-assistant").value.trim() || "LocalDesk",
+        assistant_name: $("brand-assistant").value.trim() || "Wingman",
         accent: $("brand-accent").value.trim() || "#1d4ed8",
         primary: $("brand-primary").value.trim() || "#1e3a8a",
         sign_in_message: $("brand-signin").value.trim(),
@@ -767,13 +767,13 @@
       if (!kind) {
         license.textContent = "The chat page keeps the Open WebUI name, logo, and favicon. A short Managed by line is added. The institution logo is not placed beside the Open WebUI logo.";
       } else if (kind === "under_50") {
-        license.textContent = "This records your attestation. The installed chat program still shows the assistant name with (Open WebUI) appended, and it does not replace the favicon. LocalDesk does not verify the attestation.";
+        license.textContent = "This records your attestation. The installed chat program still shows the assistant name with (Open WebUI) appended, and it does not replace the favicon. Wingman does not verify the attestation.";
         if (!$("brand-reference").value.trim()) $("brand-reference").value = BRAND_ATTEST;
       } else {
-        license.textContent = "Type the reference you were given. LocalDesk does not check it with the copyright holder. The favicon in the chat image stays, and the institution logo is not placed beside the Open WebUI logo.";
+        license.textContent = "Type the reference you were given. Wingman does not check it with the copyright holder. The favicon in the chat image stays, and the institution logo is not placed beside the Open WebUI logo.";
       }
       $("brand-preview-bar").style.background = primaryOk ? data.primary : "#1e3a8a";
-      $("brand-preview-title").textContent = data.assistant_name || "LocalDesk";
+      $("brand-preview-title").textContent = data.assistant_name || "Wingman";
       $("brand-preview-title").style.color = "#ffffff";
       const logo = $("brand-preview-logo");
       if (brandFiles.logo_light) {
@@ -791,7 +791,7 @@
       $("brand-preview-footer").textContent = [data.footer, support].filter(Boolean).join(" ");
       const chat = $("brand-preview-chat");
       if (!kind) chat.textContent = "Chat title: Open WebUI. " + license.textContent;
-      else chat.textContent = "Chat title set to " + (data.assistant_name || "LocalDesk") + ". The installed program appends (Open WebUI). " + license.textContent;
+      else chat.textContent = "Chat title set to " + (data.assistant_name || "Wingman") + ". The installed program appends (Open WebUI). " + license.textContent;
     }
 
     function readBrandFile(input, key) {
@@ -1024,13 +1024,14 @@
       }, 1000);
     });
 
+    window.wingmanPaintProgress = paintProgress;
     window.localdeskPaintProgress = paintProgress;
     api("/api/meta").then((meta) => {
       mode = meta.mode;
       if (mode === "settings") {
-        $("title").textContent = "LocalDesk settings";
+        $("title").textContent = "Wingman settings";
         $("gate-title").textContent = "Admin sign-in";
-        $("gate-help").textContent = "Use the break-glass admin password from /etc/localdesk/admin-credentials.";
+        $("gate-help").textContent = "Use the break-glass admin password from /etc/wingman/admin-credentials.";
         $("code").type = "password";
         document.querySelector("label[for=code]").textContent = "Admin password";
         $("install").textContent = "Save";

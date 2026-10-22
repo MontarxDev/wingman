@@ -1,8 +1,9 @@
 name: localdesk
+# The Compose project name stays localdesk so existing volumes such as localdesk_pgdata stay attached.
 
 # Only Caddy is on the office network. Admin UIs stay on 127.0.0.1.
 # private and sandbox have no route out. egress is filtered by the host allowlist.
-# Registries and Hugging Face are allowed only while /etc/localdesk/egress-updates-open exists.
+# Registries and Hugging Face are allowed only while /etc/wingman/egress-updates-open exists.
 # Docling has no standing egress. ClamAV is the Ubuntu package, not a container.
 # Image names come from VERSIONS and include a digest. No Docker socket is mounted.
 
@@ -48,10 +49,10 @@ services:
     environment:
       ACME_EMAIL: ${WEBUI_ADMIN_EMAIL}
     volumes:
-      - ${LOCALDESK_STATE_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${WINGMAN_STATE_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
-      - ${LOCALDESK_STATE_DIR}/caddy-log:/var/log/caddy
+      - ${WINGMAN_STATE_DIR}/caddy-log:/var/log/caddy
     tmpfs:
       - /tmp
       - /run
@@ -69,20 +70,20 @@ services:
     env_file:
       - ./telemetry.env
     environment:
-      PYTHONPATH: /opt/localdesk
+      PYTHONPATH: /opt/wingman
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
-      LOCALDESK_ADMIN_SOCKET: /run/localdesk/admin.sock
-      LOCALDESK_ADMIN_TOKEN_FILE: /run/secrets/admin-agent.token
-      LOCALDESK_ADMIN_ALLOWLIST: /etc/localdesk/runtime/admin-allowlist.txt
+      WINGMAN_ADMIN_SOCKET: /run/wingman/admin.sock
+      WINGMAN_ADMIN_TOKEN_FILE: /run/secrets/admin-agent.token
+      WINGMAN_ADMIN_ALLOWLIST: /etc/wingman/runtime/admin-allowlist.txt
     volumes:
-      - ${LOCALDESK_INSTALL_DIR}:/opt/localdesk:ro
-      - ${LOCALDESK_STATE_DIR}/secrets/admin-agent.token:/run/secrets/admin-agent.token:ro
-      - ${LOCALDESK_STATE_DIR}/runtime:/etc/localdesk/runtime:ro
-      - /run/localdesk:/run/localdesk:ro
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+      - ${WINGMAN_STATE_DIR}/secrets/admin-agent.token:/run/secrets/admin-agent.token:ro
+      - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime:ro
+      - /run/wingman:/run/wingman:ro
     tmpfs:
       - /tmp
-    command: ["python", "/opt/localdesk/lib/admin/web.py"]
+    command: ["python", "/opt/wingman/lib/admin/web.py"]
     mem_limit: 256m
     pids_limit: 64
     networks: [web]
@@ -112,12 +113,12 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
-    entrypoint: ["/bin/sh", "/usr/local/bin/localdesk-postgres.sh"]
+    entrypoint: ["/bin/sh", "/usr/local/bin/wingman-postgres.sh"]
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ${LOCALDESK_STATE_DIR}/secrets/postgres/server.crt:/certs/server.crt:ro
-      - ${LOCALDESK_STATE_DIR}/secrets/postgres/server.key:/certs/server.key:ro
-      - ${LOCALDESK_INSTALL_DIR}/compose/postgres-entrypoint.sh:/usr/local/bin/localdesk-postgres.sh:ro
+      - ${WINGMAN_STATE_DIR}/secrets/postgres/server.crt:/certs/server.crt:ro
+      - ${WINGMAN_STATE_DIR}/secrets/postgres/server.key:/certs/server.key:ro
+      - ${WINGMAN_INSTALL_DIR}/compose/postgres-entrypoint.sh:/usr/local/bin/wingman-postgres.sh:ro
     tmpfs:
       - /tmp:uid=999,gid=999,mode=1777
       - /run/postgresql:uid=999,gid=999,mode=0770
@@ -164,13 +165,13 @@ services:
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
-      LOCALDESK_OLLAMA_UPSTREAM: http://ollama:11434
+      WINGMAN_OLLAMA_UPSTREAM: http://ollama:11434
     volumes:
-      - ${LOCALDESK_INSTALL_DIR}/compose/ollama_proxy.py:/opt/localdesk/ollama_proxy.py:ro
+      - ${WINGMAN_INSTALL_DIR}/compose/ollama_proxy.py:/opt/wingman/ollama_proxy.py:ro
     tmpfs:
       - /tmp
       - /run
-    command: ["python", "-u", "/opt/localdesk/ollama_proxy.py"]
+    command: ["python", "-u", "/opt/wingman/ollama_proxy.py"]
     mem_limit: 128m
     pids_limit: 64
     networks: [private]
@@ -182,22 +183,22 @@ services:
     image: ${OPEN_WEBUI_IMAGE}
     restart: unless-stopped
     env_file:
-      - ${LOCALDESK_ENV_FILE}
+      - ${WINGMAN_ENV_FILE}
       - ./telemetry.env
     volumes:
       - webui:/app/backend/data
-      - ${LOCALDESK_STATE_DIR}/ldap-ca.crt:/etc/localdesk/ldap-ca.crt:ro
-      - ${LOCALDESK_INSTALL_DIR}/lib:/opt/localdesk/lib:ro
-      - ${LOCALDESK_INSTALL_DIR}/share/filters:/opt/localdesk/share/filters:ro
-      - ${LOCALDESK_STATE_DIR}/access.yaml:/etc/localdesk/access.yaml:ro
-      - ${LOCALDESK_STATE_DIR}/runtime:/etc/localdesk/runtime:ro
+      - ${WINGMAN_STATE_DIR}/ldap-ca.crt:/etc/wingman/ldap-ca.crt:ro
+      - ${WINGMAN_INSTALL_DIR}/lib:/opt/wingman/lib:ro
+      - ${WINGMAN_INSTALL_DIR}/share/filters:/opt/wingman/share/filters:ro
+      - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
+      - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime:ro
     environment:
       # Container-only listener. This service publishes no host port.
       PORT: "8080"
-      PYTHONPATH: /opt/localdesk
-      LOCALDESK_ACCESS: /etc/localdesk/access.yaml
-      LOCALDESK_CATALOG: /etc/localdesk/runtime/retrieval-catalog.json
-      LOCALDESK_MEMBERSHIP: /etc/localdesk/runtime/membership.json
+      PYTHONPATH: /opt/wingman
+      WINGMAN_ACCESS: /etc/wingman/access.yaml
+      WINGMAN_CATALOG: /etc/wingman/runtime/retrieval-catalog.json
+      WINGMAN_MEMBERSHIP: /etc/wingman/runtime/membership.json
     tmpfs:
       - /tmp
       - /run
@@ -226,29 +227,29 @@ services:
     image: ${PYTHON_IMAGE}
     restart: unless-stopped
     env_file:
-      - ${LOCALDESK_ENV_FILE}
+      - ${WINGMAN_ENV_FILE}
       - ./telemetry.env
     environment:
-      PYTHONPATH: /opt/localdesk
+      PYTHONPATH: /opt/wingman
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
-      LOCALDESK_UPSTREAM: http://open-webui:8080
-      LOCALDESK_ACCESS: /etc/localdesk/access.yaml
-      LOCALDESK_CATALOG: /etc/localdesk/runtime/retrieval-catalog.json
-      LOCALDESK_MEMBERSHIP: /etc/localdesk/runtime/membership.json
-      LOCALDESK_SECRETS: /etc/localdesk/secrets
-      LOCALDESK_SESSIONS: /etc/localdesk/runtime/chat-sessions.json
-      LOCALDESK_AUDIT_DIR: /audit
+      WINGMAN_UPSTREAM: http://open-webui:8080
+      WINGMAN_ACCESS: /etc/wingman/access.yaml
+      WINGMAN_CATALOG: /etc/wingman/runtime/retrieval-catalog.json
+      WINGMAN_MEMBERSHIP: /etc/wingman/runtime/membership.json
+      WINGMAN_SECRETS: /etc/wingman/secrets
+      WINGMAN_SESSIONS: /etc/wingman/runtime/chat-sessions.json
+      WINGMAN_AUDIT_DIR: /audit
     volumes:
-      - ${LOCALDESK_INSTALL_DIR}:/opt/localdesk:ro
-      - ${LOCALDESK_STATE_DIR}/access.yaml:/etc/localdesk/access.yaml:ro
-      - ${LOCALDESK_STATE_DIR}/secrets:/etc/localdesk/secrets:ro
-      - ${LOCALDESK_STATE_DIR}/runtime:/etc/localdesk/runtime
-      - /srv/localdesk/audit:/audit
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+      - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
+      - ${WINGMAN_STATE_DIR}/secrets:/etc/wingman/secrets:ro
+      - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime
+      - /srv/wingman/audit:/audit
     tmpfs:
       - /tmp
       - /run
-    command: ["python", "-u", "/opt/localdesk/compose/chat_gate.py"]
+    command: ["python", "-u", "/opt/wingman/compose/chat_gate.py"]
     mem_limit: 256m
     pids_limit: 64
     networks: [web, private]
@@ -261,37 +262,37 @@ services:
     image: ${PYTHON_IMAGE}
     restart: unless-stopped
     env_file:
-      - ${LOCALDESK_ENV_FILE}
+      - ${WINGMAN_ENV_FILE}
       - ./telemetry.env
     environment:
-      LOCALDESK_SHARED: /shared
-      LOCALDESK_INGEST_STATE: /state/ingested.json
-      LOCALDESK_WEBUI_INTERNAL: http://open-webui:8080
+      WINGMAN_SHARED: /shared
+      WINGMAN_INGEST_STATE: /state/ingested.json
+      WINGMAN_WEBUI_INTERNAL: http://open-webui:8080
       CLAMD_HOST: ${CLAMD_HOST}
       CLAMD_SOCKET: ${CLAMD_SOCKET:-/run/clamav/clamd.ctl}
       CLAMD_REQUIRED: ${CLAMD_REQUIRED}
-      LOCALDESK_MAX_UPLOAD_BYTES: ${LOCALDESK_MAX_UPLOAD_BYTES:-104857600}
-      LOCALDESK_QUARANTINE: /quarantine
-      LOCALDESK_AUDIT_DIR: /audit
-      LOCALDESK_SOURCES: /sources
-      LOCALDESK_CATALOG: /catalog/retrieval-catalog.json
-      LOCALDESK_WEBUI_TOKEN: /state/webui-token
-      PYTHONPATH: /opt/localdesk
+      WINGMAN_MAX_UPLOAD_BYTES: ${WINGMAN_MAX_UPLOAD_BYTES:-104857600}
+      WINGMAN_QUARANTINE: /quarantine
+      WINGMAN_AUDIT_DIR: /audit
+      WINGMAN_SOURCES: /sources
+      WINGMAN_CATALOG: /catalog/retrieval-catalog.json
+      WINGMAN_WEBUI_TOKEN: /state/webui-token
+      PYTHONPATH: /opt/wingman
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - ${LOCALDESK_INSTALL_DIR}:/opt/localdesk:ro
-      - ${LOCALDESK_SHARED_DIR}:/shared
-      - ${LOCALDESK_STATE_DIR}/ingest:/state
-      - /srv/localdesk/quarantine:/quarantine
-      - /srv/localdesk/audit:/audit
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+      - ${WINGMAN_SHARED_DIR}:/shared
+      - ${WINGMAN_STATE_DIR}/ingest:/state
+      - /srv/wingman/quarantine:/quarantine
+      - /srv/wingman/audit:/audit
       - /run/clamav:/run/clamav:ro
-      - ${LOCALDESK_STATE_DIR}/sources:/sources:ro
-      - ${LOCALDESK_STATE_DIR}/runtime:/catalog
+      - ${WINGMAN_STATE_DIR}/sources:/sources:ro
+      - ${WINGMAN_STATE_DIR}/runtime:/catalog
     tmpfs:
       - /tmp
       - /run
-    command: ["python", "/opt/localdesk/ingest/ingest.py"]
+    command: ["python", "/opt/wingman/ingest/ingest.py"]
     depends_on:
       open-webui:
         condition: service_healthy
@@ -328,10 +329,10 @@ services:
     # A new container per calculation would need the Docker socket, which is not mounted.
     runtime: runsc
     build:
-      context: ${LOCALDESK_INSTALL_DIR}/sandbox
+      context: ${WINGMAN_INSTALL_DIR}/sandbox
       args:
         OPEN_TERMINAL_IMAGE: ${OPEN_TERMINAL_IMAGE}
-    image: localdesk-code-runner:0.14.2
+    image: wingman-code-runner:0.14.2
     restart: unless-stopped
     env_file:
       - ./telemetry.env
@@ -367,7 +368,7 @@ services:
     environment:
       SEARXNG_SECRET: ${SEARXNG_SECRET}
     volumes:
-      - ${LOCALDESK_INSTALL_DIR}/compose/searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - ${WINGMAN_INSTALL_DIR}/compose/searxng/settings.yml:/etc/searxng/settings.yml:ro
     tmpfs:
       - /tmp
       - /run
@@ -413,7 +414,7 @@ services:
       OAUTH2_PROXY_UPSTREAMS: "http://n8n:5678/"
       OAUTH2_PROXY_PROVIDER: "oidc"
       OAUTH2_PROXY_OIDC_ISSUER_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/v2.0"
-      OAUTH2_PROXY_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-localdesk}
+      OAUTH2_PROXY_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-wingman}
       OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
       OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
       OAUTH2_PROXY_EMAIL_DOMAINS: "*"
@@ -424,7 +425,7 @@ services:
     ports:
       - "127.0.0.1:5678:5678"
     volumes:
-      - ${LOCALDESK_STATE_DIR}/oauth2.htpasswd:/etc/oauth2/htpasswd:ro
+      - ${WINGMAN_STATE_DIR}/oauth2.htpasswd:/etc/oauth2/htpasswd:ro
     tmpfs:
       - /tmp
       - /run
@@ -460,7 +461,7 @@ services:
       OAUTH2_PROXY_UPSTREAMS: "http://kuma:3001/"
       OAUTH2_PROXY_PROVIDER: "oidc"
       OAUTH2_PROXY_OIDC_ISSUER_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/v2.0"
-      OAUTH2_PROXY_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-localdesk}
+      OAUTH2_PROXY_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-wingman}
       OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET_KUMA}
       OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET_KUMA}
       OAUTH2_PROXY_EMAIL_DOMAINS: "*"
@@ -471,7 +472,7 @@ services:
     ports:
       - "127.0.0.1:3001:3001"
     volumes:
-      - ${LOCALDESK_STATE_DIR}/oauth2.htpasswd:/etc/oauth2/htpasswd:ro
+      - ${WINGMAN_STATE_DIR}/oauth2.htpasswd:/etc/oauth2/htpasswd:ro
     tmpfs:
       - /tmp
       - /run
@@ -521,7 +522,7 @@ services:
       HF_HUB_DISABLE_TELEMETRY: "1"
       HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
       VLLM_NO_USAGE_STATS: "1"
-      VLLM_API_KEY: ${VLLM_API_KEY:-localdesk}
+      VLLM_API_KEY: ${VLLM_API_KEY:-wingman}
     command:
       - --model
       - ${VLLM_MODEL:-Qwen/Qwen2.5-7B-Instruct-AWQ}
@@ -540,7 +541,7 @@ services:
       - --tensor-parallel-size
       - ${VLLM_TENSOR_PARALLEL:-1}
       - --api-key
-      - ${VLLM_API_KEY:-localdesk}
+      - ${VLLM_API_KEY:-wingman}
     volumes:
       - hf-cache:/root/.cache/huggingface
     tmpfs:

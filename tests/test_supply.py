@@ -95,7 +95,7 @@ class SupplyTests(unittest.TestCase):
         self.assertEqual(answers["ldap_port"], "636")
 
     def test_caddy_closes_the_admin_api(self):
-        text = render_caddy({"LOCALDESK_DOMAIN": "assistant.example.edu", "WEBUI_ADMIN_EMAIL": "a@b.co"})
+        text = render_caddy({"WINGMAN_DOMAIN": "assistant.example.edu", "WEBUI_ADMIN_EMAIL": "a@b.co"})
         self.assertIn("admin off", text)
         self.assertIn("Strict-Transport-Security", text)
         plain = render_caddy({})
@@ -103,11 +103,11 @@ class SupplyTests(unittest.TestCase):
         self.assertNotIn("Strict-Transport-Security", plain)
 
     def test_default_profiles_add_the_scanners(self):
-        profiles = profiles_for({"CONTENT_EXTRACTION_ENGINE": "docling", "LOCALDESK_E2E": "0", "LOCALDESK_ENGINE": "ollama"})
+        profiles = profiles_for({"CONTENT_EXTRACTION_ENGINE": "docling", "WINGMAN_E2E": "0", "WINGMAN_ENGINE": "ollama"})
         self.assertNotIn("clamav", profiles)
         self.assertIn("docling", profiles)
         self.assertIn("kuma", profiles)
-        skipped = profiles_for({"CONTENT_EXTRACTION_ENGINE": "docling", "LOCALDESK_E2E": "1", "LOCALDESK_ENGINE": "ollama"})
+        skipped = profiles_for({"CONTENT_EXTRACTION_ENGINE": "docling", "WINGMAN_E2E": "1", "WINGMAN_ENGINE": "ollama"})
         self.assertNotIn("clamav", skipped)
         self.assertNotIn("kuma", skipped)
         self.assertNotIn("code", skipped)
@@ -135,20 +135,20 @@ class SupplyTests(unittest.TestCase):
 
         thread = threading.Thread(target=serve)
         thread.start()
-        path = Path("/tmp/localdesk-clean.txt")
+        path = Path("/tmp/wingman-clean.txt")
         path.write_text("hello")
         os.environ["CLAMD_HOST"] = "127.0.0.1"
         os.environ["CLAMD_PORT"] = str(port)
         os.environ["CLAMD_REQUIRED"] = "1"
-        os.environ["LOCALDESK_CLAMSCAN"] = "socket"
-        os.environ.pop("LOCALDESK_MAX_UPLOAD_BYTES", None)
+        os.environ["WINGMAN_CLAMSCAN"] = "socket"
+        os.environ.pop("WINGMAN_MAX_UPLOAD_BYTES", None)
         try:
             self.assertEqual(clam_scan(path), "ok")
         finally:
             os.environ.pop("CLAMD_HOST", None)
             os.environ.pop("CLAMD_PORT", None)
             os.environ.pop("CLAMD_REQUIRED", None)
-            os.environ.pop("LOCALDESK_CLAMSCAN", None)
+            os.environ.pop("WINGMAN_CLAMSCAN", None)
             thread.join(timeout=2)
             server.close()
             path.unlink(missing_ok=True)
@@ -159,14 +159,14 @@ class SupplyTests(unittest.TestCase):
         os.environ["CLAMD_HOST"] = "127.0.0.1"
         os.environ["CLAMD_PORT"] = "9"
         os.environ["CLAMD_REQUIRED"] = "1"
-        path = Path("/tmp/localdesk-too-big.bin")
+        path = Path("/tmp/wingman-too-big.bin")
         path.write_bytes(b"x" * 32)
-        os.environ["LOCALDESK_MAX_UPLOAD_BYTES"] = "8"
+        os.environ["WINGMAN_MAX_UPLOAD_BYTES"] = "8"
         try:
             with self.assertRaises(RuntimeError):
                 clam_scan(path)
         finally:
-            os.environ.pop("LOCALDESK_MAX_UPLOAD_BYTES", None)
+            os.environ.pop("WINGMAN_MAX_UPLOAD_BYTES", None)
             os.environ.pop("CLAMD_HOST", None)
             path.unlink(missing_ok=True)
 

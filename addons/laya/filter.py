@@ -1,6 +1,6 @@
 """
 title: Laya Router
-author: localdesk
+author: wingman
 version: 0.1.0
 description: Optional CPU router. Never attaches a knowledge base outside the user's groups.
 """

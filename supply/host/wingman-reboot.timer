@@ -2,7 +2,7 @@
 Description=Sunday reboot window
 
 [Timer]
-Unit=localdesk-job@reboot.service
+Unit=wingman-job@reboot.service
 OnCalendar=Sun *-*-* 03:00:00
 Persistent=true
 

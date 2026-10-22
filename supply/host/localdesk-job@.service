@@ -1,8 +1,0 @@
-[Unit]
-Description=LocalDesk scheduled job %i
-After=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/python3 /opt/localdesk/scripts/jobs.py %i
-Nice=10

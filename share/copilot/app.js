@@ -14,7 +14,7 @@ function showStatus(text) {
 }
 
 async function api(method, path, body) {
-  const response = await fetch(path || "/api/localdesk/copilot", {
+  const response = await fetch(path || "/api/wingman/copilot", {
     method: method,
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
@@ -101,7 +101,7 @@ document.getElementById("office-form").addEventListener("submit", function (even
   const sources = document.getElementById("office-sources").value.split("\n").map(function (line) {
     return line.trim();
   }).filter(Boolean);
-  api("POST", "/api/localdesk/copilot", {
+  api("POST", "/api/wingman/copilot", {
     action: "office",
     kind: document.getElementById("office-kind").value,
     title: document.getElementById("office-title").value,
@@ -122,7 +122,7 @@ document.getElementById("meeting-form").addEventListener("submit", function (eve
     return;
   }
   fileBase64(file).then(function (content) {
-    return api("POST", "/api/localdesk/copilot", {
+    return api("POST", "/api/wingman/copilot", {
       action: "meeting",
       name: file.name,
       content_b64: content,
@@ -158,7 +158,7 @@ document.getElementById("mail-form").addEventListener("submit", function (event)
   } else {
     body.events = [];
   }
-  api("POST", "/api/localdesk/copilot", body).then(function (result) {
+  api("POST", "/api/wingman/copilot", body).then(function (result) {
     const node = document.getElementById("mail-result");
     if (result.summary) node.textContent = result.summary;
     else if (result.note) node.textContent = result.note;
@@ -172,7 +172,7 @@ document.getElementById("analysis-form").addEventListener("submit", function (ev
   const file = document.getElementById("analysis-file").files[0];
   if (!file) return;
   fileBase64(file).then(function (content) {
-    return api("POST", "/api/localdesk/copilot", {
+    return api("POST", "/api/wingman/copilot", {
       action: "analysis",
       name: file.name,
       content_b64: content,

@@ -1,4 +1,4 @@
-# Attaches upstream laya-serve to the LocalDesk network and does not publish it on the LAN.
+# Attaches upstream laya-serve to the Wingman network and does not publish it on the LAN.
 # The Python base image is digest-pinned. The git commit is checked before this build.
 services:
   laya-serve:
@@ -15,8 +15,9 @@ services:
     cap_drop:
       - ALL
     networks:
-      - localdesk
+      - wingman
 networks:
-  localdesk:
+  wingman:
     external: true
+    # Docker network name stays localdesk_web so an existing network is reused.
     name: localdesk_web

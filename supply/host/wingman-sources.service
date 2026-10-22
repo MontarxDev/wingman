@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync Wingman knowledge sources
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/opt/wingman
+Environment=WINGMAN_ROOT=/opt/wingman
+ExecStart=/usr/bin/wingman sources sync
+Nice=10

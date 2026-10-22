@@ -12,6 +12,8 @@ GPU whose compute capability can run those quants.
 
 from __future__ import annotations
 
+from lib.compat import env_get
+
 import json
 import os
 import re
@@ -57,7 +59,7 @@ CONCURRENCY_NOTE = (
     "usual choice for a few people at a time. vLLM runs AWQ or GPTQ 4-bit models "
     "and is the better engine when many people send messages at the same time. "
     "You can run either engine, or both. Switching later does not reinstall "
-    "LocalDesk and does not delete chats, folders, or downloaded weights. "
+    "Wingman and does not delete chats, folders, or downloaded weights. "
     "Ollama stays up for the embedding model even when chat uses vLLM."
 )
 
@@ -680,7 +682,7 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
             if found is None and not allow_unfit:
                 raise ValueError(
                     f"{requested} is not in the capability catalog, so tool calling cannot be confirmed. "
-                    f"Run: sudo localdesk models install {requested}"
+                    f"Run: sudo wingman models install {requested}"
                 )
             if reasons and not allow_unfit:
                 raise ValueError(f"{requested} does not fit. " + "; ".join(dict.fromkeys(reasons)))
@@ -774,7 +776,7 @@ def hardware_from_json(payload: dict) -> Hardware:
 
 
 def detect_hardware() -> Hardware:
-    override = os.environ.get("LOCALDESK_HARDWARE_JSON", "").strip()
+    override = env_get("WINGMAN_HARDWARE_JSON", "").strip()
     if override:
         return hardware_from_json(json.loads(override))
     ram_kb = 0
@@ -930,7 +932,7 @@ def format_report(report: dict) -> str:
 
 
 def fetch_text(url: str, timeout: float = 8) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "localdesk-catalog"})
+    request = urllib.request.Request(url, headers={"User-Agent": "wingman-catalog"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read().decode("utf-8", "replace")
 
@@ -1136,18 +1138,18 @@ def catalog_entry(tag: str, catalog=CATALOG):
 
 
 def engine_status_lines(env: dict) -> list[str]:
-    engine = env.get("LOCALDESK_ENGINE") or "ollama"
+    engine = env.get("WINGMAN_ENGINE") or "ollama"
     lines = [
         f"Engine: {engine}",
-        f"Chat model: {env.get('LOCALDESK_MODEL', '')}",
-        f"Ollama model: {env.get('LOCALDESK_OLLAMA_MODEL', '')}",
+        f"Chat model: {env.get('WINGMAN_MODEL', '')}",
+        f"Ollama model: {env.get('WINGMAN_OLLAMA_MODEL', '')}",
         f"vLLM model: {env.get('VLLM_MODEL', '')}",
         f"vLLM quantization: {env.get('VLLM_QUANTIZATION', '')}",
         f"Open WebUI Ollama API: {env.get('ENABLE_OLLAMA_API', '')}",
         f"Open WebUI OpenAI API: {env.get('ENABLE_OPENAI_API', '')}",
         f"OpenAI-compatible base: {env.get('OPENAI_API_BASE_URL', '') or '(not set)'}",
-        f"Embedding model: {env.get('LOCALDESK_EMBED_MODEL', '')}",
-        f"Reranker: {env.get('LOCALDESK_RERANKER', '') or '(none)'}",
+        f"Embedding model: {env.get('WINGMAN_EMBED_MODEL', '')}",
+        f"Reranker: {env.get('WINGMAN_RERANKER', '') or '(none)'}",
         CONCURRENCY_NOTE,
     ]
     return lines

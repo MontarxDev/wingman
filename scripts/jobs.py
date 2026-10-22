@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scheduled LocalDesk jobs. Each one records a result and avoids printing secrets."""
+"""Scheduled Wingman jobs. Each one records a result and avoids printing secrets."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from lib.compat import prefixed_value
 from lib.security.auditlog import append_event
 from lib.security.controls import (
     deprovision_actions,
@@ -20,8 +21,8 @@ from lib.security.controls import (
 )
 from lib.security.malware import signature_status
 
-AUDIT = Path("/srv/localdesk/audit")
-STATE = Path("/etc/localdesk")
+AUDIT = Path("/srv/wingman/audit")
+STATE = Path("/etc/wingman")
 
 
 def _note(event: str, fields: dict) -> None:
@@ -67,8 +68,9 @@ def retention() -> int:
     env = STATE / "env"
     if env.exists():
         for line in env.read_text().splitlines():
-            if line.startswith("LOCALDESK_CHAT_RETENTION_DAYS="):
-                days = line.split("=", 1)[1].strip().strip('"')
+            found = prefixed_value(line, "CHAT_RETENTION_DAYS")
+            if found is not None:
+                days = found
     plan = purge_plan(records, datetime.now(timezone.utc), days, holds)
     from lib.copilot import purge_expired
 
@@ -86,13 +88,13 @@ def restore() -> int:
         for line in env_path.read_text().splitlines():
             if line.startswith("RESTIC_PASSWORD="):
                 password = line.split("=", 1)[1].strip().strip('"')
-    repository = Path("/srv/localdesk/restic")
+    repository = Path("/srv/wingman/restic")
     try:
         text = ""
         error = ""
-        for name in ("/srv/localdesk/backups/nightly/postgres.sql", "/srv/localdesk/backups/manual/postgres.sql"):
+        for name in ("/srv/wingman/backups/nightly/postgres.sql", "/srv/wingman/backups/manual/postgres.sql"):
             try:
-                text = extract_latest_dump(repository, password, Path("/tmp/localdesk-restore-test.sql"), name)
+                text = extract_latest_dump(repository, password, Path("/tmp/wingman-restore-test.sql"), name)
                 if text:
                     break
             except RuntimeError as exc:
@@ -126,14 +128,14 @@ def backup() -> int:
 
     env_path = STATE / "env"
     if not env_path.is_file():
-        print("LocalDesk is not installed, so the nightly backup did not run.")
+        print("Wingman is not installed, so the nightly backup did not run.")
         return 1
     password = ""
     for line in env_path.read_text().splitlines():
         if line.startswith("RESTIC_PASSWORD="):
             password = line.split("=", 1)[1].strip().strip('"')
-    compose = Path("/opt/localdesk/compose/docker-compose.yml")
-    dump = Path("/srv/localdesk/backups/nightly/postgres.sql")
+    compose = Path("/opt/wingman/compose/docker-compose.yml")
+    dump = Path("/srv/wingman/backups/nightly/postgres.sql")
     write_dump(
         dump,
         [
@@ -153,7 +155,7 @@ def backup() -> int:
         ],
         cwd=compose.parent,
     )
-    result = take_encrypted_backup(dump, [Path("/srv/localdesk/shared"), STATE], Path("/srv/localdesk/restic"), password)
+    result = take_encrypted_backup(dump, [Path("/srv/wingman/shared"), STATE], Path("/srv/wingman/restic"), password)
     _note("backup.nightly", {"ok": True, "plaintext_dump": result["plaintext_dump"]})
     print("restic " + " ".join(restic_forget_args()))
     print("Nightly encrypted backup finished. The password was not printed.")
@@ -165,8 +167,9 @@ def reboot() -> int:
     env = STATE / "env"
     if env.exists():
         for line in env.read_text().splitlines():
-            if line.startswith("LOCALDESK_AUTO_REBOOT="):
-                mode = line.split("=", 1)[1].strip().strip('"')
+            found = prefixed_value(line, "AUTO_REBOOT")
+            if found is not None:
+                mode = found
     required = Path("/var/run/reboot-required").exists()
     if mode != "sun-03":
         if required:

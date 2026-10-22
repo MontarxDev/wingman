@@ -1,7 +1,0 @@
-[Unit]
-Description=Refresh the LocalDesk container egress allowlist
-After=docker.service
-
-[Service]
-Type=oneshot
-ExecStart=/opt/localdesk/scripts/egress.sh

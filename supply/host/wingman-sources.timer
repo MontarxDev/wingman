@@ -1,5 +1,5 @@
 [Unit]
-Description=Sync LocalDesk knowledge sources
+Description=Sync Wingman knowledge sources
 
 [Timer]
 OnBootSec=5min

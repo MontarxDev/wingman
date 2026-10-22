@@ -1,6 +1,6 @@
 # Change management
 
-Container images are pinned by digest in `versions.lock` and `supply/images.lock.json`. `localdesk update` shows the notes, requires the word yes, and takes an encrypted backup first. It rolls back when the health check fails.
+Container images are pinned by digest in `versions.lock` and `supply/images.lock.json`. `wingman update` shows the notes, requires the word yes, and takes an encrypted backup first. It rolls back when the health check fails.
 
 Operating-system security patches and ClamAV signatures may update themselves. Application containers, models, and this package do not.
 

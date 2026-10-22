@@ -16,8 +16,8 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | Session list | existing | Device, address, and last seen. The session token is stored only as a hash and is not listed. | `tests/test_sessions.py` |
 | Lockout after failed sign-ins | built | Five refusals in 15 minutes, then HTTP 429. The sixth attempt is refused before the password is checked. A successful sign-in clears the counter. fail2ban still watches sshd only. | `tests/test_reuse.py`, `tests/test_sessions.py` |
 | Password or MFA reset for a directory user | not feasible | Active Directory or Entra owns that secret. This console cannot set it. | — |
-| Break-glass rotation | existing | `localdesk rotate-secrets` replaces the local break-glass password and authenticator. | `tests/test_security_p0.py` |
-| Admin, auditor, helpdesk | built | `LocalDesk-Admins` can run every command. `LocalDesk-Auditors` can run read commands, including `privacy.export`. `LocalDesk-Helpdesk` can also sign out, disable, enable, and erase. Open WebUI's own roles cannot express a deny, so this split is local to the console. | `tests/test_reuse.py` |
+| Break-glass rotation | existing | `wingman rotate-secrets` replaces the local break-glass password and authenticator. | `tests/test_security_p0.py` |
+| Admin, auditor, helpdesk | built | `Wingman-Admins` can run every command. `Wingman-Auditors` can run read commands, including `privacy.export`. `Wingman-Helpdesk` can also sign out, disable, enable, and erase. Open WebUI's own roles cannot express a deny, so this split is local to the console. | `tests/test_reuse.py` |
 | Re-authentication for destructive commands | built | Commands in `REAUTH` need a current authenticator code in `totp`. The audit record redacts that field. | `tests/test_admin.py`, `tests/test_sessions.py` |
 | Break-glass still requires MFA | existing | A directory assertion without an MFA claim is refused. Break-glass login still issues only the admins group. | `tests/test_admin.py` |
 
@@ -26,12 +26,12 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | Control | Status | What it does | Test |
 | --- | --- | --- | --- |
 | Per-group knowledge sources | existing | A missing policy, an unknown id, or a directory check older than 15 minutes is a deny. | `tests/test_retrieval_e2e.py`, `tests/test_sessions.py` |
-| Export one person's LocalDesk record | built | `privacy.export` returns sessions, chat-index ids, and the disable flag. | `tests/test_reuse.py` |
+| Export one person's Wingman record | built | `privacy.export` returns sessions, chat-index ids, and the disable flag. | `tests/test_reuse.py` |
 | Erase that record | built | `privacy.erase` refuses a legal hold, then revokes and disables the account and drops chat-index rows. | `tests/test_reuse.py` |
 | Delete message text in Postgres | not feasible from this console | `privacy.erase` does not run SQL. The note in the result says the text remains. | `tests/test_reuse.py` asserts the note |
 | Retention and legal hold | existing | Chat and audit retention settings, holds that block erasure. | `tests/test_admin.py` |
 | Chat history retention | existing | The retention values are saved into the env file. A purge job still has to run on the office server. | `tests/test_admin.py` |
-| DLP-style warning | built | SSN and Luhn-valid card patterns from the audit redactor. Header `X-LocalDesk-DLP`. The body is not rewritten. The matched text is not stored. | `tests/test_sessions.py` |
+| DLP-style warning | built | SSN and Luhn-valid card patterns from the audit redactor. Header `X-Wingman-DLP`. The body is not rewritten. The matched text is not stored. | `tests/test_sessions.py` |
 | Block external sharing | existing | Community sharing, public chat links, and Open WebUI user skill publishing stay off. | `tests/test_reuse.py` |
 | Skill sharing with approval | built | Personal skills stay private. Group share needs an admin or a named team lead. Organization-wide skills, and any skill that uses tools, code, web search, a connector, or an outside URL, need an administrator. A skill does not add a retrieval grant. | `tests/test_skills.py` |
 
@@ -54,7 +54,7 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | HSTS | existing | `max-age=31536000; includeSubDomains` only when a domain is set. Plain HTTP on port 80 has no HSTS header. | `tests/test_supply.py` |
 | Firewall default deny and egress allowlist | existing | Scripts are shipped. This developer machine does not apply them. | `tests/test_supply.py` |
 | Rate limit | built | 120 requests a minute per client address inside the chat gate. `/health` is exempt. The counter resets when the process restarts. Caddy has no rate-limit module in the pinned image. | `tests/test_reuse.py` |
-| Admin IP allowlist | built | `LOCALDESK_ADMIN_ALLOWLIST` points at a file of addresses and CIDRs. An empty or missing file allows every address. The console trusts the first `X-Forwarded-For` hop because Caddy is the TCP peer. The admin container publishes no host port. | `tests/test_reuse.py` |
+| Admin IP allowlist | built | `WINGMAN_ADMIN_ALLOWLIST` points at a file of addresses and CIDRs. An empty or missing file allows every address. The console trusts the first `X-Forwarded-For` hop because Caddy is the TCP peer. The admin container publishes no host port. | `tests/test_reuse.py` |
 | No outbound except the allowlist | existing | The allowlist file is rendered and shown on the security page. Applying iptables is an office step, not a test step. | `lib/admin/agent.py` `security_status` |
 
 ## Monitoring, audit, backup, updates
@@ -78,7 +78,7 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | Control | Status | What it does | Test |
 | --- | --- | --- | --- |
 | Runbook | existing | `docs/incident-runbook.md` | file is shipped |
-| Lockdown honored by the gate | built | `sudo localdesk lockdown` writes `/etc/localdesk/lockdown` and `/etc/localdesk/runtime/lockdown`. Ordinary sign-in and ordinary sessions receive HTTP 403. The break-glass account can still sign in. Firewall rules are not changed. | `tests/test_sessions.py` |
+| Lockdown honored by the gate | built | `sudo wingman lockdown` writes `/etc/wingman/lockdown` and `/etc/wingman/runtime/lockdown`. Ordinary sign-in and ordinary sessions receive HTTP 403. The break-glass account can still sign in. Firewall rules are not changed. | `tests/test_sessions.py` |
 | One click in the admin UI | not feasible as a second switch | The command is the switch. The page does not add another flag the gate would ignore. | — |
 
 ## StormView 0.2.8
@@ -90,7 +90,7 @@ The 0.2.4 package was installed on Linux Mint 22.3 with an RTX 3080 (10 GB). The
 | Database container starts | built | Postgres starts as root so the image can drop to the database user, then serves TLS (`sslmode=require`). | `tests/test_stormview.py` |
 | Encrypted backups | built | Nightly and manual backups copy the dump into restic and delete the plaintext file. The weekly restore test reads a snapshot and does not replace the live database. | `tests/test_stormview.py` |
 | Idle timeout | built | Loading a page does not count as activity. Sending a message does. | `tests/test_stormview.py` |
-| Image scan | built | `localdesk security` skips images that are not pulled and skips vLLM unless that engine is selected. Each scan has a short timeout. | `tests/test_stormview.py` |
+| Image scan | built | `wingman security` skips images that are not pulled and skips vLLM unless that engine is selected. Each scan has a short timeout. | `tests/test_stormview.py` |
 | gVisor runtime | built | runsc is merged into Docker's config, other runtimes stay, and Docker restarts when the file changes. | `tests/test_stormview.py` |
 | Citation names | built | An empty citation name is filled from the ingest catalog. | `tests/test_stormview.py` |
 | Installer end to end in CI | built | GitHub Actions runs the unit tests, builds the `.deb`, and runs the installer with the small E2E model. | `.github/workflows/ci.yml`, `tests/e2e_deb.sh` |
@@ -111,7 +111,7 @@ Office files, meeting notes, mailbox help, and spreadsheet questions. No new con
 
 ## Institution branding 0.2.11
 
-LocalDesk pages, alerts, and generated documents take the institution record. The Open WebUI chat name, logo, and favicon stay as shipped unless an administrator records one of the three LICENSE exceptions. This is not a legal opinion. See `docs/reuse-decisions.md`.
+Wingman pages, alerts, and generated documents take the institution record. The Open WebUI chat name, logo, and favicon stay as shipped unless an administrator records one of the three LICENSE exceptions. This is not a legal opinion. See `docs/reuse-decisions.md`.
 
 | Control | Status | What it does | Test |
 | --- | --- | --- | --- |
@@ -120,8 +120,12 @@ LocalDesk pages, alerts, and generated documents take the institution record. Th
 | Contrast | built | Accent and primary must be at least 4.5 to 1 against white. | `tests/test_branding.py` |
 | Open WebUI name | built | `WEBUI_NAME` is `Open WebUI` and `EXTERNAL_PWA_MANIFEST_URL` is unset unless `under_50`, `written_permission`, or `enterprise` is recorded. The image still appends ` (Open WebUI)` when the name changes. The favicon URL is not a setting. | `tests/test_branding.py` |
 | Subordinate banner | built | One text banner, `Managed by {organization}`, with no logo. | `tests/test_branding.py` |
-| Where it shows | built | Admin console, browser title, LocalDesk PWA manifest, `/localdesk` pages, alert text, and default Word, PowerPoint, and PDF output. The Open WebUI sign-in page is not replaced. | `tests/test_branding.py` |
+| Where it shows | built | Admin console, browser title, Wingman PWA manifest, `/wingman` pages, alert text, and default Word, PowerPoint, and PDF output. The Open WebUI sign-in page is not replaced. | `tests/test_branding.py` |
 | Who can edit | built | Admins save with a fresh authenticator code and the word SAVE. Auditors can read. Helpdesk cannot save. Image bytes and the license reference are not written to the audit log. | `tests/test_branding.py` |
+
+## Product name 0.2.12
+
+The command, package, pages, paths, and environment variables are Wingman. An existing `/etc/localdesk` tree is moved, a symlink is left behind, and a file that already exists on both sides is kept with the old bytes saved beside it. `localdesk` still runs and prints a notice. `LOCALDESK_*` still reads and warns. `LocalDesk-Admins` and the other previous role groups still authorize. The Compose project name, the Postgres role, and the GitHub repository URL stay so volumes, database logins, and the clone address do not change. Test: `tests/test_migration.py`.
 
 ## Still true after 0.2.6
 

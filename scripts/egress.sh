@@ -2,32 +2,44 @@
 # Deny container egress except the names in the allowlist. Host traffic is untouched.
 set -euo pipefail
 
+# shellcheck disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/promote-env.sh"
+promote_wingman_env
+
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Egress rules must be installed as root." >&2
   exit 1
 fi
-if [[ "${LOCALDESK_SKIP_EGRESS:-}" == "1" ]]; then
+if [[ "${WINGMAN_SKIP_EGRESS:-}" == "1" ]]; then
   echo "Skipping the egress allowlist."
   exit 0
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-allow="${LOCALDESK_EGRESS_ALLOWLIST:-${ROOT}/supply/egress-allowlist.txt}"
-updates="${LOCALDESK_EGRESS_UPDATES:-${ROOT}/supply/egress-updates.txt}"
-flag="${LOCALDESK_EGRESS_UPDATES_FLAG:-/etc/localdesk/egress-updates-open}"
-extra="/etc/localdesk/egress-extra.txt"
+allow="${WINGMAN_EGRESS_ALLOWLIST:-${ROOT}/supply/egress-allowlist.txt}"
+updates="${WINGMAN_EGRESS_UPDATES:-${ROOT}/supply/egress-updates.txt}"
+flag="${WINGMAN_EGRESS_UPDATES_FLAG:-/etc/wingman/egress-updates-open}"
+extra="/etc/wingman/egress-extra.txt"
 if ! command -v iptables >/dev/null 2>&1; then
   echo "iptables is not installed, so the egress allowlist was not applied." >&2
   exit 1
 fi
 
-iptables -N LOCALDESK-EGRESS 2>/dev/null || iptables -F LOCALDESK-EGRESS
-if ! iptables -C DOCKER-USER -j LOCALDESK-EGRESS 2>/dev/null; then
-  iptables -I DOCKER-USER 1 -j LOCALDESK-EGRESS
+if iptables -S DOCKER-USER 2>/dev/null | grep -q -- '-j LOCALDESK-EGRESS'; then
+  while iptables -D DOCKER-USER -j LOCALDESK-EGRESS 2>/dev/null; do
+    :
+  done
 fi
-iptables -A LOCALDESK-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-iptables -A LOCALDESK-EGRESS -p udp --dport 53 -j RETURN
-iptables -A LOCALDESK-EGRESS -p tcp --dport 53 -j RETURN
+iptables -F LOCALDESK-EGRESS 2>/dev/null || true
+iptables -X LOCALDESK-EGRESS 2>/dev/null || true
+
+iptables -N WINGMAN-EGRESS 2>/dev/null || iptables -F WINGMAN-EGRESS
+if ! iptables -C DOCKER-USER -j WINGMAN-EGRESS 2>/dev/null; then
+  iptables -I DOCKER-USER 1 -j WINGMAN-EGRESS
+fi
+iptables -A WINGMAN-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+iptables -A WINGMAN-EGRESS -p udp --dport 53 -j RETURN
+iptables -A WINGMAN-EGRESS -p tcp --dport 53 -j RETURN
 
 allow_one() {
   local name="$1"
@@ -41,7 +53,7 @@ allow_one() {
   for ip in ${ips}; do
     case "${ip}" in
       *:*) ;;
-      *) iptables -A LOCALDESK-EGRESS -d "${ip}/32" -j RETURN ;;
+      *) iptables -A WINGMAN-EGRESS -d "${ip}/32" -j RETURN ;;
     esac
   done
 }
@@ -66,5 +78,5 @@ if [[ -f "${flag}" ]]; then
 fi
 read_list "${extra}"
 
-iptables -A LOCALDESK-EGRESS -j DROP
+iptables -A WINGMAN-EGRESS -j DROP
 echo "Container egress is limited to the allowlist."

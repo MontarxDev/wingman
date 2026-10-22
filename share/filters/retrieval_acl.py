@@ -15,8 +15,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-if "/opt/localdesk" not in sys.path:
-    sys.path.insert(0, "/opt/localdesk")
+if "/opt/wingman" not in sys.path:
+    sys.path.insert(0, "/opt/wingman")
+
+from lib.compat import env_get
 
 from lib.security.controls import retrieval_allowed  # noqa: E402
 
@@ -41,8 +43,8 @@ def _runtime():
     from lib.retrieval import load_runtime, runtime_user
 
     policy, catalog = load_runtime(
-        Path(os.environ.get("LOCALDESK_ACCESS", "/etc/localdesk/access.yaml")),
-        Path(os.environ.get("LOCALDESK_CATALOG", "/etc/localdesk/retrieval-catalog.json")),
+        Path(env_get("WINGMAN_ACCESS", "/etc/wingman/access.yaml")),
+        Path(env_get("WINGMAN_CATALOG", "/etc/wingman/retrieval-catalog.json")),
     )
     return policy, catalog
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from lib.compat import env_get
+
 import json
 import os
 import socket
@@ -14,15 +16,15 @@ from lib.security.controls import client_allowed
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARE = ROOT / "share" / "admin"
-COOKIE = "localdesk_admin"
+COOKIE = "wingman_admin"
 
 
 def socket_path() -> Path:
-    return Path(os.environ.get("LOCALDESK_ADMIN_SOCKET", "/run/localdesk/admin.sock"))
+    return Path(env_get("WINGMAN_ADMIN_SOCKET", "/run/wingman/admin.sock"))
 
 
 def token_file() -> Path:
-    return Path(os.environ.get("LOCALDESK_ADMIN_TOKEN_FILE", "/etc/localdesk/secrets/admin-agent.token"))
+    return Path(env_get("WINGMAN_ADMIN_TOKEN_FILE", "/etc/wingman/secrets/admin-agent.token"))
 FILES = {
     "/admin": ("index.html", "text/html; charset=utf-8"),
     "/admin/": ("index.html", "text/html; charset=utf-8"),
@@ -49,7 +51,7 @@ def exchange(path: Path, payload: dict, timeout: float = 120) -> dict:
 
 
 class AdminHandler(BaseHTTPRequestHandler):
-    server_version = "LocalDeskAdmin"
+    server_version = "WingmanAdmin"
 
     def do_GET(self) -> None:  # noqa: N802
         if not self._allowed():
@@ -110,7 +112,7 @@ class AdminHandler(BaseHTTPRequestHandler):
     def _brand(self, path: str) -> bool:
         from lib.branding import describe, load, manifest, read_asset, stylesheet
 
-        runtime = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk")) / "runtime"
+        runtime = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman")) / "runtime"
         record = load(runtime)
         if path == "/admin/brand.css":
             self._bytes(200, stylesheet(record).encode(), "text/css; charset=utf-8")
@@ -139,7 +141,7 @@ class AdminHandler(BaseHTTPRequestHandler):
 
     def _allowed(self) -> bool:
         peer = self.client_address[0] if isinstance(self.client_address, tuple) else ""
-        return client_allowed(peer, self.headers.get("X-Forwarded-For", ""), os.environ.get("LOCALDESK_ADMIN_ALLOWLIST", ""))
+        return client_allowed(peer, self.headers.get("X-Forwarded-For", ""), env_get("WINGMAN_ADMIN_ALLOWLIST", ""))
 
     def log_message(self, fmt: str, *args) -> None:
         # Paths only. Bodies, including passwords, stay out of this log.
@@ -246,8 +248,8 @@ def _cookie_header(value: str, forwarded_proto: str, clear: bool = False) -> str
 
 
 def main() -> None:
-    bind = os.environ.get("LOCALDESK_ADMIN_BIND", "0.0.0.0")
-    port = int(os.environ.get("LOCALDESK_ADMIN_PORT", "8080"))
+    bind = env_get("WINGMAN_ADMIN_BIND", "0.0.0.0")
+    port = int(env_get("WINGMAN_ADMIN_PORT", "8080"))
     server = ThreadingHTTPServer((bind, port), AdminHandler)
     server.serve_forever()
 

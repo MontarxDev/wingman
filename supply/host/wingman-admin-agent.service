@@ -1,0 +1,16 @@
+[Unit]
+Description=Wingman admin console agent
+After=network.target
+
+[Service]
+Type=simple
+Environment=PYTHONPATH=/opt/wingman
+ExecStart=/usr/bin/python3 /opt/wingman/scripts/admin_agent.py
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=wingman
+RuntimeDirectoryMode=0750
+WorkingDirectory=/opt/wingman
+
+[Install]
+WantedBy=multi-user.target

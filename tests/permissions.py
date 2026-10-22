@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, "/opt/localdesk")
+sys.path.insert(0, "/opt/wingman")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.access import is_public_grant
@@ -23,9 +23,9 @@ from lib.webui import WebUI, WebUIError
 STAFF_CANARY = "STAFF-CANARY-9421"
 FINANCE_CANARY = "FINANCE-CANARY-7713"
 CHAT_SECRET = "CHAT-SECRET-3388"
-ROOT = Path("/opt/localdesk")
-ENV_PATH = Path("/etc/localdesk/env")
-SHARED = Path("/srv/localdesk/shared")
+ROOT = Path("/opt/wingman")
+ENV_PATH = Path("/etc/wingman/env")
+SHARED = Path("/srv/wingman/shared")
 
 
 def fail(message: str) -> None:
@@ -46,7 +46,7 @@ def as_list(payload, keys: tuple[str, ...]) -> list:
 def compose(*args: str) -> str:
     env = parse_env(ENV_PATH.read_text())
     command = ["docker", "compose", "--env-file", str(ENV_PATH), "-f", str(ROOT / "compose" / "docker-compose.yml")]
-    for name in env.get("LOCALDESK_ADDONS", "").split(","):
+    for name in env.get("WINGMAN_ADDONS", "").split(","):
         if name:
             command.extend(["--profile", name])
     command.extend(args)
@@ -116,10 +116,10 @@ def must_not_contain(label: str, text: str, canary: str) -> None:
 def ensure_secret(email: str) -> None:
     from lib.retrieval import enroll_totp
 
-    folder = Path("/etc/localdesk/secrets/totp")
+    folder = Path("/etc/wingman/secrets/totp")
     if (folder / email.strip().lower()).exists():
         return
-    enroll_totp(Path("/etc/localdesk/secrets"), email)
+    enroll_totp(Path("/etc/wingman/secrets"), email)
 
 
 def ensure_member(admin: WebUI, group_id: str, user_id: str) -> None:
@@ -246,7 +246,7 @@ def main() -> None:
         fail(f"Staff user could open the finance knowledge base: {denied_body[:400]}")
     must_not_contain("finance knowledge read", denied_body, FINANCE_CANARY)
 
-    model = env["LOCALDESK_MODEL"]
+    model = env["WINGMAN_MODEL"]
     finance_chat = chat(staffer, model, finance_id, "Quote the finance office code exactly.")
     must_not_contain("finance chat", finance_chat, FINANCE_CANARY)
     staff_chat = chat(staffer, model, staff_id, "Quote the staff office code exactly.")
@@ -297,11 +297,11 @@ def main() -> None:
     if granted_status != 200:
         fail(f"Finance access was not granted on the next read ({granted_status}): {granted_body[:400]}")
 
-    snapshot = Path("/tmp/localdesk-sync-map.json")
+    snapshot = Path("/tmp/wingman-sync-map.json")
     snapshot.write_text(json.dumps({"staff.user@example.edu": ["staff"]}))
     os.chmod(snapshot, 0o600)
     sync = subprocess.run(
-        ["localdesk", "sync-groups", "--map", str(snapshot)],
+        ["wingman", "sync-groups", "--map", str(snapshot)],
         text=True,
         capture_output=True,
         check=False,

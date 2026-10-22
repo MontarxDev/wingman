@@ -1,8 +1,8 @@
-# LocalDesk administration
+# Wingman administration
 
-LocalDesk is an appliance. Sign-in, groups, and add-ons are set at install time and changed with `sudo localdesk settings` or the `localdesk` command. The admin panel inside the chat app is not the place to change those settings: LocalDesk sets `ENABLE_PERSISTENT_CONFIG=false`, so a change made only in that panel is replaced from `/etc/localdesk/env` on the next restart.
+Wingman is an appliance. Sign-in, groups, and add-ons are set at install time and changed with `sudo wingman settings` or the `wingman` command. The admin panel inside the chat app is not the place to change those settings: Wingman sets `ENABLE_PERSISTENT_CONFIG=false`, so a change made only in that panel is replaced from `/etc/wingman/env` on the next restart.
 
-The break-glass admin password is created at install and stored in `/etc/localdesk/admin-credentials` (mode 600). It is not printed. Everyday staff should use the directory. Local password signup is off. Keep the break-glass account for the day the directory is unreachable.
+The break-glass admin password is created at install and stored in `/etc/wingman/admin-credentials` (mode 600). It is not printed. Everyday staff should use the directory. Local password signup is off. Keep the break-glass account for the day the directory is unreachable.
 
 Chats are private to each person. The admin account is not given the product's "browse other people's chats" switch. Someone with root on the server can still read the database. Treat server root as a privileged operator.
 
@@ -10,11 +10,11 @@ Chats are private to each person. The admin account is not given the product's "
 
 The admin console has a Knowledge sources page. A source is a place the assistant may read, not only a drop folder on this server. The choices are a local folder, an SMB/CIFS Windows share, an NFS export, a SharePoint library, a work or school OneDrive, WebDAV or Nextcloud, an S3-compatible bucket, and optional Google Drive.
 
-Each source has a test button, a schedule, include and exclude patterns, file-type filters, and the directory groups that may ask about it. Those groups are applied when the file is added to the knowledge base. The sync account only reads files it is allowed to read. LocalDesk does not copy every NTFS or SharePoint permission onto each chunk, and it never writes or deletes the remote file.
+Each source has a test button, a schedule, include and exclude patterns, file-type filters, and the directory groups that may ask about it. Those groups are applied when the file is added to the knowledge base. The sync account only reads files it is allowed to read. Wingman does not copy every NTFS or SharePoint permission onto each chunk, and it never writes or deletes the remote file.
 
-Credentials are encrypted under `/etc/localdesk/secrets/`. The audit log records the add, change, or removal and redacts passwords and keys. ClamAV scans each file before it is indexed. Removing a source asks for the source name and then deletes that source's index entries.
+Credentials are encrypted under `/etc/wingman/secrets/`. The audit log records the add, change, or removal and redacts passwords and keys. ClamAV scans each file before it is indexed. Removing a source asks for the source name and then deletes that source's index entries.
 
-`sudo localdesk sources sync` runs the sources that are due. A timer on the office server calls it about every 15 minutes.
+`sudo wingman sources sync` runs the sources that are due. A timer on the office server calls it about every 15 minutes.
 
 ## Retrieval and sign-in
 
@@ -26,9 +26,9 @@ Every 15 minutes the chat gate re-checks the directory in the background. On-pre
 
 If the directory cannot be reached, the last known groups stay in force for a grace window (5, 15, or 30 minutes, default 15). That delay is written to the audit log. After the grace window, chat is paused and the person stays signed in. When the directory answers, the same session continues.
 
-Open WebUI's own sign-in token follows `JWT_EXPIRES_IN`. Saving a longer workday writes the new length to `/etc/localdesk/env`. The running chat container uses that longer token after the next restart. The gate's idle, grace, and revoke rules apply on the next request without that restart.
+Open WebUI's own sign-in token follows `JWT_EXPIRES_IN`. Saving a longer workday writes the new length to `/etc/wingman/env`. The running chat container uses that longer token after the next restart. The gate's idle, grace, and revoke rules apply on the next request without that restart.
 
-Password sign-in needs the authenticator code as well as the password. That covers the emergency admin and LDAP. Entra sign-in is kept only when the Microsoft token says MFA was used. `sudo localdesk mfa enroll person@school.edu` creates that person's secret, shows it once, and stores it under `/etc/localdesk/secrets/totp/`. The emergency admin secret is `/etc/localdesk/secrets/breakglass.totp`.
+Password sign-in needs the authenticator code as well as the password. That covers the emergency admin and LDAP. Entra sign-in is kept only when the Microsoft token says MFA was used. `sudo wingman mfa enroll person@school.edu` creates that person's secret, shows it once, and stores it under `/etc/wingman/secrets/totp/`. The emergency admin secret is `/etc/wingman/secrets/breakglass.totp`.
 
 ### Sign someone out
 
@@ -39,16 +39,16 @@ On the Users page, **Sign out now** ends every chat session for that person. The
 From the server:
 
 ```bash
-sudo localdesk sessions list
-sudo localdesk sessions revoke person@school.edu --reason "Lost laptop in the lobby"
-sudo localdesk sessions revoke-all --reason "End of term" --confirm "sign out everyone"
+sudo wingman sessions list
+sudo wingman sessions revoke person@school.edu --reason "Lost laptop in the lobby"
+sudo wingman sessions revoke-all --reason "End of term" --confirm "sign out everyone"
 ```
 
 `sessions list` shows the email, device, IP address, and last seen time. It does not print the session token.
 
 ## Install progress
 
-The browser wizard and `sudo localdesk install` show the current step, an overall percent, download progress for images and models, time remaining, and a heartbeat. The file `/etc/localdesk/install.log` does not contain the progress bars. A failure names the step, a plain-English reason, and the retry command, usually `sudo localdesk install --config /etc/localdesk/answers.json`.
+The browser wizard and `sudo wingman install` show the current step, an overall percent, download progress for images and models, time remaining, and a heartbeat. The file `/etc/wingman/install.log` does not contain the progress bars. A failure names the step, a plain-English reason, and the retry command, usually `sudo wingman install --config /etc/wingman/answers.json`.
 
 ## CPU-only servers
 
@@ -59,7 +59,7 @@ With no NVIDIA GPU, the suggestion is Ollama and a 4-bit model that fits the mem
 Each directory group you name gets a folder:
 
 ```text
-/srv/localdesk/shared/<group name>
+/srv/wingman/shared/<group name>
 ```
 
 Use the Entra group display name, or the Active Directory group's CN. A file dropped in that folder is indexed into a knowledge base of the same name. The knowledge base grants read access to that group only. There is no everyone access unless you put the group in `public_groups` and also set `allow_public` in the config file. Leave that unset.
@@ -67,15 +67,15 @@ Use the Entra group display name, or the Active Directory group's CN. A file dro
 Models start out available to the groups you listed. The code runner, web search, and Microsoft 365 start with no group grants, so only the break-glass admin can use them until you run:
 
 ```bash
-sudo localdesk grant Admissions code
-sudo localdesk grant Admissions search
-sudo localdesk grant Admissions m365
+sudo wingman grant Admissions code
+sudo wingman grant Admissions search
+sudo wingman grant Admissions m365
 ```
 
 A new folder is:
 
 ```bash
-sudo localdesk group "Financial Aid"
+sudo wingman group "Financial Aid"
 ```
 
 The name may contain letters, numbers, spaces, dots, underscores, and hyphens. It may not contain slashes.
@@ -85,7 +85,7 @@ The name may contain letters, numbers, spaces, dots, underscores, and hyphens. I
 Open WebUI updates group membership on the next sign-in when the directory still sends at least one group. If the account is removed from its last group, the login token's group list is empty and Open WebUI leaves the old membership in place. That is an upstream gap. Close it with a snapshot:
 
 ```bash
-sudo localdesk sync-groups --map /root/groups.json
+sudo wingman sync-groups --map /root/groups.json
 ```
 
 `groups.json` maps an email address to the groups that person should still have:
@@ -97,17 +97,17 @@ sudo localdesk sync-groups --map /root/groups.json
 }
 ```
 
-An empty list removes them from every group LocalDesk manages. Unrelated groups that LocalDesk did not create are left alone. Run this after your directory export, or after you remove someone by hand.
+An empty list removes them from every group Wingman manages. Unrelated groups that Wingman did not create are left alone. Run this after your directory export, or after you remove someone by hand.
 
 ## Microsoft Entra ID
 
 Use this when staff already sign in to Microsoft 365, or when on-premises Active Directory is synced with Entra Connect. Domain-joined Edge and Chrome can then offer the work account.
 
-1. In the Entra admin center, create an app registration named LocalDesk. Limit it to accounts in this directory.
+1. In the Entra admin center, create an app registration named Wingman. Limit it to accounts in this directory.
 2. Add a Web redirect URI of `https://<your hostname>/oauth/microsoft/callback`. For a first test without a hostname, the wizard shows the `http://<server-ip>` form of that path. Replace it after you set a domain.
-3. Create a client secret. Paste the tenant ID, client ID, and secret into the wizard or the config file. The secret is stored in `/etc/localdesk/env`, which is root-only. It is not written to the answers file.
+3. Create a client secret. Paste the tenant ID, client ID, and secret into the wizard or the config file. The secret is stored in `/etc/wingman/env`, which is root-only. It is not written to the answers file.
 4. Add delegated Microsoft Graph permissions: `openid`, `profile`, `email`, `User.Read`, and `GroupMember.Read.All`. If you also connect Outlook and SharePoint, add `Mail.Read`, `Calendars.Read`, and `Files.Read`. Grant admin consent. Do not add write or send scopes.
-5. So that LocalDesk receives group names rather than GUIDs, edit the app manifest. Set `groupMembershipClaims` to `ApplicationGroup`. Under optional claims for the ID token, include `groups` with the additional property `cloud_displayname`. Assign the same security groups on the Enterprise Application. A folder named `Admissions` matches a group whose display name is `Admissions`.
+5. So that Wingman receives group names rather than GUIDs, edit the app manifest. Set `groupMembershipClaims` to `ApplicationGroup`. Under optional claims for the ID token, include `groups` with the additional property `cloud_displayname`. Assign the same security groups on the Enterprise Application. A folder named `Admissions` matches a group whose display name is `Admissions`.
 6. In the wizard, choose Microsoft Entra ID and use Test connection. That checks that Microsoft publishes a sign-in document for the tenant. The secret is checked when the first person signs in.
 
 Local password signup stays off. The break-glass form remains so you can still get in.
@@ -116,86 +116,86 @@ Local password signup stays off. The break-glass form remains so you can still g
 
 Choose LDAP in the wizard when accounts are not in Entra. The installer forces LDAPS: port 636 and TLS stay on. Plain LDAP on port 389 is not offered.
 
-- Host is the domain controller. Put the directory CA in `/etc/localdesk/ldap-ca.crt` if you want the certificate checked.
+- Host is the domain controller. Put the directory CA in `/etc/wingman/ldap-ca.crt` if you want the certificate checked.
 - Bind DN is a read-only service account that can read users and `memberOf`. The password is not passed on the command line; the test writes it to a root-only temporary file and deletes it.
 - Search base is the OU that contains staff, for example `OU=Staff,DC=example,DC=edu`.
-- The username attribute is `sAMAccountName`, mail is `mail`, and groups come from `memberOf`. LocalDesk uses the CN in that DN as the group name.
+- The username attribute is `sAMAccountName`, mail is `mail`, and groups come from `memberOf`. Wingman uses the CN in that DN as the group name.
 
 Test connection opens the port and binds. A closed port or a bad password is reported on the page and setup can still continue if you fix it first.
 
-The same last-group gap as Entra applies. Use `localdesk sync-groups` when someone is removed from every group.
+The same last-group gap as Entra applies. Use `wingman sync-groups` when someone is removed from every group.
 
 ## Microsoft 365
 
 This add-on is optional. It runs the Softeria MCP server in read-only organization mode for work or school accounts. Personal Outlook.com is not supported, and there is no device-code or non-org sign-in. Scopes are `Mail.Read`, `Calendars.Read`, `Files.Read`, and `User.Read`. There is no shared mailbox token. Each request carries the signed-in person's own token, so SharePoint and Outlook apply that person's existing permissions. One person cannot reuse another's token.
 
-Leave the allowed-groups box empty to install the connector without letting anyone use it. Grant a group later with `sudo localdesk grant <group> m365`.
+Leave the allowed-groups box empty to install the connector without letting anyone use it. Grant a group later with `sudo wingman grant <group> m365`.
 
 Register the redirect against `https://<your hostname>/m365` as the public URL shown in the environment file (`MS365_PUBLIC_URL`). You can reuse the Entra app or create a second one. Do not put a Graph access token in the environment.
 
 ## Domain and HTTPS
 
 1. Create a DNS A record from the hostname to the server's LAN or public IP.
-2. Run `sudo localdesk domain assistant.example.edu`.
-3. Open ports 80 and 443 when you use a public certificate. The installer denies other inbound traffic with ufw. SSH is allowed only from private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). Port 80 stays open for the certificate challenge when the certificate source is public, then redirects to HTTPS. The setup wizard binds to localhost and is not allowed through the firewall. Open WebUI itself is not published on 5173, 8787, or 8790. Set `LOCALDESK_SKIP_FIREWALL=1` to leave ufw alone. ClamAV is `clamav-daemon` and `clamav-freshclam` from Ubuntu. `freshclam` updates signatures about every two hours. Container images do not auto-update.
+2. Run `sudo wingman domain assistant.example.edu`.
+3. Open ports 80 and 443 when you use a public certificate. The installer denies other inbound traffic with ufw. SSH is allowed only from private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). Port 80 stays open for the certificate challenge when the certificate source is public, then redirects to HTTPS. The setup wizard binds to localhost and is not allowed through the firewall. Open WebUI itself is not published on 5173, 8787, or 8790. Set `WINGMAN_SKIP_FIREWALL=1` to leave ufw alone. ClamAV is `clamav-daemon` and `clamav-freshclam` from Ubuntu. `freshclam` updates signatures about every two hours. Container images do not auto-update.
 4. Caddy obtains a certificate. Update the Entra redirect URI to `https://assistant.example.edu/oauth/microsoft/callback`.
 
 ## Add-ons
 
-- SearXNG is private web search and is off by default. Queries still leave the building. The feature stays off for users until a group is granted `search`. Search-engine hosts are not on the egress allowlist; add them in `/etc/localdesk/egress-extra.txt` if you enable it.
+- SearXNG is private web search and is off by default. Queries still leave the building. The feature stays off for users until a group is granted `search`. Search-engine hosts are not on the egress allowlist; add them in `/etc/wingman/egress-extra.txt` if you enable it.
 - n8n is off by default. Its Sustainable Use License allows internal business use and does not allow reselling n8n or hosting it for other organizations. The editor is on `127.0.0.1:5678` only, behind a password prompt. Code, Git, SSH, and shell nodes are disabled. Telemetry, version notifications, and the template gallery are off. It is not on the database or model network.
 - Laya is experimental and off by default. Enabling it clones a pinned commit and builds it. If Laya is unsure, or names a knowledge base the person's groups do not include, nothing is attached.
 - ClamAV scans every dropped file before Docling or Open WebUI sees it. An infected or unscannable file is skipped. The automated test does not start ClamAV.
 - Uptime Kuma watches the chat site from inside the machine. The page is on `127.0.0.1:3001` only, behind the same password prompt as n8n.
-- The code runner uses gVisor (`runsc`), a read-only root, and a temporary workspace. It has no outbound network, no published port, and no Docker socket. A brand-new container for every calculation would need that socket, so LocalDesk does not do that. The automated CPU test does not start the runner.
+- The code runner uses gVisor (`runsc`), a read-only root, and a temporary workspace. It has no outbound network, no published port, and no Docker socket. A brand-new container for every calculation would need that socket, so Wingman does not do that. The automated CPU test does not start the runner.
 - A reranker (`BAAI/bge-reranker-v2-m3`) is pinned by Hugging Face revision and is recorded only when the machine has room to keep it loaded.
 ## Model engine
 
 Ollama and vLLM can both be installed. Ollama serves GGUF 4-bit weights (Q4_K_M and the library default). vLLM serves AWQ or GPTQ 4-bit weights through an OpenAI-compatible endpoint at `http://vllm:8000/v1` inside the Docker network. Open WebUI is pointed at whichever engines you enable. Ollama stays running for the embedding model even when chat uses only vLLM.
 
-vLLM is the better choice when several people send messages at the same time. Switching engines later does not reinstall LocalDesk and does not delete the database, chats, or downloaded weights:
+vLLM is the better choice when several people send messages at the same time. Switching engines later does not reinstall Wingman and does not delete the database, chats, or downloaded weights:
 
 ```bash
-sudo localdesk engine status
-sudo localdesk engine set vllm
-sudo localdesk engine set ollama
-sudo localdesk engine set both
+sudo wingman engine status
+sudo wingman engine set vllm
+sudo wingman engine set ollama
+sudo wingman engine set both
 ```
 
-`sudo localdesk models recommend` detects the GPUs, CPU, memory, and free disk, checks the Ollama library and Hugging Face sizes when the network allows, and ranks models that fit the weights plus KV cache for the context and the number of simultaneous users. It rejects a model without tool calling or with under 32k of context. The wizard shows the same recommendation, the reason, and the alternatives. A scanned-document install asks for a vision model. An embedding model is always installed. A reranker (`BAAI/bge-reranker-v2-m3`) is recorded when the machine has at least 24 GB of GPU memory or 32 GB of RAM; hybrid search is turned on only when there is room to keep it loaded.
+`sudo wingman models recommend` detects the GPUs, CPU, memory, and free disk, checks the Ollama library and Hugging Face sizes when the network allows, and ranks models that fit the weights plus KV cache for the context and the number of simultaneous users. It rejects a model without tool calling or with under 32k of context. The wizard shows the same recommendation, the reason, and the alternatives. A scanned-document install asks for a vision model. An embedding model is always installed. A reranker (`BAAI/bge-reranker-v2-m3`) is recorded when the machine has at least 24 GB of GPU memory or 32 GB of RAM; hybrid search is turned on only when there is room to keep it loaded.
 
 ```bash
-sudo localdesk models recommend --users 4
-sudo localdesk models install qwen2.5:7b --engine vllm
-sudo localdesk models test
+sudo wingman models recommend --users 4
+sudo wingman models install qwen2.5:7b --engine vllm
+sudo wingman models test
 ```
 
 `models test` runs a tool call, a JSON reply, a short markdown report, and a cited answer. A failure is a warning. The model stays installed so you can switch to an alternative. The automated install pins `qwen2.5:0.5b` and skips this check.
 
-`localdesk help` and `localdesk help <topic>` print the same plain-language notes the wizard shows (for example `localdesk help vllm`, `localdesk help docling`, `localdesk help entra`).
+`wingman help` and `wingman help <topic>` print the same plain-language notes the wizard shows (for example `wingman help vllm`, `wingman help docling`, `wingman help entra`).
 
 ## Images, updates, and backups
 
-Container images in `VERSIONS` match `supply/images.lock.json` and are pinned as `tag@sha256:…`. Do not switch them to a floating tag. `sudo localdesk update` prints the changelog and advisory links, checks that each tag still points at the locked digest (and runs `cosign verify` when a pin is marked signed), then asks you to type `yes`. It takes a restic backup before it pulls. `--yes` skips the prompt and still runs the backup. Nothing here uses Watchtower, and unattended-upgrades patches Ubuntu security updates only. Docker and NVIDIA packages are blacklisted from those automatic upgrades.
+Container images in `VERSIONS` match `supply/images.lock.json` and are pinned as `tag@sha256:…`. Do not switch them to a floating tag. `sudo wingman update` prints the changelog and advisory links, checks that each tag still points at the locked digest (and runs `cosign verify` when a pin is marked signed), then asks you to type `yes`. It takes a restic backup before it pulls. `--yes` skips the prompt and still runs the backup. Nothing here uses Watchtower, and unattended-upgrades patches Ubuntu security updates only. Docker and NVIDIA packages are blacklisted from those automatic upgrades.
 
 ```bash
-sudo localdesk update
-sudo localdesk security
-sudo localdesk backup
-sudo localdesk restore /srv/localdesk/backups/manual/postgres.sql
+sudo wingman update
+sudo wingman security
+sudo wingman backup
+sudo wingman restore /srv/wingman/backups/manual/postgres.sql
 ```
 
-`localdesk security` writes `/etc/localdesk/security-report.json` (Trivy high and critical findings when Trivy is installed, plus recent GitHub advisories). A weekly timer runs the same scan. `localdesk status` prints how many files are indexed in each knowledge base, then prints the report when it exists. The password for the encrypted restic repository is `RESTIC_PASSWORD` in `/etc/localdesk/env` and is not printed. The repository is `/srv/localdesk/restic`. The backup includes the Postgres dump, `/srv/localdesk/shared`, and `/etc/localdesk`.
+`wingman security` writes `/etc/wingman/security-report.json` (Trivy high and critical findings when Trivy is installed, plus recent GitHub advisories). A weekly timer runs the same scan. `wingman status` prints how many files are indexed in each knowledge base, then prints the report when it exists. The password for the encrypted restic repository is `RESTIC_PASSWORD` in `/etc/wingman/env` and is not printed. The repository is `/srv/wingman/restic`. The backup includes the Postgres dump, `/srv/wingman/shared`, and `/etc/wingman`.
 
-The package build writes `SHA256SUMS` next to the `.deb`. When `syft` is installed it also writes an SPDX SBOM. When `LOCALDESK_GPG_FINGERPRINT` is set, the build adds a detached signature. Host tools in `supply/binaries.lock` are installed only after a SHA-256 match.
+The package build writes `SHA256SUMS` next to the `.deb`. When `syft` is installed it also writes an SPDX SBOM. When `WINGMAN_GPG_FINGERPRINT` is set, the build adds a detached signature. Host tools in `supply/binaries.lock` are installed only after a SHA-256 match.
 
 Ollama is not published on the host. Chat reaches it through an internal proxy that blocks model create, push, and delete, and turns thinking off when a request includes tools so native tool calls are not swallowed. The installer still pulls models inside the Ollama container. vLLM stays on the internal network, requires an API key, loads safetensors only, and does not enable remote code. GPU devices are attached to Ollama, vLLM, and, when a GPU is present, Docling (the larger CUDA image).
 
-The database and the code runner have no path off the machine. Ollama, vLLM, Docling, and ClamAV can reach the internet only through an allowlist (`supply/egress-allowlist.txt`, plus `/etc/localdesk/egress-extra.txt`) enforced on the Docker egress chain. Applying that filter is skipped when `LOCALDESK_SKIP_EGRESS=1` is set. The first document conversion may still download Docling's model from Hugging Face; page count and file size are limited, and the allowlist is the network control.
+The database and the code runner have no path off the machine. Ollama, vLLM, Docling, and ClamAV can reach the internet only through an allowlist (`supply/egress-allowlist.txt`, plus `/etc/wingman/egress-extra.txt`) enforced on the Docker egress chain. Applying that filter is skipped when `WINGMAN_SKIP_EGRESS=1` is set. The first document conversion may still download Docling's model from Hugging Face; page count and file size are limited, and the allowlist is the network control.
 
 The Docker and NVIDIA apt keys are checked against known fingerprints before they are trusted. Ollama embedding models are pulled as `nomic-embed-text:v1.5` and `all-minilm:22m`. Usage telemetry is turned off for every service. Containers drop all capabilities, set `no-new-privileges`, and use a read-only root filesystem where the service can still run. Only Caddy is published on the office network (ports 80 and 443). n8n and Uptime Kuma stay on localhost.
 
-`localdesk uninstall --yes` stops the containers and leaves Docker volumes in place. `--purge` removes `/etc/localdesk` and still does not delete volumes; remove `localdesk_*` volumes yourself only when you mean to erase the data.
+`wingman uninstall --yes` stops the containers and leaves Docker volumes in place. `--purge` removes `/etc/wingman` and still does not delete volumes; remove `localdesk_*` volumes yourself only when you mean to erase the data.
 
 ## Code and documents
 

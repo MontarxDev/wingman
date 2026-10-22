@@ -18,14 +18,14 @@ PORT = 8877
 
 class WizardHttpTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path("/tmp") / f"localdesk-wizard-{os.getpid()}"
+        self.tmp = Path("/tmp") / f"wingman-wizard-{os.getpid()}"
         self.tmp.mkdir(parents=True, exist_ok=True)
         (self.tmp / "setup-code").write_text("testcode\n")
         os.chmod(self.tmp / "setup-code", 0o600)
         wizard.STATE_DIR = self.tmp
         setup.STATE = self.tmp
-        os.environ["LOCALDESK_SETUP_EXIT_DELAY"] = "30"
-        os.environ["LOCALDESK_NO_BROWSER"] = "1"
+        os.environ["WINGMAN_SETUP_EXIT_DELAY"] = "30"
+        os.environ["WINGMAN_NO_BROWSER"] = "1"
         self.seen = {}
 
         def fake_apply(raw, log):
@@ -35,9 +35,9 @@ class WizardHttpTests(unittest.TestCase):
                 "url": "http://10.0.0.8",
                 "ip": "10.0.0.8",
                 "admin_email": raw.get("admin_email", ""),
-                "credentials_file": "/etc/localdesk/admin-credentials",
-                "shared_dir": "/srv/localdesk/shared",
-                "domain_help": "Point DNS at 10.0.0.8, then run sudo localdesk domain.",
+                "credentials_file": "/etc/wingman/admin-credentials",
+                "shared_dir": "/srv/wingman/shared",
+                "domain_help": "Point DNS at 10.0.0.8, then run sudo wingman domain.",
             }
 
         self.original = wizard.setup.apply
@@ -92,7 +92,7 @@ class WizardHttpTests(unittest.TestCase):
         status, _, headers = self._request("POST", "/api/session", {"code": "testcode"})
         self.assertEqual(status, 200)
         cookie = headers["Set-Cookie"].split(";", 1)[0]
-        self.assertTrue(cookie.startswith("localdesk_setup="))
+        self.assertTrue(cookie.startswith("wingman_setup="))
         status, body, _ = self._request("GET", "/api/state", cookie=cookie)
         self.assertEqual(status, 200)
         self.assertIn("recommended_model", body)
@@ -139,40 +139,40 @@ class WizardHttpTests(unittest.TestCase):
 
 class SetupPortTests(unittest.TestCase):
     def tearDown(self):
-        os.environ.pop("LOCALDESK_SETUP_PORT", None)
+        os.environ.pop("WINGMAN_SETUP_PORT", None)
 
     def test_default_port_is_8790(self):
-        os.environ.pop("LOCALDESK_SETUP_PORT", None)
+        os.environ.pop("WINGMAN_SETUP_PORT", None)
         self.assertEqual(setup.setup_port(), 8790)
 
     def test_port_comes_from_the_environment(self):
-        os.environ["LOCALDESK_SETUP_PORT"] = "8791"
+        os.environ["WINGMAN_SETUP_PORT"] = "8791"
         self.assertEqual(setup.setup_port(), 8791)
-        os.environ["LOCALDESK_SETUP_PORT"] = "0"
+        os.environ["WINGMAN_SETUP_PORT"] = "0"
         with self.assertRaises(SystemExit):
             setup.setup_port()
-        os.environ["LOCALDESK_SETUP_PORT"] = "nope"
+        os.environ["WINGMAN_SETUP_PORT"] = "nope"
         with self.assertRaises(SystemExit) as caught:
             setup.setup_port()
-        self.assertIn("LOCALDESK_SETUP_PORT", str(caught.exception))
+        self.assertIn("WINGMAN_SETUP_PORT", str(caught.exception))
 
     def test_busy_port_stops_with_a_clear_message(self):
         held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         held.bind(("127.0.0.1", 0))
         held.listen(1)
         port = held.getsockname()[1]
-        state = Path("/tmp") / f"localdesk-busy-{os.getpid()}"
+        state = Path("/tmp") / f"wingman-busy-{os.getpid()}"
         state.mkdir(parents=True, exist_ok=True)
         previous = wizard.STATE_DIR
         wizard.STATE_DIR = state
-        os.environ["LOCALDESK_NO_BROWSER"] = "1"
+        os.environ["WINGMAN_NO_BROWSER"] = "1"
         try:
             with self.assertRaises(SystemExit) as caught:
                 wizard.serve("setup", host="127.0.0.1", port=port)
             message = str(caught.exception)
             self.assertIn(str(port), message)
             self.assertIn("already in use", message)
-            self.assertIn("LOCALDESK_SETUP_PORT", message)
+            self.assertIn("WINGMAN_SETUP_PORT", message)
         finally:
             wizard.STATE_DIR = previous
             held.close()

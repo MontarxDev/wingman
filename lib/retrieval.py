@@ -8,6 +8,8 @@ citations. A missing policy, an unknown id, or a directory check older than
 
 from __future__ import annotations
 
+from lib.compat import env_get
+
 import json
 import os
 import re
@@ -433,8 +435,8 @@ def scrub_messages(body: dict, policy: dict, user: dict, catalog: Catalog, now: 
 
 
 def load_runtime(access_path: Path | None = None, catalog_path: Path | None = None) -> tuple[dict, Catalog]:
-    access = access_path or Path(os.environ.get("LOCALDESK_ACCESS", "/etc/localdesk/access.yaml"))
-    catalog = catalog_path or Path(os.environ.get("LOCALDESK_CATALOG", "/etc/localdesk/retrieval-catalog.json"))
+    access = access_path or Path(env_get("WINGMAN_ACCESS", "/etc/wingman/access.yaml"))
+    catalog = catalog_path or Path(env_get("WINGMAN_CATALOG", "/etc/wingman/retrieval-catalog.json"))
     text = access.read_text() if access.is_file() else "knowledge: {}\n"
     return load_policy(text), Catalog.load(catalog)
 
@@ -445,7 +447,7 @@ def runtime_user(user: dict | None, membership_path: Path | None = None) -> dict
     user["email"] = str(user.get("email") or "")
     if user.get("checked_at"):
         return user
-    path = membership_path or Path(os.environ.get("LOCALDESK_MEMBERSHIP", "/etc/localdesk/membership.json"))
+    path = membership_path or Path(env_get("WINGMAN_MEMBERSHIP", "/etc/wingman/membership.json"))
     raw = None
     if path.is_file():
         try:

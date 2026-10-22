@@ -1,8 +1,8 @@
-fetch("/localdesk/branding.json").then(function (response) {
+fetch("/wingman/branding.json").then(function (response) {
   return response.json();
 }).then(function (view) {
-  const name = view.assistant_name || view.organization_name || "LocalDesk";
-  const page = document.body.getAttribute("data-page") || "LocalDesk";
+  const name = view.assistant_name || view.organization_name || "Wingman";
+  const page = document.body.getAttribute("data-page") || "Wingman";
   document.title = name + " · " + page;
   document.querySelectorAll("[data-brand-name]").forEach(function (node) {
     node.textContent = view.organization_name || name;

@@ -1,1 +1,1 @@
-"""LocalDesk admin console. The web app calls a host agent with a fixed command list."""
+"""Wingman admin console. The web app calls a host agent with a fixed command list."""

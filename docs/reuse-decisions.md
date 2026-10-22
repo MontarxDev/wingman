@@ -36,19 +36,19 @@ Clause 4 is a material condition. Licensees may not alter, remove, obscure, or r
 2. specific prior written permission from the copyright holder;
 3. a duly executed enterprise license that expressly permits the modification.
 
-The docs page says the clause applies from v0.6.6 (2025-04-19). v0.6.5 and earlier stay BSD-3-Clause. v0.12.3 is covered. The same page says co-branding is not permitted under any license tier except enterprise, and it says not to place another logo next to the Open WebUI logo. LocalDesk follows that stricter reading for every tier: the institution logo is never placed beside the Open WebUI logo.
+The docs page says the clause applies from v0.6.6 (2025-04-19). v0.6.5 and earlier stay BSD-3-Clause. v0.12.3 is covered. The same page says co-branding is not permitted under any license tier except enterprise, and it says not to place another logo next to the Open WebUI logo. Wingman follows that stricter reading for every tier: the institution logo is never placed beside the Open WebUI logo.
 
-What can change without an exception: use the image as shipped; add LocalDesk features while the Open WebUI name and logo stay; any internal user count while those marks stay; directory sign-in; one subordinate text banner such as "Managed by Example"; an extra legal or contact line on LocalDesk's own pages. What cannot change without an exception: removing the Open WebUI name or logo, recoloring Open WebUI, renaming the product, moving or hiding its logo, white-label, or leaving only a "Powered by Open WebUI" credit. BSD-3 clause 3 still forbids implying that the copyright holder endorses the deployment.
+What can change without an exception: use the image as shipped; add Wingman features while the Open WebUI name and logo stay; any internal user count while those marks stay; directory sign-in; one subordinate text banner such as "Managed by Example"; an extra legal or contact line on Wingman's own pages. What cannot change without an exception: removing the Open WebUI name or logo, recoloring Open WebUI, renaming the product, moving or hiding its logo, white-label, or leaving only a "Powered by Open WebUI" credit. BSD-3 clause 3 still forbids implying that the copyright holder endorses the deployment.
 
 What this pin actually allows us to set, read from v0.12.3 `env.py` and `config.py`:
 
-- `WEBUI_NAME` defaults to `Open WebUI`. If it is any other value, the process appends ` (Open WebUI)`. LocalDesk leaves it as `Open WebUI` unless an administrator records one of the three exceptions. It never strips the suffix and never rebuilds the image.
+- `WEBUI_NAME` defaults to `Open WebUI`. If it is any other value, the process appends ` (Open WebUI)`. Wingman leaves it as `Open WebUI` unless an administrator records one of the three exceptions. It never strips the suffix and never rebuilds the image.
 - `WEBUI_FAVICON_URL` is the constant `https://openwebui.com/favicon.png`. There is no environment variable for it. Startup also copies `favicon.png`, `splash.png`, and `loader.js` into the static directory. Those files are not overlaid.
-- `EXTERNAL_PWA_MANIFEST_URL` replaces the Open WebUI install manifest. LocalDesk sets it only when an exception is recorded, and only to `/localdesk/manifest.webmanifest`.
-- `WEBUI_BANNERS` accepts a JSON list of banners (`id`, `type`, `content`, `dismissible`, `timestamp`). The banner LocalDesk writes is text only: `Managed by {organization}`. It has no logo and no image address.
+- `EXTERNAL_PWA_MANIFEST_URL` replaces the Open WebUI install manifest. Wingman sets it only when an exception is recorded, and only to `/wingman/manifest.webmanifest`.
+- `WEBUI_BANNERS` accepts a JSON list of banners (`id`, `type`, `content`, `dismissible`, `timestamp`). The banner Wingman writes is text only: `Managed by {organization}`. It has no logo and no image address.
 - `ENABLE_PERSISTENT_CONFIG` stays `false`, so the Open WebUI admin screen cannot override these values.
 
-LocalDesk's own wizard, admin console, `/localdesk` pages, alert text, and default Word, PowerPoint, and PDF files use the institution name, colors, optional logos, favicon, welcome, support contact, and footer even when the chat product is unchanged. The Open WebUI sign-in page is not replaced. A sign-in message is shown on LocalDesk pages and, as plain text, in the subordinate banner.
+Wingman's own wizard, admin console, `/wingman` pages, alert text, and default Word, PowerPoint, and PDF files use the institution name, colors, optional logos, favicon, welcome, support contact, and footer even when the chat product is unchanged. The Open WebUI sign-in page is not replaced. A sign-in message is shown on Wingman pages and, as plain text, in the subordinate banner.
 
 ## Rejected
 
@@ -69,11 +69,23 @@ LocalDesk's own wizard, admin console, `/localdesk` pages, alert text, and defau
 ## Glue, and the gaps it does not close
 
 - `accept_mcp_url` allows `http` or `https` only. The host must be `localhost`, `host.docker.internal`, a single Docker label, or a private, loopback, or link-local address. Userinfo and public hosts are refused. The Microsoft 365 URL is `http://ms365:3000/mcp`.
-- `dlp_labels` warns. The response keeps its body and gains `X-LocalDesk-DLP`. The audit event `dlp.warning` stores the label, not the matched text.
+- `dlp_labels` warns. The response keeps its body and gains `X-Wingman-DLP`. The audit event `dlp.warning` stores the label, not the matched text.
 - `fence_untrusted` wraps a retrieval chunk the caller is allowed to see. It does not wrap the model's whole answer. A canary string inside the chunk still matches.
 - `analysis_imports` names imports outside `pandas`, `openpyxl`, `defusedxml`, `matplotlib`, and `docx`. The fixed spreadsheet script stays inside that set. The Open Terminal process does not call this function. Unit tests do not start the container.
 - Meeting notes do not work until the Whisper weights are placed in the cache. This package does not download them. Speaker labels stay unavailable: WhisperX was not adopted.
 - Outlook drafts are an admin opt-in. The default scopes stay `Mail.Read Calendars.Read Files.Read User.Read` and the default command stays `--read-only`. The opt-in uses `Mail.ReadWrite` and a tool pattern that can save `create-draft-email` and cannot name `send-mail` or `send-draft-message`. This process does not call Microsoft Graph.
 - Directory password and MFA reset stay in Active Directory or Entra. This console rotates only the break-glass authenticator.
-- `privacy.erase` removes LocalDesk session rows and chat-index ids. It does not run SQL. Message text in Postgres remains until a database job on the office server deletes it.
+- `privacy.erase` removes Wingman session rows and chat-index ids. It does not run SQL. Message text in Postgres remains until a database job on the office server deletes it.
 - The auditor role is this console. It does not change Open WebUI's own chat roles. Open WebUI permissions are additive: a grant cannot express a deny.
+
+## Names kept on purpose
+
+The product name is Wingman. These identifiers stay so an existing install does not lose data. This is not a missed rename.
+
+- The GitHub repository URL stays `https://github.com/MontarxDev/localdesk-ai.git` until the repository itself is renamed.
+- Compose project `name: localdesk` keeps Docker volumes such as `localdesk_pgdata` attached. The installer does not pass `--project-name`.
+- Postgres role and database stay `localdesk`, so an existing database still authenticates.
+- The external Docker network stays `localdesk_web`.
+- restic snapshots stay tagged `localdesk`, so older backups remain in the same set.
+- Saved connection tokens and source secrets keep the `localdesk-connection` and `localdesk-source` associated data, so ciphertext from an earlier install still opens.
+- `wingman uninstall --purge` still tells the operator to remove `localdesk_*` volumes by hand. It does not delete them.

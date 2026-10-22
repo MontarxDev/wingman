@@ -75,7 +75,7 @@ class AdminTests(unittest.TestCase):
         key = b"k" * 32
         (self.state / "secrets" / "admin-oidc.key").write_bytes(key)
         user = sign_assertion(
-            {"upn": "person@example.edu", "groups": ["LocalDesk-Users"], "amr": ["mfa"], "exp": time.time() + 60},
+            {"upn": "person@example.edu", "groups": ["Wingman-Users"], "amr": ["mfa"], "exp": time.time() + 60},
             key,
         )
         with self.assertRaises(AgentError):
@@ -228,9 +228,9 @@ class AdminTests(unittest.TestCase):
         self.assertNotIn("ports:", block)
         self.assertIn("admin-agent.token", block)
         self.assertNotIn("<style", style)
-        for env in ({}, {"LOCALDESK_DOMAIN": "assistant.example.edu", "WEBUI_ADMIN_EMAIL": "a@b.co"}):
+        for env in ({}, {"WINGMAN_DOMAIN": "assistant.example.edu", "WEBUI_ADMIN_EMAIL": "a@b.co"}):
             caddy = render_caddy(env)
-            self.assertIn("@localdesk_admin path /admin /admin/", caddy)
+            self.assertIn("@wingman_admin path /admin /admin/", caddy)
             self.assertIn("reverse_proxy admin:8080", caddy)
             self.assertIn("reverse_proxy chat-gate:8080", caddy)
             self.assertIn("admin off", caddy)
@@ -244,8 +244,8 @@ class AdminTests(unittest.TestCase):
         deadline = time.time() + 3
         while not sock.exists() and time.time() < deadline:
             time.sleep(0.02)
-        os.environ["LOCALDESK_ADMIN_SOCKET"] = str(sock)
-        os.environ["LOCALDESK_ADMIN_TOKEN_FILE"] = str(self.state / "secrets" / "admin-agent.token")
+        os.environ["WINGMAN_ADMIN_SOCKET"] = str(sock)
+        os.environ["WINGMAN_ADMIN_TOKEN_FILE"] = str(self.state / "secrets" / "admin-agent.token")
         server = ThreadingHTTPServer(("127.0.0.1", 0), AdminHandler)
         port = server.server_address[1]
         web = threading.Thread(target=server.serve_forever, daemon=True)
@@ -253,7 +253,7 @@ class AdminTests(unittest.TestCase):
         try:
             page = urllib.request.urlopen(f"http://127.0.0.1:{port}/admin", timeout=5)
             self.assertEqual(page.status, 200)
-            self.assertIn(b"LocalDesk admin", page.read())
+            self.assertIn(b"Wingman admin", page.read())
             denied = self._post(port, "/admin/api/call", {"command": "health", "args": {}})
             self.assertEqual(denied.status, 401)
             code = totp_code(self.secret, int(time.time()))

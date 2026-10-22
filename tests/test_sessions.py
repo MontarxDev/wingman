@@ -136,7 +136,7 @@ class DirectoryRefreshTests(unittest.TestCase):
         plan = ldap_plan(
             {
                 "LDAP_SERVER_HOST": "dc.example.edu",
-                "LDAP_APP_DN": "cn=localdesk,ou=service,dc=example,dc=edu",
+                "LDAP_APP_DN": "cn=wingman,ou=service,dc=example,dc=edu",
                 "LDAP_APP_PASSWORD": "s3cret-value",
                 "LDAP_SEARCH_BASE": "dc=example,dc=edu",
                 "LDAP_ATTRIBUTE_FOR_MAIL": "mail",
@@ -233,7 +233,7 @@ class DirectoryRefreshTests(unittest.TestCase):
 
 class SessionBookTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = Path("/tmp/localdesk-session-book")
+        self.tmp = Path("/tmp/wingman-session-book")
         if self.tmp.exists():
             shutil.rmtree(self.tmp)
         self.tmp.mkdir()
@@ -326,7 +326,7 @@ class GateRevokeTests(unittest.TestCase):
         from lib.chatgate import Gate
         from lib.retrieval import Catalog
 
-        self.root = Path("/tmp/localdesk-session-gate")
+        self.root = Path("/tmp/wingman-session-gate")
         if self.root.exists():
             shutil.rmtree(self.root)
         secrets = self.root / "secrets"
@@ -563,7 +563,7 @@ class GateRevokeTests(unittest.TestCase):
         self.upstream.by_email["admin@example.edu"] = {
             "email": "admin@example.edu",
             "role": "admin",
-            "groups": ["LocalDesk-Admins"],
+            "groups": ["Wingman-Admins"],
             "token": "admin-token",
         }
         status, raw = self._signin("admin@example.edu", admin_secret)
@@ -582,7 +582,7 @@ class GateRevokeTests(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertIn("123-45-6789", body)
         self.assertIn("4111111111111111", body)
-        labels = headers.get("X-LocalDesk-DLP", "")
+        labels = headers.get("X-Wingman-DLP", "")
         self.assertIn("ssn", labels)
         self.assertIn("card", labels)
         audit = "".join(path.read_text() for path in (self.root / "audit").glob("*.jsonl"))
@@ -606,7 +606,7 @@ class AdminAndCliTests(unittest.TestCase):
         from lib.admin.agent import AgentError, AdminAgent
         from lib.sessions import SessionBook
 
-        root = Path("/tmp/localdesk-session-admin")
+        root = Path("/tmp/wingman-session-admin")
         if root.exists():
             shutil.rmtree(root)
         state = root / "state"
@@ -661,7 +661,7 @@ class AdminAndCliTests(unittest.TestCase):
         from lib.cli import main
         from lib.sessions import SessionBook
 
-        root = Path("/tmp/localdesk-session-cli")
+        root = Path("/tmp/wingman-session-cli")
         if root.exists():
             shutil.rmtree(root)
         root.mkdir()
@@ -670,31 +670,31 @@ class AdminAndCliTests(unittest.TestCase):
         book.record("staff-token", "ada@example.edu", device="Chrome on Linux", ip="10.1.2.3", now=stamp)
         env = {
             **os.environ,
-            "LOCALDESK_STATE_DIR": str(root),
-            "LOCALDESK_AUDIT_DIR": str(root / "audit"),
+            "WINGMAN_STATE_DIR": str(root),
+            "WINGMAN_AUDIT_DIR": str(root / "audit"),
             "SUDO_USER": "rootadmin",
         }
-        with patch("os.geteuid", return_value=1000), patch.object(sys, "argv", ["localdesk", "sessions", "list"]):
+        with patch("os.geteuid", return_value=1000), patch.object(sys, "argv", ["wingman", "sessions", "list"]):
             with self.assertRaises(SystemExit):
                 with patch.dict(os.environ, env, clear=False):
                     main()
         buf = StringIO()
-        with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["localdesk", "sessions", "list"]), patch.dict(os.environ, env, clear=False), patch("sys.stdout", buf):
+        with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["wingman", "sessions", "list"]), patch.dict(os.environ, env, clear=False), patch("sys.stdout", buf):
             main()
         listed = buf.getvalue()
         self.assertIn("ada@example.edu", listed)
         self.assertIn("Chrome on Linux", listed)
         self.assertIn("10.1.2.3", listed)
         self.assertNotIn("staff-token", listed)
-        with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["localdesk", "sessions", "revoke", "ada@example.edu", "--reason", "Lost laptop in the lobby"]), patch.dict(os.environ, env, clear=False):
+        with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["wingman", "sessions", "revoke", "ada@example.edu", "--reason", "Lost laptop in the lobby"]), patch.dict(os.environ, env, clear=False):
             main()
         self.assertEqual(book.accept("staff-token", datetime.now(timezone.utc), book.settings())[0], "revoked")
         book.record("other-token", "bea@example.edu", device="Firefox on Linux", ip="10.8.8.8", now=stamp)
-        with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["localdesk", "sessions", "revoke-all", "--reason", "End of term"]), patch.dict(os.environ, env, clear=False):
+        with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["wingman", "sessions", "revoke-all", "--reason", "End of term"]), patch.dict(os.environ, env, clear=False):
             with self.assertRaises(SystemExit):
                 main()
         self.assertEqual(book.accept("other-token", datetime.now(timezone.utc), book.settings())[0], "ok")
-        with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["localdesk", "sessions", "revoke-all", "--reason", "End of term", "--confirm", "sign out everyone"]), patch.dict(os.environ, env, clear=False):
+        with patch("os.geteuid", return_value=0), patch.object(sys, "argv", ["wingman", "sessions", "revoke-all", "--reason", "End of term", "--confirm", "sign out everyone"]), patch.dict(os.environ, env, clear=False):
             main()
         self.assertEqual(book.accept("other-token", datetime.now(timezone.utc), book.settings())[0], "revoked")
         audit = "".join(path.read_text() for path in (root / "audit").glob("*.jsonl"))
@@ -734,14 +734,14 @@ class AdminAndCliTests(unittest.TestCase):
             {},
         )
         self.assertEqual(env["JWT_EXPIRES_IN"], "12h")
-        self.assertEqual(env["LOCALDESK_IDLE_MINUTES"], "30")
-        self.assertEqual(env["LOCALDESK_GRACE_MINUTES"], "5")
+        self.assertEqual(env["WINGMAN_IDLE_MINUTES"], "30")
+        self.assertEqual(env["WINGMAN_GRACE_MINUTES"], "5")
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
         block = compose.split("\n  chat-gate:\n", 1)[1].split("\n  ingest:\n", 1)[0]
         self.assertIn("runtime", block)
         self.assertIn("/audit", block)
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("localdesk_0.2.11_amd64.deb", readme)
+        self.assertIn("wingman_0.2.12_amd64.deb", readme)
         self.assertIn('id="reauth-code"', html)
         self.assertNotIn("denied until they sign in again", readme)
 

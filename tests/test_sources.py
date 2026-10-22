@@ -79,7 +79,7 @@ class SourcesTests(unittest.TestCase):
                 "type": "smb",
                 "host": "files.example.edu",
                 "share": "Finance",
-                "username": "svc-localdesk",
+                "username": "svc-wingman",
                 "password": "s3cret-value",
                 "domain": "EXAMPLE",
                 "groups": "Finance",
@@ -204,6 +204,6 @@ class SourcesTests(unittest.TestCase):
         self.assertIn("admin.sources.save", text)
         self.assertNotIn("audit-secret", text)
         self.assertIn("[redacted]", text)
-        argv = smb_argv({"location": {"host": "files", "share": "Payroll"}}, "/mnt", "/etc/localdesk/secrets/sources/payroll.cifs")
+        argv = smb_argv({"location": {"host": "files", "share": "Payroll"}}, "/mnt", "/etc/wingman/secrets/sources/payroll.cifs")
         self.assertIn("ro,nosuid,nodev", " ".join(argv))
         self.assertEqual(graph_requests({"type": "onedrive", "location": {"user": "files@contoso.com"}}, {"tenant_id": "tenant"})[1]["method"], "GET")

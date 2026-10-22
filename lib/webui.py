@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from lib.compat import env_get
+
 import json
 import mimetypes
 import os
@@ -14,11 +16,11 @@ from pathlib import Path
 
 def _totp_for(email: str) -> str:
     """Authenticator code for the chat gate. Empty when this host has no secret yet."""
-    secrets = Path(os.environ.get("LOCALDESK_SECRETS", "/etc/localdesk/secrets"))
+    secrets = Path(env_get("WINGMAN_SECRETS", "/etc/wingman/secrets"))
     if not secrets.exists():
         return ""
     admin = os.environ.get("WEBUI_ADMIN_EMAIL", "")
-    env_path = Path(os.environ.get("LOCALDESK_ENV_FILE", "/etc/localdesk/env"))
+    env_path = Path(env_get("WINGMAN_ENV_FILE", "/etc/wingman/env"))
     if not admin and env_path.is_file():
         for line in env_path.read_text().splitlines():
             if line.startswith("WEBUI_ADMIN_EMAIL="):

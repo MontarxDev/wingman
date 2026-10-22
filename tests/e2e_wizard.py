@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Drive the installed setup wizard in a headless browser, then compare env rendering.
 
-The wizard and `localdesk install --config` both call lib.setup.apply. After the
-wizard finishes, rendering the saved answers again must match /etc/localdesk/env.
+The wizard and `wingman install --config` both call lib.setup.apply. After the
+wizard finishes, rendering the saved answers again must match /etc/wingman/env.
 """
 
 from __future__ import annotations
@@ -11,22 +11,22 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, "/opt/localdesk")
+sys.path.insert(0, "/opt/wingman")
 
 from lib.render_env import build_env, load_versions, parse_env
 from playwright.sync_api import sync_playwright
 
-URL_FILE = Path("/etc/localdesk/setup-url")
-CODE_FILE = Path("/etc/localdesk/setup-code")
+URL_FILE = Path("/etc/wingman/setup-url")
+CODE_FILE = Path("/etc/wingman/setup-code")
 SHOTS = Path("/opt/cursor/artifacts")
 ENTRA_TENANT = "72f988bf-86f1-41af-91ab-2d7cd011db47"
 ENTRA_CLIENT = "11111111-1111-1111-1111-111111111111"
 
 
 def assert_same_engine() -> None:
-    answers = json.loads(Path("/etc/localdesk/answers.json").read_text())
-    disk = parse_env(Path("/etc/localdesk/env").read_text())
-    again = build_env(answers, load_versions(Path("/opt/localdesk/VERSIONS")), disk)
+    answers = json.loads(Path("/etc/wingman/answers.json").read_text())
+    disk = parse_env(Path("/etc/wingman/env").read_text())
+    again = build_env(answers, load_versions(Path("/opt/wingman/VERSIONS")), disk)
     mismatched = [key for key in sorted(set(disk) | set(again)) if disk.get(key) != again.get(key)]
     if mismatched:
         raise SystemExit("Wizard environment does not match the shared installer: " + ", ".join(mismatched))
@@ -71,7 +71,7 @@ def main() -> None:
             raise SystemExit(f"Entra test did not report a result: {entra}")
         page.click('input[name="auth"][value="ldap"]')
         page.fill("#ldap-host", "127.0.0.1")
-        page.fill("#ldap-bind", "CN=localdesk,DC=example,DC=edu")
+        page.fill("#ldap-bind", "CN=wingman,DC=example,DC=edu")
         page.fill("#ldap-password", "unused")
         page.fill("#ldap-base", "DC=example,DC=edu")
         page.click("#test-ldap")

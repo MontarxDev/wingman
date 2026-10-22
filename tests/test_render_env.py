@@ -18,8 +18,8 @@ def versions():
 
 class RenderEnvTests(unittest.TestCase):
     def setUp(self):
-        os.environ.pop("LOCALDESK_E2E", None)
-        os.environ.pop("LOCALDESK_SKIP_FIREWALL", None)
+        os.environ.pop("WINGMAN_E2E", None)
+        os.environ.pop("WINGMAN_SKIP_FIREWALL", None)
 
     def test_quote_roundtrip_keeps_json(self):
         payload = json.dumps({"key": 'say "hello"', "dollar": "a$b"}, separators=(",", ":"))
@@ -32,7 +32,7 @@ class RenderEnvTests(unittest.TestCase):
             {"org_name": "Library", "admin_email": "admin@example.edu", "auth": "later", "groups": ["staff"]}
         )
         env = build_env(answers, versions(), {})
-        self.assertEqual(env["LOCALDESK_AUTH"], "local")
+        self.assertEqual(env["WINGMAN_AUTH"], "local")
         self.assertEqual(env["ENABLE_SIGNUP"], "false")
         self.assertEqual(env["ENABLE_OAUTH_SIGNUP"], "false")
         self.assertEqual(env["ENABLE_LDAP"], "false")
@@ -81,10 +81,10 @@ class RenderEnvTests(unittest.TestCase):
                 "ldap_host": "dc.example.edu",
                 "ldap_port": "636",
                 "ldap_use_tls": True,
-                "ldap_bind_dn": "CN=localdesk,DC=example,DC=edu",
+                "ldap_bind_dn": "CN=wingman,DC=example,DC=edu",
                 "ldap_bind_password": "bind-secret",
                 "ldap_search_base": "OU=Staff,DC=example,DC=edu",
-                "ldap_ca_cert": "/etc/localdesk/ldap-ca.crt",
+                "ldap_ca_cert": "/etc/wingman/ldap-ca.crt",
             }
         )
         env = build_env(answers, versions(), {})

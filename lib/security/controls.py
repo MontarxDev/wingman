@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
+from lib.compat import group_set, in_group
+
 DEFAULTS = {
     "luks_unlock": "tpm2",
     "offbox": "local",
@@ -59,7 +61,7 @@ def apply_security_defaults(answers: dict) -> dict:
 
 
 def load_simple_yaml(text: str) -> dict:
-    """The small subset LocalDesk writes: maps, scalars, and inline lists. No PyYAML."""
+    """The small subset Wingman writes: maps, scalars, and inline lists. No PyYAML."""
     root: dict = {}
     stack: list[tuple[int, dict]] = [(-1, root)]
     for raw in text.splitlines():
@@ -97,8 +99,8 @@ def load_simple_yaml(text: str) -> dict:
 
 def dump_policy(policy: dict) -> str:
     lines = [
-        f"users_group: {policy.get('users_group') or 'LocalDesk-Users'}",
-        f"admins_group: {policy.get('admins_group') or 'LocalDesk-Admins'}",
+        f"users_group: {policy.get('users_group') or 'Wingman-Users'}",
+        f"admins_group: {policy.get('admins_group') or 'Wingman-Admins'}",
         "knowledge:",
     ]
     knowledge = policy.get("knowledge") or {}
@@ -121,8 +123,8 @@ def load_policy(text: str) -> dict:
     if not isinstance(payload.get("knowledge"), dict):
         payload["knowledge"] = {}
     payload.setdefault("knowledge", {})
-    payload.setdefault("users_group", "LocalDesk-Users")
-    payload.setdefault("admins_group", "LocalDesk-Admins")
+    payload.setdefault("users_group", "Wingman-Users")
+    payload.setdefault("admins_group", "Wingman-Admins")
     return payload
 
 
@@ -130,20 +132,20 @@ def knowledge_allowed(policy: dict, name: str, groups: list[str]) -> bool:
     row = (policy.get("knowledge") or {}).get(name)
     if not row:
         return False
-    have = set(groups or [])
-    denied = set(row.get("deny_groups") or [])
-    allowed = set(row.get("allow_groups") or [])
+    have = group_set(groups)
+    denied = group_set(row.get("deny_groups") or [])
+    allowed = group_set(row.get("allow_groups") or [])
     if have & denied:
         return False
     return bool(have & allowed)
 
 
-def offboard_reason(user: dict, users_group: str = "LocalDesk-Users") -> str:
+def offboard_reason(user: dict, users_group: str = "Wingman-Users") -> str:
     if user.get("deleted"):
         return "deleted"
     if user.get("disabled"):
         return "disabled"
-    if users_group not in set(user.get("groups") or []):
+    if not in_group(user.get("groups") or [], users_group):
         return "removed-from-users"
     return ""
 
@@ -196,7 +198,7 @@ def on_dmcrypt(lsblk_text: str, path: str) -> bool:
     return False
 
 
-def luks_plan(mode: str, data_root: str = "/srv/localdesk") -> list[str]:
+def luks_plan(mode: str, data_root: str = "/srv/wingman") -> list[str]:
     if mode not in {"tpm2", "passphrase"}:
         raise ValueError("LUKS unlock must be tpm2 or passphrase")
     commands = [
@@ -207,7 +209,7 @@ def luks_plan(mode: str, data_root: str = "/srv/localdesk") -> list[str]:
     if mode == "tpm2":
         commands.append("systemd-cryptenroll --tpm2-device=auto --unlock-key-file=- " + data_root + ".img")
     else:
-        commands.append("cryptsetup luksOpen " + data_root + ".img localdesk")
+        commands.append("cryptsetup luksOpen " + data_root + ".img wingman")
     commands.append("Print the recovery key once, then do not log it again.")
     return commands
 
@@ -289,7 +291,7 @@ def cert_days_left(text: str, now: datetime) -> int | None:
     return (end - now).days
 
 
-def queue_alerts(path: Path, labels: list[str], actor: str = "localdesk") -> int:
+def queue_alerts(path: Path, labels: list[str], actor: str = "wingman") -> int:
     """Write alert labels to the local outbox. This does not open an SMTP socket."""
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -511,7 +513,7 @@ def write_lockdown(path: Path) -> None:
 
 def lockdown_commands() -> list[str]:
     return [
-        "write /etc/localdesk/lockdown",
+        "write /etc/wingman/lockdown",
         "leave audit logs in place",
         "do not apply iptables from a developer machine",
     ]
@@ -530,8 +532,8 @@ def new_advisories(payload: dict, known: set[str]) -> list[dict]:
 
 def access_policy_text(groups: list[str]) -> str:
     lines = [
-        "users_group: LocalDesk-Users",
-        "admins_group: LocalDesk-Admins",
+        "users_group: Wingman-Users",
+        "admins_group: Wingman-Admins",
         "knowledge:",
     ]
     if not groups:
@@ -546,7 +548,7 @@ def access_policy_text(groups: list[str]) -> str:
 
 def sshd_dropin(admin_cidr_note: str) -> str:
     return (
-        "# LocalDesk CIS-oriented SSH drop-in. Apply only on the office server.\n"
+        "# Wingman CIS-oriented SSH drop-in. Apply only on the office server.\n"
         "PermitRootLogin no\n"
         "PasswordAuthentication no\n"
         "KbdInteractiveAuthentication no\n"

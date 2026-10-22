@@ -1,4 +1,4 @@
-"""Chat sessions shared by the gate, the admin console, and the localdesk CLI.
+"""Chat sessions shared by the gate, the admin console, and the wingman CLI.
 
 The bearer token is stored only as a hash. Every read takes the file lock, so a
 revoke from another process is visible on the next request.

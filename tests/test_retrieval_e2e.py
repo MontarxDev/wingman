@@ -217,7 +217,7 @@ def _call(port: int, method: str, path: str, payload=None, token: str = "") -> t
 
 class RetrievalGateTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.root = Path("/tmp/localdesk-retrieval-e2e")
+        self.root = Path("/tmp/wingman-retrieval-e2e")
         if self.root.exists():
             shutil.rmtree(self.root)
         secrets = self.root / "secrets"
@@ -229,8 +229,8 @@ class RetrievalGateTests(unittest.TestCase):
         (self.root / "membership.json").write_text("{}\n")
         self.staff_secret = enroll_totp(secrets, "staff.user@example.edu")
         self.finance_secret = enroll_totp(secrets, "finance.user@example.edu")
-        os.environ["LOCALDESK_ACCESS"] = str(self.root / "access.yaml")
-        os.environ["LOCALDESK_CATALOG"] = str(self.root / "retrieval-catalog.json")
+        os.environ["WINGMAN_ACCESS"] = str(self.root / "access.yaml")
+        os.environ["WINGMAN_CATALOG"] = str(self.root / "retrieval-catalog.json")
         self.logs: list[str] = []
         upstream, self.up_port = _start(
             _Upstream,
@@ -273,8 +273,8 @@ class RetrievalGateTests(unittest.TestCase):
         self.gate_server.server_close()
         self.upstream.shutdown()
         self.upstream.server_close()
-        os.environ.pop("LOCALDESK_ACCESS", None)
-        os.environ.pop("LOCALDESK_CATALOG", None)
+        os.environ.pop("WINGMAN_ACCESS", None)
+        os.environ.pop("WINGMAN_CATALOG", None)
         shutil.rmtree(self.root, ignore_errors=True)
 
     def _signin(self, email: str, secret: str, totp: str | None = None) -> tuple[int, str]:
@@ -468,7 +468,7 @@ class MfaConfigTests(unittest.TestCase):
 
         versions = load_versions(ROOT / "VERSIONS")
         local = build_env(normalize({"admin_email": "a@example.edu", "groups": ["staff"], "auth": "later"}), versions, {})
-        self.assertEqual(local["LOCALDESK_MFA"], "totp")
+        self.assertEqual(local["WINGMAN_MFA"], "totp")
         entra = build_env(
             normalize(
                 {
@@ -483,7 +483,7 @@ class MfaConfigTests(unittest.TestCase):
             versions,
             {},
         )
-        self.assertEqual(entra["LOCALDESK_MFA"], "entra")
+        self.assertEqual(entra["WINGMAN_MFA"], "entra")
         self.assertEqual(entra["ENABLE_OAUTH_ID_TOKEN_COOKIE"], "true")
         self.assertEqual(entra["ENABLE_PERSISTENT_CONFIG"], "false")
         forced = build_env(
@@ -491,7 +491,7 @@ class MfaConfigTests(unittest.TestCase):
             versions,
             {},
         )
-        self.assertEqual(forced["LOCALDESK_MFA"], "totp")
+        self.assertEqual(forced["WINGMAN_MFA"], "totp")
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
         self.assertIn("chat-gate:", compose)
         self.assertNotIn("docker.sock", compose)

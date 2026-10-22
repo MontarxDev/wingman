@@ -79,7 +79,7 @@ def membership_edits(
 def reconcile_membership(current: set[str], idp: set[str], managed: set[str]) -> set[str]:
     """Directory sync result.
 
-    Groups LocalDesk does not manage are left as they are. Managed groups are
+    Groups Wingman does not manage are left as they are. Managed groups are
     replaced by the identity-provider list. An empty provider list removes
     every managed group, which is the "removed from the last AD group" case
     Open WebUI itself skips when a login token contains no groups.

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="/opt/wingman"
+if [[ ! -f "${ROOT}/lib/setup.py" ]]; then
+  ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
+
+promote_wingman_env() {
+  local key suffix new
+  while IFS= read -r key; do
+    case "${key}" in
+      LOCALDESK_*)
+        suffix="${key#LOCALDESK_}"
+        new="WINGMAN_${suffix}"
+        if [[ -z "${!new:-}" ]]; then
+          printf 'warning: %s is deprecated; set %s instead\n' "${key}" "${new}" >&2
+          export "${new}=${!key}"
+        fi
+        ;;
+    esac
+  done < <(compgen -e)
+}
+promote_wingman_env
+
+export WINGMAN_ROOT="${WINGMAN_ROOT:-${ROOT}}"
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+exec python3 -m lib.cli "$@"

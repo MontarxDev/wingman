@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Watch /srv/localdesk/shared/<group> and index files into that group's knowledge base.
+"""Watch /srv/wingman/shared/<group> and index files into that group's knowledge base.
 
 The knowledge base is readable only by the matching Open WebUI group. A folder
 never becomes visible to everyone unless the group name is listed in
-LOCALDESK_PUBLIC_GROUPS.
+WINGMAN_PUBLIC_GROUPS.
 """
 
 from __future__ import annotations
@@ -17,15 +17,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from lib.compat import env_get
+
 from lib.access import assert_private, grants_for_groups, group_grants, is_public_grant, public_grants
 from lib.security.malware import IngestBlocked, clam_scan, gate, interpret_clam
 from lib.webui import WebUI, WebUIError, citation_filename
 
-SHARED = Path(os.environ.get("LOCALDESK_SHARED", "/shared"))
-SOURCES = Path(os.environ.get("LOCALDESK_SOURCES", "/sources"))
-STATE_PATH = Path(os.environ.get("LOCALDESK_INGEST_STATE", "/state/ingested.json"))
-INTERVAL = int(os.environ.get("LOCALDESK_INGEST_INTERVAL", "15"))
-BASE = os.environ.get("LOCALDESK_WEBUI_INTERNAL", "http://open-webui:8080")
+SHARED = Path(env_get("WINGMAN_SHARED", "/shared"))
+SOURCES = Path(env_get("WINGMAN_SOURCES", "/sources"))
+STATE_PATH = Path(env_get("WINGMAN_INGEST_STATE", "/state/ingested.json"))
+INTERVAL = int(env_get("WINGMAN_INGEST_INTERVAL", "15"))
+BASE = env_get("WINGMAN_WEBUI_INTERNAL", "http://open-webui:8080")
 
 
 def load_state() -> dict:
@@ -42,7 +44,7 @@ def save_state(state: dict) -> None:
 
 
 def public_names() -> set[str]:
-    return {part.strip() for part in os.environ.get("LOCALDESK_PUBLIC_GROUPS", "").split(",") if part.strip()}
+    return {part.strip() for part in env_get("WINGMAN_PUBLIC_GROUPS", "").split(",") if part.strip()}
 
 
 def file_id(payload: dict) -> str:
@@ -99,7 +101,7 @@ def ensure_knowledge(client: WebUI, group: dict) -> dict:
         "/api/v1/knowledge/create",
         {
             "name": name,
-            "description": f"Files dropped in /srv/localdesk/shared/{name}",
+            "description": f"Files dropped in /srv/wingman/shared/{name}",
             "access_grants": grants,
         },
     )
@@ -108,7 +110,7 @@ def ensure_knowledge(client: WebUI, group: dict) -> dict:
 
 
 def _note_catalog(document: dict) -> None:
-    raw = os.environ.get("LOCALDESK_CATALOG", "")
+    raw = env_get("WINGMAN_CATALOG", "")
     if not raw:
         return
     from lib.retrieval import remember
@@ -271,7 +273,7 @@ def scan_once(client: WebUI, state: dict) -> None:
 def main() -> None:
     email = os.environ["WEBUI_ADMIN_EMAIL"]
     password = os.environ["WEBUI_ADMIN_PASSWORD"]
-    token_path = Path(os.environ.get("LOCALDESK_WEBUI_TOKEN", "/state/webui-token"))
+    token_path = Path(env_get("WINGMAN_WEBUI_TOKEN", "/state/webui-token"))
     client = WebUI(BASE, email, password, token_path=token_path)
     state = load_state()
     while True:

@@ -2,7 +2,7 @@
 Description=Nightly encrypted backup
 
 [Timer]
-Unit=localdesk-job@backup.service
+Unit=wingman-job@backup.service
 OnCalendar=*-*-* 02:30:00
 Persistent=true
 

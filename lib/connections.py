@@ -122,7 +122,7 @@ def refuse(url: str) -> str:
     if "@latest" in lowered:
         raise ConnectionError("A floating @latest address is refused.")
     if "mcpo" in lowered:
-        raise ConnectionError("mcpo is refused. LocalDesk does not proxy MCP through it.")
+        raise ConnectionError("mcpo is refused. Wingman does not proxy MCP through it.")
     try:
         host = _hostname(text)
     except ConnectionError:
@@ -133,7 +133,7 @@ def refuse(url: str) -> str:
     if "hubspot" in host and host != "mcp.hubspot.com":
         raise ConnectionError("HubSpot's developer MCP is refused. The catalog uses the CRM server only.")
     if host not in _approved_hosts() and not _salesforce_host(host):
-        raise ConnectionError("That server is not in the LocalDesk catalog.")
+        raise ConnectionError("That server is not in the Wingman catalog.")
     return ""
 
 
@@ -151,7 +151,7 @@ def resolve(product: str, org_url: str = "") -> dict:
     """The stored address is the catalog pin. A caller-supplied address is used only for Salesforce."""
     name = (product or "").strip().lower()
     if any(mark in name for mark in ("@latest", "mcpo")):
-        raise ConnectionError("That app is not in the LocalDesk catalog.")
+        raise ConnectionError("That app is not in the Wingman catalog.")
     if name == "salesforce":
         refuse(org_url)
         host = _hostname(org_url)
@@ -169,7 +169,7 @@ def resolve(product: str, org_url: str = "") -> dict:
     for item in catalog():
         if item["id"] == name and item["url"]:
             return dict(item)
-    raise ConnectionError("That app is not in the LocalDesk catalog.")
+    raise ConnectionError("That app is not in the Wingman catalog.")
 
 
 def _groups(value) -> list[str]:
@@ -338,6 +338,7 @@ class ConnectionBook:
         except OSError:
             pass
         nonce = os.urandom(12)
+        # The associated data stays localdesk-connection so tokens saved before the rename still open.
         blob = nonce + AESGCM(self._key()).encrypt(nonce, token.encode(), b"localdesk-connection")
         path = self.secret_dir / f"{_file_id(ident)}.bin"
         path.write_bytes(blob)

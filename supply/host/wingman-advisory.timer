@@ -1,10 +1,10 @@
 [Unit]
-Description=Daily refresh of the LocalDesk egress allowlist
+Description=Daily advisory check
 
 [Timer]
+Unit=wingman-job@advisory.service
 OnCalendar=daily
 Persistent=true
-RandomizedDelaySec=30m
 
 [Install]
 WantedBy=timers.target

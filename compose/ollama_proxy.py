@@ -9,14 +9,16 @@ before it reaches Ollama. Create, push, delete, and blob uploads stay closed.
 
 from __future__ import annotations
 
+from lib.compat import env_get
+
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 import http.client
 
-UPSTREAM = os.environ.get("LOCALDESK_OLLAMA_UPSTREAM", "http://ollama:11434")
-LISTEN = os.environ.get("LOCALDESK_OLLAMA_PROXY_LISTEN", "0.0.0.0:11434")
+UPSTREAM = env_get("WINGMAN_OLLAMA_UPSTREAM", "http://ollama:11434")
+LISTEN = env_get("WINGMAN_OLLAMA_PROXY_LISTEN", "0.0.0.0:11434")
 BLOCK_MESSAGE = (
     "Model create, push, and delete are closed. The installer is the only way to download a model."
 )

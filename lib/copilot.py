@@ -6,6 +6,8 @@ existing per-user connector. This process only plans them and refuses send.
 
 from __future__ import annotations
 
+from lib.compat import env_get
+
 import base64
 import csv
 import io
@@ -119,7 +121,7 @@ def _require(policy: dict, groups: list[str], feature: str) -> None:
 
 
 def retention_days(value: str | None = None) -> str:
-    days = (value if value is not None else os.environ.get("LOCALDESK_CHAT_RETENTION_DAYS", "365")).strip()
+    days = (value if value is not None else env_get("WINGMAN_CHAT_RETENTION_DAYS", "365")).strip()
     if days not in {"30", "90", "365", "never"}:
         return "365"
     return days
@@ -136,7 +138,7 @@ def speed_estimate(gpu: bool) -> str:
 
 
 def _gpu_present() -> bool:
-    if os.environ.get("LOCALDESK_GPU", "").strip() in {"1", "true"}:
+    if env_get("WINGMAN_GPU", "").strip() in {"1", "true"}:
         return True
     return Path("/dev/nvidia0").exists()
 
@@ -245,7 +247,7 @@ def _library_office(path: Path, kind: str, title: str, lines: list[str], templat
         from docx import Document
 
         document = Document(str(template)) if template else Document()
-        heading = document.add_heading(title or "LocalDesk", level=1)
+        heading = document.add_heading(title or "Wingman", level=1)
         if accent and heading.runs:
             try:
                 from docx.shared import RGBColor
@@ -262,7 +264,7 @@ def _library_office(path: Path, kind: str, title: str, lines: list[str], templat
 
         book = load_workbook(template) if template else Workbook()
         sheet = book.active
-        sheet["A1"] = title or "LocalDesk"
+        sheet["A1"] = title or "Wingman"
         for index, line in enumerate(lines, start=2):
             sheet.cell(index, 1, line)
         book.save(path)
@@ -274,7 +276,7 @@ def _library_office(path: Path, kind: str, title: str, lines: list[str], templat
         layout = deck.slide_layouts[0]
         slide = deck.slides.add_slide(layout)
         if slide.shapes.title is not None:
-            slide.shapes.title.text = title or "LocalDesk"
+            slide.shapes.title.text = title or "Wingman"
         text = "\n".join(lines)
         placed = False
         for shape in slide.placeholders:
@@ -298,7 +300,7 @@ def _xml(text: str) -> str:
 
 def _fallback_office(path: Path, kind: str, title: str, lines: list[str], accent: str = "") -> str:
     """Stdlib Open XML used when the slim chat image does not have the pinned libraries."""
-    rows = [title or "LocalDesk", *lines]
+    rows = [title or "Wingman", *lines]
     color = accent.lstrip("#") if len(accent) == 7 and accent.startswith("#") else ""
     if kind == "docx":
         paragraphs = []
@@ -353,7 +355,7 @@ def _fallback_office(path: Path, kind: str, title: str, lines: list[str], accent
                 '<?xml version="1.0" encoding="UTF-8"?>'
                 '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
                 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-                '<sheets><sheet name="LocalDesk" sheetId="1" r:id="rId1"/></sheets></workbook>'
+                '<sheets><sheet name="Wingman" sheetId="1" r:id="rId1"/></sheets></workbook>'
             ),
             "xl/_rels/workbook.xml.rels": (
                 '<?xml version="1.0" encoding="UTF-8"?>'
@@ -410,12 +412,12 @@ def _fallback_office(path: Path, kind: str, title: str, lines: list[str], accent
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, text in parts.items():
             archive.writestr(name, text)
-    return "localdesk-ooxml"
+    return "wingman-ooxml"
 
 
 def write_pdf(path: Path, title: str, lines: list[str], accent: str = "") -> None:
     """A text-only PDF 1.4. No JavaScript, no embedded files, and no external addresses."""
-    rows = [title or "LocalDesk", *lines] or [" "]
+    rows = [title or "Wingman", *lines] or [" "]
     chunks = [rows[index : index + 40] for index in range(0, len(rows), 40)]
     objects: list[bytes] = []
 
@@ -499,7 +501,7 @@ def create_office(
     template = _template(runtime, groups, kind) if kind != "pdf" else None
     if template is None:
         lines.extend(document_notes(brand))
-    title = title or str(brand.get("assistant_name") or brand.get("organization_name") or "LocalDesk")
+    title = title or str(brand.get("assistant_name") or brand.get("organization_name") or "Wingman")
     ident = _new_id(now)
     folder = runtime / "copilot" / "files"
     folder.mkdir(parents=True, exist_ok=True)
@@ -519,7 +521,7 @@ def create_office(
     _scan(path, owner)
     meta = {
         "id": ident,
-        "name": f"{(title or 'localdesk').strip() or 'localdesk'}.{kind}",
+        "name": f"{(title or 'wingman').strip() or 'wingman'}.{kind}",
         "owner": owner,
         "kind": kind,
         "created": now.astimezone(timezone.utc).isoformat(),
@@ -533,7 +535,7 @@ def create_office(
         "id": ident,
         "name": meta["name"],
         "kind": kind,
-        "download": f"/api/localdesk/copilot/file/{ident}",
+        "download": f"/api/wingman/copilot/file/{ident}",
         "skipped": skipped,
         "scanned": "ok",
         "generator": generator,
@@ -616,7 +618,7 @@ def create_meeting(
     }
     _write_meta(folder / f"{ident}.json", record)
     public = {key: value for key, value in record.items() if key != "path"}
-    public["download"] = f"/api/localdesk/copilot/file/{ident}"
+    public["download"] = f"/api/wingman/copilot/file/{ident}"
     public["scanned"] = "ok"
     return public
 
@@ -629,7 +631,7 @@ def _same_mailbox(user_email: str, mailbox: str) -> None:
 def _refuse_send(action: str) -> None:
     lowered = (action or "").strip().lower()
     if lowered in SEND_ACTIONS or "send" in lowered:
-        raise CopilotError("Mail is never sent from LocalDesk.")
+        raise CopilotError("Mail is never sent from Wingman.")
 
 
 def find_meeting_times(events: list[dict], now: datetime, duration_minutes: int = 30) -> list[dict]:
@@ -731,7 +733,7 @@ def mail_help(
         "scopes": "Mail.ReadWrite Calendars.Read Files.Read User.Read" if outlook else "Mail.Read Calendars.Read Files.Read User.Read",
     }
     if "Mail.Send" in record["scopes"]:
-        raise CopilotError("Mail.Send is not a LocalDesk scope.")
+        raise CopilotError("Mail.Send is not a Wingman scope.")
     _write_meta(folder / f"{ident}.json", record)
     return {
         "id": ident,
@@ -811,8 +813,8 @@ def analyze(
     return {
         "id": ident,
         "answer": answer,
-        "download": f"/api/localdesk/copilot/file/{ident}",
-        "chart": f"/api/localdesk/copilot/file/{ident}?part=chart",
+        "download": f"/api/wingman/copilot/file/{ident}",
+        "chart": f"/api/wingman/copilot/file/{ident}?part=chart",
         "code": ANALYSIS_SCRIPT if show_code else "",
         "scanned": "ok",
         "local": True,

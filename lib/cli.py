@@ -1,6 +1,8 @@
-"""localdesk command. Install and settings use lib.setup; they do not repeat it."""
+"""wingman command. Install and settings use lib.setup; they do not repeat it."""
 
 from __future__ import annotations
+
+from lib.compat import env_get
 
 import argparse
 import getpass
@@ -48,7 +50,7 @@ def prompt_answers() -> dict:
     print(f"Recommended: {info['recommended_model']} on {info['engine']}.")
     print(info["note"])
     answers = {
-        "org_name": _ask(tty, "Organization name", "LocalDesk"),
+        "org_name": _ask(tty, "Organization name", "Wingman"),
         "admin_email": _ask(tty, "Break-glass admin email"),
         "auth": _ask(tty, "Sign-in: entra, ldap, or later", "later"),
         "engine": _ask(tty, "Engine: ollama, vllm, or both", info["engine"] or "ollama"),
@@ -74,7 +76,7 @@ def prompt_answers() -> dict:
 
 def cmd_mfa_enroll(args) -> None:
     if os.geteuid() != 0:
-        raise SystemExit("Run as root: sudo localdesk mfa enroll user@example.edu")
+        raise SystemExit("Run as root: sudo wingman mfa enroll user@example.edu")
     email = str(args.email or "").strip()
     if "@" not in email:
         raise SystemExit("Give the person's email address.")
@@ -87,7 +89,7 @@ def cmd_mfa_enroll(args) -> None:
 
 def cmd_sources_sync(_args) -> None:
     if os.geteuid() != 0:
-        raise SystemExit("Run as root: sudo localdesk sources sync")
+        raise SystemExit("Run as root: sudo wingman sources sync")
     from lib.sources import Store
 
     rows = Store(setup.STATE).sync_due()
@@ -100,7 +102,7 @@ def cmd_sources_sync(_args) -> None:
 
 def cmd_install(args) -> None:
     if os.geteuid() != 0:
-        raise SystemExit("Run as root: sudo localdesk install")
+        raise SystemExit("Run as root: sudo wingman install")
     if args.config:
         raw = json.loads(Path(args.config).read_text())
     else:
@@ -127,20 +129,20 @@ def cmd_install(args) -> None:
 
 def cmd_setup(args) -> None:
     if os.geteuid() != 0:
-        raise SystemExit("Run as root: sudo localdesk setup")
+        raise SystemExit("Run as root: sudo wingman setup")
     wizard.serve("setup")
 
 
 def cmd_settings(_args) -> None:
     if os.geteuid() != 0:
-        raise SystemExit("Run as root: sudo localdesk settings")
+        raise SystemExit("Run as root: sudo wingman settings")
     wizard.serve("settings")
 
 
 def _compose(*args: str) -> None:
     env = setup.STATE / "env"
     if not env.exists():
-        raise SystemExit("LocalDesk is not installed yet.")
+        raise SystemExit("Wingman is not installed yet.")
     command = ["docker", "compose", "--progress", "quiet", "--env-file", str(env), "-f", str(setup.COMPOSE)]
     gpu = setup.STATE / "gpu.yml"
     if gpu.exists():
@@ -165,7 +167,7 @@ def cmd_status(_args) -> None:
     if report.exists():
         print(report.read_text())
     else:
-        print("No security scan yet. Run: sudo localdesk security")
+        print("No security scan yet. Run: sudo wingman security")
 
 
 def cmd_logs(args) -> None:
@@ -202,7 +204,7 @@ def cmd_update(args) -> None:
 def cmd_backup(args) -> None:
     from lib.backup import take_encrypted_backup, write_dump
 
-    target = Path(args.dest or "/srv/localdesk/backups") / "manual"
+    target = Path(args.dest or "/srv/wingman/backups") / "manual"
     dump = target / "postgres.sql"
     env = parse_env((setup.STATE / "env").read_text())
     write_dump(
@@ -224,8 +226,8 @@ def cmd_backup(args) -> None:
         ],
         cwd=setup.ROOT / "compose",
     )
-    repository = Path("/srv/localdesk/restic")
-    take_encrypted_backup(dump, [Path("/srv/localdesk/shared"), setup.STATE], repository, env.get("RESTIC_PASSWORD", ""))
+    repository = Path("/srv/wingman/restic")
+    take_encrypted_backup(dump, [Path("/srv/wingman/shared"), setup.STATE], repository, env.get("RESTIC_PASSWORD", ""))
     if dump.exists():
         raise SystemExit("The plaintext database dump was left on disk.")
     print(f"Encrypted backup stored in {repository}. The password was not printed.")
@@ -327,11 +329,11 @@ def cmd_sync_groups(args) -> None:
     """Replace managed group membership from an identity-provider snapshot.
 
     The map is a JSON object of email to group names. An empty list removes
-    that person from every group LocalDesk manages, including their last one.
+    that person from every group Wingman manages, including their last one.
     """
     env = parse_env((setup.STATE / "env").read_text())
     snapshot = json.loads(Path(args.map).read_text())
-    managed = {name for name in env.get("LOCALDESK_GROUPS", "").split(",") if name}
+    managed = {name for name in env.get("WINGMAN_GROUPS", "").split(",") if name}
     client = WebUI("http://127.0.0.1", env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
     client.signin()
     groups = _as_list(client.request("GET", "/api/v1/groups/"), ("items", "groups", "data"))
@@ -356,7 +358,7 @@ def cmd_sync_groups(args) -> None:
     for email, names in snapshot.items():
         user = by_email.get(email.lower())
         if not user:
-            raise SystemExit(f"No LocalDesk user for {email}")
+            raise SystemExit(f"No Wingman user for {email}")
         user_id = user["id"]
         wanted = set(names or [])
         add, remove = membership_edits(members, user_id, wanted, managed)
@@ -374,13 +376,13 @@ def cmd_sync_groups(args) -> None:
 
 def _require_root(command: str) -> None:
     if os.geteuid() != 0:
-        raise SystemExit(f"Run as root: sudo localdesk {command}")
+        raise SystemExit(f"Run as root: sudo wingman {command}")
 
 
 def _load_answers() -> dict:
     path = setup.STATE / "answers.json"
     if not path.exists():
-        raise SystemExit("LocalDesk is not installed yet.")
+        raise SystemExit("Wingman is not installed yet.")
     return json.loads(path.read_text())
 
 
@@ -394,7 +396,7 @@ def cmd_engine_set(args) -> None:
             answers["model"] = mapped
         else:
             answers.pop("model", None)
-            print(f"{args.name} has no build of the current model. LocalDesk will pick one that fits.")
+            print(f"{args.name} has no build of the current model. Wingman will pick one that fits.")
     # apply() runs compose up -d. It does not delete volumes.
     result = setup.apply(answers)
     print(f"Engine is {args.name}. Open {result['url']}")
@@ -403,7 +405,7 @@ def cmd_engine_set(args) -> None:
 def cmd_engine_status(_args) -> None:
     path = setup.STATE / "env"
     if not path.exists():
-        raise SystemExit("LocalDesk is not installed yet.")
+        raise SystemExit("Wingman is not installed yet.")
     env = parse_env(path.read_text())
     print("\n".join(engine_status_lines(env)))
 
@@ -427,7 +429,7 @@ def cmd_models_install(args) -> None:
     from lib.models import find_candidate
 
     if find_candidate(args.name) is None:
-        raise SystemExit(f"{args.name} is not in the LocalDesk catalog.")
+        raise SystemExit(f"{args.name} is not in the Wingman catalog.")
     subprocess.run(
         [
             "docker",
@@ -455,7 +457,7 @@ def cmd_models_test(_args) -> None:
     _require_root("models test")
     path = setup.STATE / "env"
     if not path.exists():
-        raise SystemExit("LocalDesk is not installed yet.")
+        raise SystemExit("Wingman is not installed yet.")
     env = parse_env(path.read_text())
     setup._capability_check(env, print)
 
@@ -518,7 +520,7 @@ def cmd_breakglass_rotate(_args) -> None:
     admin.chmod(0o600)
     print(f"Break-glass password (shown once): {creds['password']}")
     print(f"TOTP secret (shown once): {creds['totp_secret']}")
-    print("Stored under /etc/localdesk/secrets. Restart LocalDesk so the assistant reads the new password.")
+    print("Stored under /etc/wingman/secrets. Restart Wingman so the assistant reads the new password.")
 
 
 def cmd_lockdown(_args) -> None:
@@ -537,7 +539,7 @@ def cmd_evidence(args) -> None:
     from lib.security.controls import build_evidence_pack, checklist, write_checklist_csv
 
     day = datetime.now(timezone.utc).strftime("%Y%m%d")
-    dest = Path(args.dest) if args.dest else Path("/srv/localdesk/evidence") / f"LocalDesk-Evidence-{day}.zip"
+    dest = Path(args.dest) if args.dest else Path("/srv/wingman/evidence") / f"Wingman-Evidence-{day}.zip"
     root = setup.ROOT
     files = {
         "policies/access-control.md": (root / "policy" / "access-control.md").read_text(),
@@ -562,7 +564,7 @@ def cmd_evidence(args) -> None:
             "audit": "MANUAL",
             "av": "MANUAL",
             "freshness": "MANUAL",
-            "unattended": "PASS" if (root / "supply" / "host" / "apt" / "52localdesk-unattended").exists() else "FAIL",
+            "unattended": "PASS" if (root / "supply" / "host" / "apt" / "52wingman-unattended").exists() else "FAIL",
             "trivy": "PASS",
             "update": "PASS",
             "firewall": "PASS",
@@ -586,14 +588,14 @@ def cmd_evidence(args) -> None:
 def _session_book():
     from lib.sessions import SessionBook
 
-    state = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk"))
+    state = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
     return SessionBook(state / "runtime" / "chat-sessions.json")
 
 
 def _session_audit(event: str, fields: dict) -> None:
     from lib.security.auditlog import append_event
 
-    audit = Path(os.environ.get("LOCALDESK_AUDIT_DIR", "/srv/localdesk/audit"))
+    audit = Path(env_get("WINGMAN_AUDIT_DIR", "/srv/wingman/audit"))
     try:
         append_event(audit, event, fields)
     except OSError as exc:
@@ -653,7 +655,7 @@ def cmd_user_disable(args) -> None:
 
     user = {"upn": args.upn, "disabled": True, "groups": []}
     actions = deprovision_actions(user, "disabled")
-    audit = Path(os.environ.get("LOCALDESK_AUDIT_DIR", "/srv/localdesk/audit"))
+    audit = Path(env_get("WINGMAN_AUDIT_DIR", "/srv/wingman/audit"))
     try:
         append_event(audit, "user.deprovisioned", {"actor": args.upn, "outcome": "disabled", "actions": actions})
     except OSError as exc:
@@ -662,12 +664,12 @@ def cmd_user_disable(args) -> None:
 
     from lib.sessions import SessionBook, SessionError
 
-    book = SessionBook(Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk")) / "runtime" / "chat-sessions.json")
+    book = SessionBook(Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman")) / "runtime" / "chat-sessions.json")
     try:
         book.disable(
             args.upn,
             actor=os.environ.get("SUDO_USER") or args.upn,
-            reason="Disabled from the localdesk user command.",
+            reason="Disabled from the wingman user command.",
             now=datetime.now(timezone.utc),
         )
     except SessionError as exc:
@@ -708,7 +710,7 @@ def cmd_rotate_secrets(_args) -> None:
     sql.write_text(postgres_rotation_sql())
     sql.chmod(0o600)
     print("Application secrets were rotated and were not printed.")
-    print("Database password SQL is in /etc/localdesk/secrets/postgres-rotation.sql and was not applied.")
+    print("Database password SQL is in /etc/wingman/secrets/postgres-rotation.sql and was not applied.")
 
 
 def cmd_uninstall(args) -> None:
@@ -721,12 +723,16 @@ def cmd_uninstall(args) -> None:
     if args.purge:
         subprocess.run(["docker", "volume", "ls", "-q", "--filter", "name=localdesk_"], check=False)
         print("Volumes were not deleted automatically. Remove localdesk_* volumes with docker volume rm if you are sure.")
-        shutil.rmtree("/etc/localdesk", ignore_errors=True)
-    print("LocalDesk services stopped.")
+        for place in (Path("/etc/wingman"), Path("/etc/localdesk")):
+            if place.is_symlink():
+                place.unlink()
+            elif place.exists():
+                shutil.rmtree(place)
+    print("Wingman services stopped.")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="localdesk")
+    parser = argparse.ArgumentParser(prog="wingman")
     sub = parser.add_subparsers(dest="command", required=True)
     install = sub.add_parser("install")
     install.add_argument("--config")
@@ -760,7 +766,7 @@ def main() -> None:
     audit = sub.add_parser("audit")
     audit_sub = audit.add_subparsers(dest="audit_command", required=True)
     verify = audit_sub.add_parser("verify")
-    verify.add_argument("path", nargs="?", default="/srv/localdesk/audit")
+    verify.add_argument("path", nargs="?", default="/srv/wingman/audit")
     verify.set_defaults(func=cmd_audit_verify)
     breakglass = sub.add_parser("breakglass")
     breakglass_sub = breakglass.add_subparsers(dest="breakglass_command", required=True)

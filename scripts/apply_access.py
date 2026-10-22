@@ -13,6 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from lib.compat import env_get
+
 from lib.access import grants_for_groups
 from lib.render_env import format_env, parse_env
 from lib.webui import WebUI, WebUIError
@@ -52,7 +54,7 @@ def as_groups(payload) -> list[dict]:
 
 
 def rewrite_tool_grants(env: dict, by_name: dict[str, str]) -> bool:
-    names = [name for name in env.get("LOCALDESK_TOOL_GROUPS", "").split(",") if name]
+    names = [name for name in env.get("WINGMAN_TOOL_GROUPS", "").split(",") if name]
     grants = grants_for_groups([by_name[name] for name in names if name in by_name])
     changed = False
     terminal = json.loads(env.get("TERMINAL_SERVER_CONNECTIONS") or "[]")
@@ -73,20 +75,20 @@ def rewrite_tool_grants(env: dict, by_name: dict[str, str]) -> bool:
 
 
 def restart_webui(env_path: Path) -> None:
-    root = Path(os.environ.get("LOCALDESK_ROOT", "/opt/localdesk"))
+    root = Path(env_get("WINGMAN_ROOT", "/opt/wingman"))
     compose = root / "compose" / "docker-compose.yml"
     command = ["docker", "compose", "--env-file", str(env_path), "-f", str(compose), "up", "-d", "open-webui"]
     subprocess.run(command, check=True, cwd=root / "compose")
 
 
 def main() -> None:
-    env_path = Path(os.environ.get("LOCALDESK_ENV", "/etc/localdesk/env"))
+    env_path = Path(env_get("WINGMAN_ENV", "/etc/wingman/env"))
     env = parse_env(env_path.read_text())
-    base = os.environ.get("LOCALDESK_WEBUI", "http://127.0.0.1")
+    base = env_get("WINGMAN_WEBUI", "http://127.0.0.1")
     client = WebUI(base, env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
     sign_in(client)
-    wanted = [name for name in env.get("LOCALDESK_MODEL_GROUPS", "").split(",") if name]
-    tool_names = [name for name in env.get("LOCALDESK_TOOL_GROUPS", "").split(",") if name]
+    wanted = [name for name in env.get("WINGMAN_MODEL_GROUPS", "").split(",") if name]
+    tool_names = [name for name in env.get("WINGMAN_TOOL_GROUPS", "").split(",") if name]
     groups = as_groups(client.request("GET", "/api/v1/groups/"))
     by_name = {group["name"]: group["id"] for group in groups}
     for name in [item for item in wanted + tool_names if item not in by_name]:
@@ -98,7 +100,7 @@ def main() -> None:
         by_name[name] = created["id"]
     grants = grants_for_groups([by_name[name] for name in wanted])
     targets = model_ids(base, client.token)
-    preferred = env.get("LOCALDESK_MODEL", "")
+    preferred = env.get("WINGMAN_MODEL", "")
     if preferred and preferred not in targets and f"{preferred}:latest" not in targets:
         targets.append(preferred)
     for model_id in targets:

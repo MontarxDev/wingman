@@ -39,6 +39,7 @@ from lib.security.controls import (
     write_checklist_csv,
 )
 from lib.security.malware import IngestBlocked, gate, signature_status
+from lib.compat import expand_groups
 from lib.skills import SKILL_APPROVER_GROUP, SkillError, approver_groups as skill_approver_groups
 from lib.skills import decide as skill_decide
 from lib.skills import get_approvers as skill_get_approvers
@@ -49,9 +50,9 @@ from lib.skills import read_notices, revoke as skill_revoke
 from lib.skills import set_approvers as skill_set_approvers
 from lib.skills import write_notice
 
-ADMIN_GROUP = "LocalDesk-Admins"
-AUDITOR_GROUP = "LocalDesk-Auditors"
-HELPDESK_GROUP = "LocalDesk-Helpdesk"
+ADMIN_GROUP = "Wingman-Admins"
+AUDITOR_GROUP = "Wingman-Auditors"
+HELPDESK_GROUP = "Wingman-Helpdesk"
 ROLE_GROUPS = (ADMIN_GROUP, AUDITOR_GROUP, HELPDESK_GROUP)
 SKILL_REVIEW_COMMANDS = frozenset(
     {
@@ -374,16 +375,16 @@ class AdminAgent:
             raise AgentError("Sign in again. This admin session is missing or expired.")
         if record.get("expires", "") < _now():
             raise AgentError("Sign in again. This admin session has expired.")
-        groups = set(record.get("groups") or [])
+        groups = expand_groups(record.get("groups") or [])
         if not (groups & set(ROLE_GROUPS) or self._is_skill_approver(record.get("upn", ""))):
-            raise AgentError("This console is for LocalDesk admins, auditors, helpdesk, or a skill approver.")
+            raise AgentError("This console is for Wingman admins, auditors, helpdesk, or a skill approver.")
         if not record.get("mfa"):
             raise AgentError("Multi-factor authentication is required.")
         return record["upn"]
 
     def _allow(self, session: str | None, command: str) -> None:
         record = self._sessions().get(session or "") or {}
-        groups = set(record.get("groups") or [])
+        groups = expand_groups(record.get("groups") or [])
         if ADMIN_GROUP in groups:
             return
         allowed: set[str] = set()
@@ -443,7 +444,7 @@ class AdminAgent:
         found = find_candidate(name)
         if found is None:
             known = ", ".join(sorted(item.id for item in CATALOG)[:8])
-            raise AgentError(f"That model is not in the LocalDesk catalog. Examples: {known}")
+            raise AgentError(f"That model is not in the Wingman catalog. Examples: {known}")
         return found.id
 
     def _run(self, argv: list[str]) -> str:
@@ -494,21 +495,21 @@ class AdminAgent:
         if not key_path.exists():
             raise AgentError("Directory sign-in is not configured on this server.")
         payload = verify_assertion(token, key_path.read_bytes())
-        groups = [str(item) for item in payload.get("groups") or []]
+        groups = expand_groups([str(item) for item in payload.get("groups") or []])
         amr = [str(item).lower() for item in payload.get("amr") or []]
         upn = str(payload.get("upn", "")).strip().lower()
-        if not set(groups) & set(ROLE_GROUPS):
+        if not groups & set(ROLE_GROUPS):
             if upn and self._is_skill_approver(upn):
-                groups = list(groups) + [SKILL_APPROVER_GROUP]
+                groups.add(SKILL_APPROVER_GROUP)
             else:
                 self._audit("auth.fail", {"actor": upn, "outcome": "not-admin"}, upn or "unknown")
-                raise AgentError("This console is for LocalDesk admins, auditors, helpdesk, or a skill approver.")
+                raise AgentError("This console is for Wingman admins, auditors, helpdesk, or a skill approver.")
         if "mfa" not in amr:
             self._audit("auth.fail", {"actor": upn, "outcome": "mfa-required"}, upn or "unknown")
             raise AgentError("Multi-factor authentication is required.")
         if not upn:
             raise AgentError("The directory sign-in did not name a person.")
-        return self._issue(upn, groups, True)
+        return self._issue(upn, sorted(groups), True)
 
     def _issue(self, upn: str, groups: list[str], mfa: bool) -> dict:
         rows = self._sessions()
@@ -538,7 +539,7 @@ class AdminAgent:
         for row in self._sessions().values():
             if row.get("upn") == actor:
                 groups = list(row.get("groups") or [])
-        return {"upn": actor, "groups": groups}
+        return {"upn": actor, "groups": sorted(expand_groups(groups))}
 
     def _credentials(self) -> dict:
         path = self.state / "admin-credentials"
@@ -728,12 +729,12 @@ class AdminAgent:
         work.mkdir(parents=True)
         sample = work / "eicar.txt"
         sample.write_text(EICAR)
-        keys = ("LOCALDESK_QUARANTINE", "LOCALDESK_AUDIT_DIR", "LOCALDESK_CLAMSCAN", "LOCALDESK_USE_CLAMSCAN", "CLAMD_HOST", "CLAMD_REQUIRED")
+        keys = ("WINGMAN_QUARANTINE", "WINGMAN_AUDIT_DIR", "WINGMAN_CLAMSCAN", "WINGMAN_USE_CLAMSCAN", "CLAMD_HOST", "CLAMD_REQUIRED")
         previous = {key: os.environ.get(key) for key in keys}
-        os.environ["LOCALDESK_QUARANTINE"] = str(self.quarantine)
-        os.environ["LOCALDESK_AUDIT_DIR"] = str(self.audit)
-        os.environ["LOCALDESK_CLAMSCAN"] = "auto"
-        os.environ["LOCALDESK_USE_CLAMSCAN"] = "1"
+        os.environ["WINGMAN_QUARANTINE"] = str(self.quarantine)
+        os.environ["WINGMAN_AUDIT_DIR"] = str(self.audit)
+        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
         os.environ["CLAMD_REQUIRED"] = "0"
         os.environ.pop("CLAMD_HOST", None)
         try:
@@ -839,7 +840,7 @@ class AdminAgent:
         path = self.state / "access.yaml"
         path.write_text(
             dump_policy(
-                {"users_group": "LocalDesk-Users", "admins_group": "LocalDesk-Admins", "knowledge": mapped}
+                {"users_group": "Wingman-Users", "admins_group": "Wingman-Admins", "knowledge": mapped}
             )
         )
         os.chmod(path, 0o600)
@@ -991,7 +992,7 @@ class AdminAgent:
             "sessions": rows,
             "chat_ids": chats,
             "disabled": book.disabled(email),
-            "note": "This is the LocalDesk record. Message text stays in Postgres until a restore-tested database export is run on the office server.",
+            "note": "This is the Wingman record. Message text stays in Postgres until a restore-tested database export is run on the office server.",
         }
 
     def privacy_erase(self, args: dict, actor: str) -> dict:
@@ -1031,7 +1032,7 @@ class AdminAgent:
         for row in self._sessions().values():
             if row.get("upn") == actor:
                 found = set(row.get("groups") or [])
-        return found
+        return expand_groups(found)
 
     def _skill_notice(self, view: dict, message: str) -> None:
         write_notice(self.state / "runtime" / "skill-notifications.jsonl", list(view.get("notify") or []), view["id"], message)
@@ -1128,10 +1129,10 @@ class AdminAgent:
             return
         replacements = {
             "JWT_EXPIRES_IN": f"{saved['session_hours']}h",
-            "LOCALDESK_SESSION_HOURS": str(saved["session_hours"]),
-            "LOCALDESK_IDLE_MINUTES": str(saved["idle_minutes"]),
-            "LOCALDESK_GRACE_MINUTES": str(saved["grace_minutes"]),
-            "LOCALDESK_REFRESH_MINUTES": "15",
+            "WINGMAN_SESSION_HOURS": str(saved["session_hours"]),
+            "WINGMAN_IDLE_MINUTES": str(saved["idle_minutes"]),
+            "WINGMAN_GRACE_MINUTES": str(saved["grace_minutes"]),
+            "WINGMAN_REFRESH_MINUTES": "15",
         }
         mode = path.stat().st_mode
         lines = path.read_text().splitlines()
@@ -1154,8 +1155,8 @@ class AdminAgent:
         del args, actor
         env = self._env()
         return {
-            "engine": env.get("LOCALDESK_ENGINE", "ollama"),
-            "model": env.get("LOCALDESK_MODEL", ""),
+            "engine": env.get("WINGMAN_ENGINE", "ollama"),
+            "model": env.get("WINGMAN_MODEL", ""),
             "catalog": [item.id for item in CATALOG],
         }
 
@@ -1191,7 +1192,7 @@ class AdminAgent:
 
     def models_test(self, args: dict, actor: str) -> dict:
         del args, actor
-        return {"note": "The capability check runs from the server command localdesk models test. This console records that you asked."}
+        return {"note": "The capability check runs from the server command wingman models test. This console records that you asked."}
 
     def engine_set(self, args: dict, actor: str) -> dict:
         del actor
@@ -1201,7 +1202,7 @@ class AdminAgent:
         self._confirm(args, engine)
         if not self.execute:
             return {"ran": False, "engine": engine, "note": "The engine change is armed. Applying it restarts containers on the office server."}
-        self._run(["localdesk", "engine", "set", engine])
+        self._run(["wingman", "engine", "set", engine])
         return {"ran": True, "engine": engine}
 
     def docs_list(self, args: dict, actor: str) -> dict:
@@ -1346,7 +1347,7 @@ class AdminAgent:
         plan = update_plan(True, True, True)
         if not self.execute:
             return {"ran": False, "plan": plan, "note": "Apply is armed. On the office server it backs up, pulls the pinned images, and rolls back if health fails."}
-        self._run(["localdesk", "update", "--yes"])
+        self._run(["wingman", "update", "--yes"])
         return {"ran": True, "plan": plan}
 
     def backups_status(self, args: dict, actor: str) -> dict:
@@ -1363,7 +1364,7 @@ class AdminAgent:
             return {"ran": False, "note": "The backup button is armed. It needs restic on the office server."}
         if shutil.which("restic") is None:
             raise AgentError("restic is not installed, so the backup cannot run.")
-        self._run(["localdesk", "backup"])
+        self._run(["wingman", "backup"])
         status = {"last_success": _now(), "restore_tests": []}
         (self.state / "backup-status.json").write_text(json.dumps(status, indent=2) + "\n")
         return {"ran": True, "at": status["last_success"]}
@@ -1411,7 +1412,7 @@ class AdminAgent:
         if path.exists():
             return json.loads(path.read_text())
         env = self._env()
-        return {"channel": env.get("LOCALDESK_ALERT_CHANNEL", "dashboard"), "smtp_host": "", "syslog_host": ""}
+        return {"channel": env.get("WINGMAN_ALERT_CHANNEL", "dashboard"), "smtp_host": "", "syslog_host": ""}
 
     def alerts_save(self, args: dict, actor: str) -> dict:
         del actor
@@ -1429,7 +1430,7 @@ class AdminAgent:
         path = self.state / "alerts.json"
         path.write_text(json.dumps(payload, indent=2) + "\n")
         os.chmod(path, 0o600)
-        (self.state / "rsyslog-localdesk.conf").write_text(syslog_snippet("syslog" if channel == "syslog" else "local", syslog_host))
+        (self.state / "rsyslog-wingman.conf").write_text(syslog_snippet("syslog" if channel == "syslog" else "local", syslog_host))
         return payload
 
     def alerts_test(self, args: dict, actor: str) -> dict:
@@ -1448,9 +1449,9 @@ class AdminAgent:
         if path.exists():
             holds = json.loads(path.read_text()).get("holds", {})
         return {
-            "chat_retention_days": env.get("LOCALDESK_CHAT_RETENTION_DAYS", "365"),
-            "audit_retention_years": env.get("LOCALDESK_AUDIT_RETENTION_YEARS", "6"),
-            "content_logging": env.get("LOCALDESK_CONTENT_LOGGING", "off"),
+            "chat_retention_days": env.get("WINGMAN_CHAT_RETENTION_DAYS", "365"),
+            "audit_retention_years": env.get("WINGMAN_AUDIT_RETENTION_YEARS", "6"),
+            "content_logging": env.get("WINGMAN_CONTENT_LOGGING", "off"),
             "holds": holds,
         }
 
@@ -1469,9 +1470,9 @@ class AdminAgent:
             raise AgentError(str(exc)) from exc
         self._update_env(
             {
-                "LOCALDESK_CHAT_RETENTION_DAYS": answers["chat_retention_days"],
-                "LOCALDESK_AUDIT_RETENTION_YEARS": answers["audit_retention_years"],
-                "LOCALDESK_CONTENT_LOGGING": answers["content_logging"],
+                "WINGMAN_CHAT_RETENTION_DAYS": answers["chat_retention_days"],
+                "WINGMAN_AUDIT_RETENTION_YEARS": answers["audit_retention_years"],
+                "WINGMAN_CONTENT_LOGGING": answers["content_logging"],
             }
         )
         return {
@@ -1523,7 +1524,7 @@ class AdminAgent:
     def evidence_build(self, args: dict, actor: str) -> dict:
         del args
         day = datetime.now(timezone.utc).strftime("%Y%m%d")
-        dest = self.evidence / f"LocalDesk-Evidence-{day}.zip"
+        dest = self.evidence / f"Wingman-Evidence-{day}.zip"
         files = {}
         for name in ("access-control.md", "acceptable-use.md", "retention.md", "ai-use.md", "change-management.md"):
             path = self.install / "policy" / name
@@ -1606,7 +1607,7 @@ class AdminAgent:
 
     def _sees_every_connection(self, actor: str) -> bool:
         for row in self._sessions().values():
-            if row.get("upn") == actor and set(row.get("groups") or []) & {ADMIN_GROUP, AUDITOR_GROUP}:
+            if row.get("upn") == actor and expand_groups(row.get("groups") or []) & {ADMIN_GROUP, AUDITOR_GROUP}:
                 return True
         return False
 

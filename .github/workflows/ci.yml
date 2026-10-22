@@ -12,7 +12,7 @@ jobs:
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Shellcheck
-        run: shellcheck install.sh scripts/host_setup.sh scripts/egress.sh bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm
+        run: shellcheck install.sh scripts/host_setup.sh scripts/egress.sh scripts/promote-env.sh bin/wingman bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm
       - name: Unit tests
         run: python3 -m unittest discover -s tests -t . -p 'test_*.py'
       - name: Install syft
@@ -26,13 +26,13 @@ jobs:
         id: version
         run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
       - name: Require the versioned package
-        run: test -f "dist/localdesk_${{ steps.version.outputs.version }}_amd64.deb"
+        run: test -f "dist/wingman_${{ steps.version.outputs.version }}_amd64.deb"
       - uses: actions/upload-artifact@v4
         with:
-          name: localdesk-${{ steps.version.outputs.version }}-deb
+          name: wingman-${{ steps.version.outputs.version }}-deb
           if-no-files-found: error
           path: |
-            dist/localdesk_*_amd64.deb
+            dist/wingman_*_amd64.deb
             dist/SHA256SUMS
             dist/sbom.spdx.json
             dist/*.asc

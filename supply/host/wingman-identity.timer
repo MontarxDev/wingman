@@ -2,7 +2,7 @@
 Description=Directory group sync and offboarding
 
 [Timer]
-Unit=localdesk-job@identity.service
+Unit=wingman-job@identity.service
 OnCalendar=*:0/15
 Persistent=true
 

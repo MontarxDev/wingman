@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Host packages for LocalDesk. Idempotent. Called only from lib/setup.py.
+# Host packages for Wingman. Idempotent. Called only from lib/setup.py.
 # The helpers above the main guard can be sourced by tests.
 set -euo pipefail
 
+# shellcheck disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/promote-env.sh"
+promote_wingman_env
+
 # Ubuntu 24.04, or a derivative whose os-release says it is Ubuntu noble.
-localdesk_os_supported() {
-  if [[ "${LOCALDESK_ALLOW_OTHER_OS:-}" == "1" ]]; then
+wingman_os_supported() {
+  if [[ "${WINGMAN_ALLOW_OTHER_OS:-}" == "1" ]]; then
     return 0
   fi
   if [[ "${VERSION_ID:-}" == "24.04" ]]; then
@@ -21,23 +25,23 @@ localdesk_os_supported() {
 }
 
 # Docker and NVIDIA apt lines follow the Ubuntu codename, not a derivative's own.
-localdesk_repo_codename() {
+wingman_repo_codename() {
   printf '%s\n' "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}"
 }
 
-localdesk_docker_repo_line() {
+wingman_docker_repo_line() {
   local arch="${1:-amd64}"
   local repo_codename
-  repo_codename="$(localdesk_repo_codename)"
+  repo_codename="$(wingman_repo_codename)"
   printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu %s stable\n' \
     "${arch}" "${repo_codename}"
 }
 
 # The published NVIDIA list uses $(ARCH). A list that still names VERSION_CODENAME,
 # or the derivative codename, is rewritten to the Ubuntu codename.
-localdesk_nvidia_list() {
+wingman_nvidia_list() {
   local repo_codename expression
-  repo_codename="$(localdesk_repo_codename)"
+  repo_codename="$(wingman_repo_codename)"
   expression='s#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g'
   expression+="; s|\\\$VERSION_CODENAME|${repo_codename}|g"
   expression+="; s|\\\${VERSION_CODENAME}|${repo_codename}|g"
@@ -52,7 +56,7 @@ if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
 fi
 
 if [[ "$(id -u)" -ne 0 ]]; then
-  echo "LocalDesk setup must run as root." >&2
+  echo "Wingman setup must run as root." >&2
   exit 1
 fi
 
@@ -61,9 +65,9 @@ export DEBIAN_FRONTEND=noninteractive
 if [[ -r /etc/os-release ]]; then
   # shellcheck disable=SC1091
   . /etc/os-release
-  if ! localdesk_os_supported; then
-    echo "LocalDesk supports Ubuntu 24.04 and Ubuntu noble derivatives. This system is ${PRETTY_NAME:-unknown}." >&2
-    echo "Set LOCALDESK_ALLOW_OTHER_OS=1 to continue anyway." >&2
+  if ! wingman_os_supported; then
+    echo "Wingman supports Ubuntu 24.04 and Ubuntu noble derivatives. This system is ${PRETTY_NAME:-unknown}." >&2
+    echo "Set WINGMAN_ALLOW_OTHER_OS=1 to continue anyway." >&2
     exit 1
   fi
 fi
@@ -112,7 +116,7 @@ install_docker() {
   # shellcheck disable=SC1091
   . /etc/os-release
   arch="$(dpkg --print-architecture)"
-  localdesk_docker_repo_line "${arch}" > /etc/apt/sources.list.d/docker.list
+  wingman_docker_repo_line "${arch}" > /etc/apt/sources.list.d/docker.list
   apt-get update
   apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
@@ -146,7 +150,7 @@ install_docker() {
 
 install_docker
 
-if [[ "${LOCALDESK_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>&1; then
+if [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>&1; then
   if ! dpkg -s nvidia-container-toolkit >/dev/null 2>&1; then
     curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey -o /tmp/nvidia-container-toolkit.asc
     require_fingerprint /tmp/nvidia-container-toolkit.asc "${NVIDIA_KEY_FINGERPRINT}"
@@ -158,7 +162,7 @@ if [[ "${LOCALDESK_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>
     # shellcheck disable=SC1091
     . /etc/os-release
     curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-      | localdesk_nvidia_list \
+      | wingman_nvidia_list \
       > /etc/apt/sources.list.d/nvidia-container-toolkit.list
     apt-get update
     apt-get install -y nvidia-container-toolkit
@@ -167,20 +171,20 @@ if [[ "${LOCALDESK_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>
       systemctl restart docker || service docker restart || true
     fi
   fi
-elif [[ "${LOCALDESK_SKIP_GPU:-}" != "1" ]] && lspci 2>/dev/null | grep -qi nvidia; then
+elif [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && lspci 2>/dev/null | grep -qi nvidia; then
   echo "An NVIDIA GPU is present but nvidia-smi does not work yet."
   apt-get install -y ubuntu-drivers-common || true
   ubuntu-drivers install || true
-  echo "If a driver was just installed, reboot and run LocalDesk setup again. Continuing on CPU for now."
+  echo "If a driver was just installed, reboot and run Wingman setup again. Continuing on CPU for now."
 fi
 
-if [[ "${LOCALDESK_SKIP_FIREWALL:-}" == "1" || -f /.dockerenv ]]; then
+if [[ "${WINGMAN_SKIP_FIREWALL:-}" == "1" || -f /.dockerenv ]]; then
   echo "Skipping the firewall."
 else
   apt-get install -y ufw
-  setup_port="${LOCALDESK_SETUP_PORT:-8790}"
+  setup_port="${WINGMAN_SETUP_PORT:-8790}"
   if [[ ! "${setup_port}" =~ ^[0-9]+$ ]] || (( 10#${setup_port} < 1 || 10#${setup_port} > 65535 )); then
-    echo "LOCALDESK_SETUP_PORT must be a TCP port from 1 to 65535, not '${setup_port}'." >&2
+    echo "WINGMAN_SETUP_PORT must be a TCP port from 1 to 65535, not '${setup_port}'." >&2
     exit 1
   fi
   ufw default deny incoming
@@ -190,7 +194,7 @@ else
   ufw allow from 172.16.0.0/12 to any port 22 proto tcp
   ufw allow from 192.168.0.0/16 to any port 22 proto tcp
   ufw deny 3310/tcp comment "clamd-local-only" || true
-  tls_source="${LOCALDESK_TLS_SOURCE:-acme}"
+  tls_source="${WINGMAN_TLS_SOURCE:-acme}"
   if [[ "${tls_source}" == "acme" ]]; then
     ufw allow 80/tcp
     ufw allow 443/tcp
@@ -206,17 +210,17 @@ else
   echo "Firewall allows SSH, HTTP, and HTTPS. Wizard port ${setup_port} stays on localhost."
 fi
 
-if ! getent group localdesk >/dev/null; then
-  groupadd --system localdesk
+if ! getent group wingman >/dev/null; then
+  groupadd --system wingman
 fi
-install -d -m 2770 -o root -g localdesk /srv/localdesk/shared /srv/localdesk/backups /etc/localdesk /etc/localdesk/ingest
-chmod 750 /etc/localdesk
-install -d -m 0700 /srv/localdesk/quarantine /srv/localdesk/audit /srv/localdesk/evidence /etc/localdesk/secrets /etc/localdesk/runtime
-chmod 0700 /srv/localdesk/quarantine /srv/localdesk/audit /srv/localdesk/evidence /etc/localdesk/secrets /etc/localdesk/runtime
-if [[ ! -s /etc/localdesk/secrets/admin-agent.token ]]; then
-  ( umask 077; openssl rand -hex 32 > /etc/localdesk/secrets/admin-agent.token )
+install -d -m 2770 -o root -g wingman /srv/wingman/shared /srv/wingman/backups /etc/wingman /etc/wingman/ingest
+chmod 750 /etc/wingman
+install -d -m 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/runtime
+chmod 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/runtime
+if [[ ! -s /etc/wingman/secrets/admin-agent.token ]]; then
+  ( umask 077; openssl rand -hex 32 > /etc/wingman/secrets/admin-agent.token )
 fi
-if [[ "${LOCALDESK_SKIP_SUPPLY:-}" != "1" ]]; then
+if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam
   install -D -m 0644 "$(dirname "$0")/../supply/host/clamav/freshclam.conf" /etc/clamav/freshclam.conf
@@ -225,32 +229,32 @@ if [[ "${LOCALDESK_SKIP_SUPPLY:-}" != "1" ]]; then
   fi
   systemctl enable --now clamav-freshclam || true
   systemctl enable --now clamav-daemon || true
-  install -D -m 0644 "$(dirname "$0")/../supply/host/apt/52localdesk-unattended" /etc/apt/apt.conf.d/52localdesk-unattended
+  install -D -m 0644 "$(dirname "$0")/../supply/host/apt/52wingman-unattended" /etc/apt/apt.conf.d/52wingman-unattended
   printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
-  install -D -m 0644 "$(dirname "$0")/../supply/host/audit/localdesk.rules" /etc/audit/rules.d/localdesk.rules
+  install -D -m 0644 "$(dirname "$0")/../supply/host/audit/wingman.rules" /etc/audit/rules.d/wingman.rules
   augenrules --load || true
-  install -D -m 0644 "$(dirname "$0")/../supply/host/fail2ban/localdesk-caddy.conf" /etc/fail2ban/filter.d/localdesk-caddy.conf
-  install -D -m 0644 "$(dirname "$0")/../supply/host/fail2ban/jail.local" /etc/fail2ban/jail.d/localdesk.local
+  install -D -m 0644 "$(dirname "$0")/../supply/host/fail2ban/wingman-caddy.conf" /etc/fail2ban/filter.d/wingman-caddy.conf
+  install -D -m 0644 "$(dirname "$0")/../supply/host/fail2ban/jail.local" /etc/fail2ban/jail.d/wingman.local
   systemctl enable --now fail2ban || true
   systemctl enable --now auditd || true
   python3 "$(dirname "$0")/install_supply.py"
   if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-security.service" /etc/systemd/system/localdesk-security.service
-    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-security.timer" /etc/systemd/system/localdesk-security.timer
-    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-egress.service" /etc/systemd/system/localdesk-egress.service
-    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-egress.timer" /etc/systemd/system/localdesk-egress.timer
-    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-job@.service" /etc/systemd/system/localdesk-job@.service
-    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-admin-agent.service" /etc/systemd/system/localdesk-admin-agent.service
-    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-sources.service" /etc/systemd/system/localdesk-sources.service
-    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-sources.timer" /etc/systemd/system/localdesk-sources.timer
+    install -m 0644 "$(dirname "$0")/../supply/host/wingman-security.service" /etc/systemd/system/wingman-security.service
+    install -m 0644 "$(dirname "$0")/../supply/host/wingman-security.timer" /etc/systemd/system/wingman-security.timer
+    install -m 0644 "$(dirname "$0")/../supply/host/wingman-egress.service" /etc/systemd/system/wingman-egress.service
+    install -m 0644 "$(dirname "$0")/../supply/host/wingman-egress.timer" /etc/systemd/system/wingman-egress.timer
+    install -m 0644 "$(dirname "$0")/../supply/host/wingman-job@.service" /etc/systemd/system/wingman-job@.service
+    install -m 0644 "$(dirname "$0")/../supply/host/wingman-admin-agent.service" /etc/systemd/system/wingman-admin-agent.service
+    install -m 0644 "$(dirname "$0")/../supply/host/wingman-sources.service" /etc/systemd/system/wingman-sources.service
+    install -m 0644 "$(dirname "$0")/../supply/host/wingman-sources.timer" /etc/systemd/system/wingman-sources.timer
     for timer in freshness identity retention restore advisory backup reboot; do
-      install -m 0644 "$(dirname "$0")/../supply/host/localdesk-${timer}.timer" "/etc/systemd/system/localdesk-${timer}.timer"
+      install -m 0644 "$(dirname "$0")/../supply/host/wingman-${timer}.timer" "/etc/systemd/system/wingman-${timer}.timer"
     done
     systemctl daemon-reload
-    systemctl enable --now localdesk-security.timer localdesk-egress.timer || true
-    systemctl enable --now localdesk-admin-agent.service || true
-    systemctl enable --now localdesk-sources.timer || true
-    systemctl enable --now localdesk-freshness.timer localdesk-identity.timer localdesk-retention.timer localdesk-restore.timer localdesk-advisory.timer localdesk-backup.timer localdesk-reboot.timer || true
+    systemctl enable --now wingman-security.timer wingman-egress.timer || true
+    systemctl enable --now wingman-admin-agent.service || true
+    systemctl enable --now wingman-sources.timer || true
+    systemctl enable --now wingman-freshness.timer wingman-identity.timer wingman-retention.timer wingman-restore.timer wingman-advisory.timer wingman-backup.timer wingman-reboot.timer || true
   fi
 fi
 

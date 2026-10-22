@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from lib.compat import env_get
+
 import hmac
 import json
 import os
@@ -17,7 +19,7 @@ from lib import setup
 from lib.guide import as_dicts
 
 PAGE = Path(__file__).resolve().parents[1] / "share" / "wizard" / "index.html"
-STATE_DIR = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk"))
+STATE_DIR = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
 
 
 class WizardState:
@@ -72,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
         token = ""
         for part in header.split(";"):
             name, _, value = part.strip().partition("=")
-            if name == "localdesk_setup":
+            if name == "wingman_setup":
                 token = value
         return token in self.server.state.sessions
 
@@ -111,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
             if report.exists():
                 payload = json.loads(report.read_text())
             else:
-                payload = {"scanned_at": "", "images": [], "note": "No scan yet. Run sudo localdesk security."}
+                payload = {"scanned_at": "", "images": [], "note": "No scan yet. Run sudo wingman security."}
             payload["signatures"] = signature_status()
             self._json(200, payload)
             return
@@ -176,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         token = secrets.token_urlsafe(24)
         state.sessions.add(token)
-        self._cookie = f"localdesk_setup={token}; HttpOnly; SameSite=Strict; Path=/"
+        self._cookie = f"wingman_setup={token}; HttpOnly; SameSite=Strict; Path=/"
         self._json(200, {"ok": True})
 
     def _start_install(self, data: dict) -> None:
@@ -212,8 +214,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = setup.apply(data, tracker)
                 publish(result=result, done=True, running=False, error="")
                 if state.mode == "setup":
-                    subprocess.run(["systemctl", "disable", "localdesk-setup.service"], check=False, capture_output=True)
-                    delay = float(os.environ.get("LOCALDESK_SETUP_EXIT_DELAY", "60"))
+                    subprocess.run(["systemctl", "disable", "wingman-setup.service"], check=False, capture_output=True)
+                    delay = float(env_get("WINGMAN_SETUP_EXIT_DELAY", "60"))
                     threading.Timer(delay, self.server.shutdown).start()
             except Exception as exc:
                 info = tracker.failure or tracker.fail(exc)
@@ -260,7 +262,7 @@ def parse_credentials(path: Path) -> dict[str, str]:
 
 def _announce(url: str, code: str) -> None:
     message = (
-        f"LocalDesk setup\n  Open {url}\n  Setup code: {code}\n"
+        f"Wingman setup\n  Open {url}\n  Setup code: {code}\n"
         "  The wizard listens on localhost only.\n"
         "  From another computer, forward that port to 127.0.0.1 with SSH.\n"
         f"  The code is also in {STATE_DIR / 'setup-code'}\n"
@@ -277,8 +279,8 @@ def _announce(url: str, code: str) -> None:
 
 
 def _open_desktop(url: str) -> None:
-    # A package install must not steal the desktop. Set LOCALDESK_OPEN_BROWSER=1 to opt in.
-    if os.environ.get("LOCALDESK_OPEN_BROWSER") != "1" or not shutil.which("xdg-open"):
+    # A package install must not steal the desktop. Set WINGMAN_OPEN_BROWSER=1 to opt in.
+    if env_get("WINGMAN_OPEN_BROWSER") != "1" or not shutil.which("xdg-open"):
         return
     displays = []
     if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
@@ -312,8 +314,8 @@ def _open_desktop(url: str) -> None:
 
 
 def serve(mode: str = "setup", host: str | None = None, port: int | None = None) -> None:
-    if mode == "setup" and (STATE_DIR / "env").exists() and os.environ.get("LOCALDESK_FORCE_SETUP") != "1":
-        print("LocalDesk is already set up. Run: sudo localdesk settings", flush=True)
+    if mode == "setup" and (STATE_DIR / "env").exists() and env_get("WINGMAN_FORCE_SETUP") != "1":
+        print("Wingman is already set up. Run: sudo wingman settings", flush=True)
         return
     if port is None:
         port = setup.setup_port()
@@ -325,16 +327,16 @@ def serve(mode: str = "setup", host: str | None = None, port: int | None = None)
         server = WizardServer((address, port), WizardState(mode, code))
     except OSError as exc:
         raise SystemExit(
-            f"LocalDesk setup cannot listen on {address}:{port} ({exc.strerror or exc}). "
-            "That port is already in use. Stop the other program, or set LOCALDESK_SETUP_PORT "
-            "to a free port and run sudo localdesk setup again."
+            f"Wingman setup cannot listen on {address}:{port} ({exc.strerror or exc}). "
+            "That port is already in use. Stop the other program, or set WINGMAN_SETUP_PORT "
+            "to a free port and run sudo wingman setup again."
         ) from exc
     url = f"http://{address}:{port}/{'setup' if mode == 'setup' else 'settings'}"
     if mode == "setup":
         _announce(url, code)
     else:
-        print(f"LocalDesk settings: {url}", flush=True)
-        print("Sign in with the break-glass admin password from /etc/localdesk/admin-credentials", flush=True)
+        print(f"Wingman settings: {url}", flush=True)
+        print("Sign in with the break-glass admin password from /etc/wingman/admin-credentials", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

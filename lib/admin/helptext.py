@@ -30,7 +30,7 @@ ADMIN_HELP: tuple[Help, ...] = (
     _help(
         "overview",
         "Health overview",
-        "A plain view of whether the pieces of LocalDesk are running, how busy the computer is, and which alerts need a person.",
+        "A plain view of whether the pieces of Wingman are running, how busy the computer is, and which alerts need a person.",
         (
             "One page shows a service that is down before people report it.",
             "CPU, memory, disk, and the graphics card are read from this server.",
@@ -131,7 +131,7 @@ ADMIN_HELP: tuple[Help, ...] = (
         ),
         (
             "It only finds events that stored the document id.",
-            "A person who copied a file outside LocalDesk is not in this list.",
+            "A person who copied a file outside Wingman is not in this list.",
             "The search is exact enough that a typo hides the record.",
         ),
     ),
@@ -194,7 +194,7 @@ ADMIN_HELP: tuple[Help, ...] = (
         (
             "It uses the last directory snapshot, which can be up to 15 minutes old.",
             "A collection with no map line is closed, which can surprise a new folder.",
-            "It does not show files that were shared outside LocalDesk.",
+            "It does not show files that were shared outside Wingman.",
         ),
     ),
     _help(
@@ -204,7 +204,7 @@ ADMIN_HELP: tuple[Help, ...] = (
         (
             "You do not have to wait for the 15 minute timer after someone leaves.",
             "The diff is written to the audit log.",
-            "People removed from LocalDesk-Users are listed for deprovisioning.",
+            "People removed from Wingman-Users are listed for deprovisioning.",
         ),
         (
             "The snapshot has to be on this server. The button does not guess a directory.",
@@ -320,7 +320,7 @@ ADMIN_HELP: tuple[Help, ...] = (
     _help(
         "model-install",
         "Install a listed model",
-        "Downloads one model from the LocalDesk catalog. The name cannot be a free-form command.",
+        "Downloads one model from the Wingman catalog. The name cannot be a free-form command.",
         (
             "The catalog models were checked for tool use and a long context.",
             "The download is audited and uses a fixed command, not a shell line.",
@@ -567,7 +567,7 @@ ADMIN_HELP: tuple[Help, ...] = (
     _help(
         "sources",
         "Knowledge sources",
-        "A source is a place LocalDesk is allowed to read so the assistant can answer from those files.",
+        "A source is a place Wingman is allowed to read so the assistant can answer from those files.",
         (
             "One list covers a server folder, a Windows share, NFS, SharePoint, OneDrive, WebDAV, S3, and Google Drive.",
             "Each source can be tested, paused, and indexed again without a shell command.",
@@ -606,7 +606,7 @@ ADMIN_HELP: tuple[Help, ...] = (
         ),
         (
             "The service account must be allowed to read the share.",
-            "LocalDesk does not copy every NTFS permission onto each answer.",
+            "Wingman does not copy every NTFS permission onto each answer.",
             "A password change means editing the source and saving it again.",
         ),
     ),
@@ -636,7 +636,7 @@ ADMIN_HELP: tuple[Help, ...] = (
         (
             "Someone has to create the app registration in the tenant.",
             "Sites.Read.All is broad, so give it only to this service.",
-            "LocalDesk does not mirror every SharePoint sharing link.",
+            "Wingman does not mirror every SharePoint sharing link.",
         ),
     ),
     _help(
@@ -657,7 +657,7 @@ ADMIN_HELP: tuple[Help, ...] = (
     _help(
         "source-webdav",
         "WebDAV or Nextcloud",
-        "Reads a WebDAV or Nextcloud folder over HTTPS. LocalDesk sends PROPFIND and GET only. It does not upload or delete.",
+        "Reads a WebDAV or Nextcloud folder over HTTPS. Wingman sends PROPFIND and GET only. It does not upload or delete.",
         (
             "Works with Nextcloud and other WebDAV servers.",
             "The address has to be https, so the password is not sent in the clear.",
@@ -703,7 +703,7 @@ ADMIN_HELP: tuple[Help, ...] = (
         "Send alerts to a syslog host",
         "Copies the same alerts to a syslog server you name. The dashboard banner stays.",
         (
-            "A security office that already watches syslog sees LocalDesk there.",
+            "A security office that already watches syslog sees Wingman there.",
             "The host name is one you type. It is not guessed from the network.",
             "The dashboard still shows the alert when syslog is quiet.",
         ),
@@ -793,7 +793,7 @@ ADMIN_HELP: tuple[Help, ...] = (
     _help(
         "connections-catalog",
         "Approved outside apps",
-        "Lists the remote apps LocalDesk is willing to call. Each address is the vendor's own server. This page does not contact them.",
+        "Lists the remote apps Wingman is willing to call. Each address is the vendor's own server. This page does not contact them.",
         (
             "Only the published Monday, Atlassian, Slack, HubSpot, Salesforce, and Google Workspace servers are offered.",
             "A pasted token is encrypted for that person and is not written to the audit log.",
@@ -816,7 +816,7 @@ ADMIN_HELP: tuple[Help, ...] = (
         ),
         (
             "The token is a secret. Anyone who can read this server's secret files could use it.",
-            "LocalDesk does not complete the vendor sign-in page for you.",
+            "Wingman does not complete the vendor sign-in page for you.",
             "A wrong token fails later, when a chat actually asks that app.",
         ),
     ),
@@ -900,7 +900,7 @@ ADMIN_HELP: tuple[Help, ...] = (
         "Outlook drafts",
         "Opts the server into Mail.ReadWrite so a reply can be saved as an Outlook draft. Mail is never sent.",
         (
-            "The draft is saved. LocalDesk does not send, reply-send, or forward.",
+            "The draft is saved. Wingman does not send, reply-send, or forward.",
             "Mail.ReadWrite is explained as the draft opt-in and is not the default.",
             "The container allow-list can include create-draft-email and excludes send.",
         ),
@@ -959,7 +959,7 @@ ADMIN_HELP: tuple[Help, ...] = (
     _help(
         "branding-save",
         "Save institution branding",
-        "Stores the office name, assistant name, colors, and the words used on LocalDesk pages. You type SAVE and enter a current authenticator code.",
+        "Stores the office name, assistant name, colors, and the words used on Wingman pages. You type SAVE and enter a current authenticator code.",
         (
             "The same record is used by the admin console, alerts, and generated documents.",
             "Skipping the fields keeps a plain wordmark and a dark blue.",
@@ -979,7 +979,7 @@ ADMIN_HELP: tuple[Help, ...] = (
         (
             "A script, an event handler, or an outside address is removed or refused.",
             "The virus scan runs before the file is kept.",
-            "LocalDesk pages can show the logo. The chat product does not.",
+            "Wingman pages can show the logo. The chat product does not.",
         ),
         (
             "ClamAV must accept the file or it is not kept.",
@@ -1005,10 +1005,10 @@ ADMIN_HELP: tuple[Help, ...] = (
     _help(
         "branding-message",
         "Sign-in message and welcome",
-        "Optional words on the admin sign-in page and on LocalDesk pages. The chat sign-in page keeps the Open WebUI name and logo.",
+        "Optional words on the admin sign-in page and on Wingman pages. The chat sign-in page keeps the Open WebUI name and logo.",
         (
             "Staff can see a short office message before they use the console.",
-            "The welcome text can greet people on LocalDesk pages.",
+            "The welcome text can greet people on Wingman pages.",
             "Empty fields stay blank, so a skipped setup still looks clean.",
         ),
         (
@@ -1020,7 +1020,7 @@ ADMIN_HELP: tuple[Help, ...] = (
     _help(
         "branding-footer",
         "Footer and support contact",
-        "Optional legal text and a support contact. They appear on LocalDesk pages, alerts, and generated documents.",
+        "Optional legal text and a support contact. They appear on Wingman pages, alerts, and generated documents.",
         (
             "A legal line can travel with a Word or PowerPoint file.",
             "Alerts can name who to contact.",
@@ -1035,7 +1035,7 @@ ADMIN_HELP: tuple[Help, ...] = (
     _help(
         "branding-exception",
         "Open WebUI license exception",
-        "Records one of the three exceptions in the Open WebUI license before the chat name is changed. LocalDesk does not verify it.",
+        "Records one of the three exceptions in the Open WebUI license before the chat name is changed. Wingman does not verify it.",
         (
             "Fifty or fewer end users in any 30 days is one exception.",
             "Prior written permission is the second exception.",

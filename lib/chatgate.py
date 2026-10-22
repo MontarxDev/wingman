@@ -7,6 +7,8 @@ again before they leave, including chunks Open WebUI already assembled.
 
 from __future__ import annotations
 
+from lib.compat import env_get
+
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -58,16 +60,16 @@ def counts_as_activity(method: str, target: str) -> bool:
 WORKDAY_SESSION = "This session reached the workday limit. Sign in again."
 LOCKED_ACCOUNT = "This account is locked after several refused sign-ins. Try again in 15 minutes."
 _SKILL_PAGES = {
-    "/localdesk/skills": ("index.html", "text/html; charset=utf-8"),
-    "/localdesk/skills/": ("index.html", "text/html; charset=utf-8"),
-    "/localdesk/skills/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/localdesk/skills/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/wingman/skills": ("index.html", "text/html; charset=utf-8"),
+    "/wingman/skills/": ("index.html", "text/html; charset=utf-8"),
+    "/wingman/skills/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/wingman/skills/app.css": ("app.css", "text/css; charset=utf-8"),
 }
 _COPILOT_PAGES = {
-    "/localdesk/copilot": ("index.html", "text/html; charset=utf-8"),
-    "/localdesk/copilot/": ("index.html", "text/html; charset=utf-8"),
-    "/localdesk/copilot/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/localdesk/copilot/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/wingman/copilot": ("index.html", "text/html; charset=utf-8"),
+    "/wingman/copilot/": ("index.html", "text/html; charset=utf-8"),
+    "/wingman/copilot/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/wingman/copilot/app.css": ("app.css", "text/css; charset=utf-8"),
 }
 LOCKDOWN = "Ordinary sign-in is stopped. The break-glass account on this server is still accepted."
 
@@ -153,7 +155,7 @@ class Gate:
         gate = self
 
         class Handler(BaseHTTPRequestHandler):
-            server_version = "LocalDeskChat"
+            server_version = "WingmanChat"
 
             def log_message(self, fmt: str, *args) -> None:
                 return
@@ -259,7 +261,7 @@ class Gate:
         if method == "GET" and target in _COPILOT_PAGES:
             return self._static_page("copilot", _COPILOT_PAGES[target])
         if method == "GET" and (
-            target.startswith("/localdesk/brand") or target in {"/localdesk/manifest.webmanifest", "/localdesk/favicon"}
+            target.startswith("/wingman/brand") or target in {"/wingman/manifest.webmanifest", "/wingman/favicon"}
         ):
             branded = self._brand_asset(target)
             if branded is not None:
@@ -285,9 +287,9 @@ class Gate:
         if self._locked_down() and not self._break_glass(email):
             self._note(f"refused {method} {target}: lockdown")
             return self._json(403, {"detail": LOCKDOWN})
-        if target.startswith("/api/localdesk/skills"):
+        if target.startswith("/api/wingman/skills"):
             return self._skill_api(method, user, body)
-        if target.startswith("/api/localdesk/copilot"):
+        if target.startswith("/api/wingman/copilot"):
             return self._copilot_api(method, path, user, body)
         if action == "pause" and (self._content_path(target) or self._upgrade(headers)):
             self._note(f"paused {method} {target}: directory unreachable")
@@ -401,7 +403,7 @@ class Gate:
         if not labels:
             return status, headers, raw
         self._audit("dlp.warning", {"user": email, "labels": labels, "outcome": "warn"})
-        return status, list(headers) + [("X-LocalDesk-DLP", ",".join(labels))], raw
+        return status, list(headers) + [("X-Wingman-DLP", ",".join(labels))], raw
 
     def _chat_request(self, body: bytes, user: dict) -> bytes:
         try:
@@ -603,7 +605,7 @@ class Gate:
             return RefreshResult(str(getattr(result, "status", "unreachable")), tuple(getattr(result, "groups", ()) or ()))
         return refresh_directory(
             email,
-            auth=os.environ.get("LOCALDESK_AUTH", "local"),
+            auth=env_get("WINGMAN_AUTH", "local"),
             env=dict(os.environ),
             transport=self.transport,
         )
@@ -633,24 +635,24 @@ class Gate:
 
         runtime = self.sessions_path.parent
         record = load(runtime)
-        if target == "/localdesk/brand.js":
+        if target == "/wingman/brand.js":
             path = Path(__file__).resolve().parents[1] / "share" / "brand.js"
             if not path.is_file():
                 return self._json(404, {"detail": "That page is not on this server."})
             return 200, [("Content-Type", "text/javascript; charset=utf-8")], path.read_bytes()
-        if target == "/localdesk/brand.css":
+        if target == "/wingman/brand.css":
             return 200, [("Content-Type", "text/css; charset=utf-8")], stylesheet(record).encode()
-        if target == "/localdesk/branding.json":
-            return self._json(200, describe(record, "/localdesk"))
-        if target == "/localdesk/manifest.webmanifest":
-            icon = "/localdesk/branding/favicon" if record.get("favicon") else ""
+        if target == "/wingman/branding.json":
+            return self._json(200, describe(record, "/wingman"))
+        if target == "/wingman/manifest.webmanifest":
+            icon = "/wingman/branding/favicon" if record.get("favicon") else ""
             body = json.dumps(manifest(record, icon, "/")).encode()
             return 200, [("Content-Type", "application/manifest+json")], body
         key = {
-            "/localdesk/branding/logo-light": "logo_light",
-            "/localdesk/branding/logo-dark": "logo_dark",
-            "/localdesk/branding/favicon": "favicon",
-            "/localdesk/favicon": "favicon",
+            "/wingman/branding/logo-light": "logo_light",
+            "/wingman/branding/logo-dark": "logo_dark",
+            "/wingman/branding/favicon": "favicon",
+            "/wingman/favicon": "favicon",
         }.get(target)
         if key is None:
             return None
@@ -670,8 +672,8 @@ class Gate:
         email = str(user.get("email") or "")
         runtime = self.sessions_path.parent
         target = path.split("?", 1)[0]
-        if method == "GET" and target.startswith("/api/localdesk/copilot/file/"):
-            ident = target.removeprefix("/api/localdesk/copilot/file/")
+        if method == "GET" and target.startswith("/api/wingman/copilot/file/"):
+            ident = target.removeprefix("/api/wingman/copilot/file/")
             part = "chart" if "part=chart" in path else ""
             try:
                 raw, name, content_type = open_download(runtime, ident, email, part)
@@ -876,18 +878,18 @@ def main() -> None:
 
     from lib.security.directory import live_transport
 
-    state = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk"))
+    state = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
     gate = Gate(
-        upstream=os.environ.get("LOCALDESK_UPSTREAM", "http://open-webui:8080"),
-        policy_path=Path(os.environ.get("LOCALDESK_ACCESS", str(state / "access.yaml"))),
-        catalog_path=Path(os.environ.get("LOCALDESK_CATALOG", str(state / "retrieval-catalog.json"))),
-        membership_path=Path(os.environ.get("LOCALDESK_MEMBERSHIP", str(state / "membership.json"))),
-        secrets_dir=Path(os.environ.get("LOCALDESK_SECRETS", str(state / "secrets"))),
-        mode=os.environ.get("LOCALDESK_MFA", "totp"),
+        upstream=env_get("WINGMAN_UPSTREAM", "http://open-webui:8080"),
+        policy_path=Path(env_get("WINGMAN_ACCESS", str(state / "access.yaml"))),
+        catalog_path=Path(env_get("WINGMAN_CATALOG", str(state / "retrieval-catalog.json"))),
+        membership_path=Path(env_get("WINGMAN_MEMBERSHIP", str(state / "membership.json"))),
+        secrets_dir=Path(env_get("WINGMAN_SECRETS", str(state / "secrets"))),
+        mode=env_get("WINGMAN_MFA", "totp"),
         admin_email=os.environ.get("WEBUI_ADMIN_EMAIL", ""),
         log=lambda message: print(message, flush=True),
-        audit_dir=Path(os.environ.get("LOCALDESK_AUDIT_DIR", "/audit")),
-        sessions_path=Path(os.environ.get("LOCALDESK_SESSIONS", str(state / "runtime" / "chat-sessions.json"))),
+        audit_dir=Path(env_get("WINGMAN_AUDIT_DIR", "/audit")),
+        sessions_path=Path(env_get("WINGMAN_SESSIONS", str(state / "runtime" / "chat-sessions.json"))),
         transport=live_transport,
     )
     server = ThreadingHTTPServer(("0.0.0.0", 8080), gate.handler())

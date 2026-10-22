@@ -14,6 +14,10 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lib.compat import env_get
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "supply" / "binaries.lock"
 DEST = Path("/usr/local/bin")
@@ -83,7 +87,7 @@ def install_payload(name: str, kind: str, payload: bytes, dest: Path) -> None:
 
 
 def download(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "localdesk-supply"})
+    request = urllib.request.Request(url, headers={"User-Agent": "wingman-supply"})
     with urllib.request.urlopen(request, timeout=120) as response:
         return response.read()
 
@@ -112,7 +116,7 @@ def register_gvisor(runsc: Path, daemon_path: Path, restart=None) -> bool:
         return False
     daemon_path.parent.mkdir(parents=True, exist_ok=True)
     daemon_path.write_text(rendered)
-    if os.environ.get("LOCALDESK_SKIP_DOCKER_RESTART") == "1":
+    if env_get("WINGMAN_SKIP_DOCKER_RESTART") == "1":
         return True
     if restart is not None:
         restart()
@@ -127,7 +131,7 @@ def register_gvisor(runsc: Path, daemon_path: Path, restart=None) -> bool:
 def main() -> None:
     if os.geteuid() != 0:
         raise SystemExit("Supply tools are installed as root.")
-    if os.environ.get("LOCALDESK_SKIP_SUPPLY") == "1":
+    if env_get("WINGMAN_SKIP_SUPPLY") == "1":
         print("Skipping pinned supply tools.")
         return
     for row in parse_lock(LOCK.read_text()):
@@ -139,7 +143,7 @@ def main() -> None:
     runsc = DEST / "runsc"
     if runsc.exists():
         changed = register_gvisor(runsc, Path("/etc/docker/daemon.json"))
-        if os.environ.get("LOCALDESK_SKIP_DOCKER_RESTART") == "1":
+        if env_get("WINGMAN_SKIP_DOCKER_RESTART") == "1":
             print("gVisor runtime registered. Docker was not restarted.")
         elif changed:
             print("gVisor runtime registered and Docker was restarted.")

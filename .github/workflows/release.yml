@@ -24,7 +24,7 @@ jobs:
         with:
           fail_on_unmatched_files: false
           files: |
-            dist/localdesk_*_amd64.deb
+            dist/wingman_*_amd64.deb
             dist/SHA256SUMS
             dist/sbom.spdx.json
             dist/*.asc

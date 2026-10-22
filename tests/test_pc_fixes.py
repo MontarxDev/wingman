@@ -43,14 +43,14 @@ class HostOsTests(unittest.TestCase):
         script = """
         set -euo pipefail
         source scripts/host_setup.sh
-        localdesk_os_supported
-        localdesk_repo_codename
-        localdesk_docker_repo_line amd64
+        wingman_os_supported
+        wingman_repo_codename
+        wingman_docker_repo_line amd64
         printf '%s\n' 'deb https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /' \
           'deb https://example.invalid/ubuntu $VERSION_CODENAME main' \
           'deb https://example.invalid/ubuntu ${VERSION_CODENAME} main' \
           "deb https://example.invalid/ubuntu ${VERSION_CODENAME:-unset} main" \
-          | localdesk_nvidia_list
+          | wingman_nvidia_list
         """
         ubuntu = _bash(
             script,
@@ -78,16 +78,16 @@ class HostOsTests(unittest.TestCase):
         script = """
         set -euo pipefail
         source scripts/host_setup.sh
-        if localdesk_os_supported; then exit 0; else exit 7; fi
+        if wingman_os_supported; then exit 0; else exit 7; fi
         """
-        debian = _bash(script, {"VERSION_ID": "12", "ID_LIKE": "debian", "UBUNTU_CODENAME": "", "LOCALDESK_ALLOW_OTHER_OS": ""})
+        debian = _bash(script, {"VERSION_ID": "12", "ID_LIKE": "debian", "UBUNTU_CODENAME": "", "WINGMAN_ALLOW_OTHER_OS": ""})
         self.assertEqual(debian.returncode, 7)
         jammy = _bash(
             script,
-            {"VERSION_ID": "22.04", "ID_LIKE": "ubuntu debian", "UBUNTU_CODENAME": "jammy", "LOCALDESK_ALLOW_OTHER_OS": ""},
+            {"VERSION_ID": "22.04", "ID_LIKE": "ubuntu debian", "UBUNTU_CODENAME": "jammy", "WINGMAN_ALLOW_OTHER_OS": ""},
         )
         self.assertEqual(jammy.returncode, 7)
-        bypass = _bash(script, {"VERSION_ID": "12", "ID_LIKE": "debian", "LOCALDESK_ALLOW_OTHER_OS": "1"})
+        bypass = _bash(script, {"VERSION_ID": "12", "ID_LIKE": "debian", "WINGMAN_ALLOW_OTHER_OS": "1"})
         self.assertEqual(bypass.returncode, 0)
 
 
@@ -117,10 +117,10 @@ class DownloadPlanTests(unittest.TestCase):
     def test_plan_is_approximate_and_larger_with_a_gpu(self):
         env = {
             "CONTENT_EXTRACTION_ENGINE": "docling",
-            "LOCALDESK_ENGINE": "ollama",
-            "LOCALDESK_MODEL": "qwen2.5:7b",
-            "LOCALDESK_EMBED_MODEL": "nomic-embed-text:v1.5",
-            "LOCALDESK_ADDONS": "",
+            "WINGMAN_ENGINE": "ollama",
+            "WINGMAN_MODEL": "qwen2.5:7b",
+            "WINGMAN_EMBED_MODEL": "nomic-embed-text:v1.5",
+            "WINGMAN_ADDONS": "",
         }
         cpu = "\n".join(download_plan_lines(env, gpu=False))
         gpu = "\n".join(download_plan_lines(env, gpu=True))
@@ -130,7 +130,7 @@ class DownloadPlanTests(unittest.TestCase):
         self.assertIn("--pull-only", cpu)
         self.assertIn("GPU Docling", gpu)
         self.assertGreater(gpu.index("roughly"), 0)
-        unknown = "\n".join(download_plan_lines({**env, "LOCALDESK_MODEL": "missing:9b"}, gpu=True))
+        unknown = "\n".join(download_plan_lines({**env, "WINGMAN_MODEL": "missing:9b"}, gpu=True))
         self.assertIn("not in the catalog", unknown)
         self.assertNotIn("4.7 GB", unknown)
 

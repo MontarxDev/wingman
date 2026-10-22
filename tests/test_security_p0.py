@@ -83,7 +83,7 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(knowledge_allowed(policy, "staff", ["staff", "blocked"]))
 
     def test_offboard_and_stale_retrieval(self):
-        user = {"upn": "ada@example.edu", "disabled": True, "groups": ["LocalDesk-Users"]}
+        user = {"upn": "ada@example.edu", "disabled": True, "groups": ["Wingman-Users"]}
         reason = offboard_reason(user)
         self.assertEqual(reason, "disabled")
         actions = deprovision_actions(user, reason)
@@ -124,9 +124,9 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(restore_ok("empty", [("a.txt", "abc")], {})["ok"])
 
     def test_luks_plan_is_not_executed_here(self):
-        text = "sdb crypt /srv/localdesk\nsda disk /\n"
-        self.assertTrue(on_dmcrypt(text, "/srv/localdesk/shared"))
-        self.assertFalse(on_dmcrypt("sda disk /\n", "/srv/localdesk"))
+        text = "sdb crypt /srv/wingman\nsda disk /\n"
+        self.assertTrue(on_dmcrypt(text, "/srv/wingman/shared"))
+        self.assertFalse(on_dmcrypt("sda disk /\n", "/srv/wingman"))
         commands = luks_plan("tpm2")
         self.assertTrue(any("cryptsetup" in item for item in commands))
         self.assertTrue(any("systemd-cryptenroll" in item for item in commands))
@@ -137,7 +137,7 @@ class AuditAndPackTests(unittest.TestCase):
     def test_chain_seal_and_redaction(self):
         self.assertIn("[ssn]", redact_text("ssn 123-45-6789"))
         self.assertIn("[card]", redact_text("card 4111-1111-1111-1111"))
-        root = Path("/tmp/localdesk-audit-test")
+        root = Path("/tmp/wingman-audit-test")
         if root.exists():
             shutil.rmtree(root)
         first = append_event(root, "auth.login", {"actor": "ada@example.edu", "object": "123-45-6789"})
@@ -161,17 +161,17 @@ class AuditAndPackTests(unittest.TestCase):
         shutil.rmtree(root)
 
     def test_evidence_pack_and_checklist(self):
-        dest = Path("/tmp/localdesk-evidence.zip")
+        dest = Path("/tmp/wingman-evidence.zip")
         result = build_evidence_pack(dest, {"readme.txt": "hello"})
         self.assertEqual(len(result["sha256"]), 64)
         self.assertTrue(dest.with_suffix(".zip.sha256").exists())
         rows = checklist({"audit": "PASS", "av": "PASS", "luks": "FAIL"})
         self.assertTrue(any(row["id"] == "AU-CHAIN" and row["status"] == "PASS" for row in rows))
         self.assertTrue(any(row["id"] == "SC-LUKS" and row["status"] == "FAIL" for row in rows))
-        csv_path = Path("/tmp/localdesk-checklist.csv")
+        csv_path = Path("/tmp/wingman-checklist.csv")
         write_checklist_csv(rows, csv_path)
         self.assertIn("nist_800_53", csv_path.read_text().splitlines()[0])
-        flag = Path("/tmp/localdesk-lockdown")
+        flag = Path("/tmp/wingman-lockdown")
         write_lockdown(flag)
         self.assertIn("break-glass", flag.read_text())
         self.assertEqual(update_plan(False, True, True)[0], "stop: confirmation required")
@@ -182,7 +182,7 @@ class AuditAndPackTests(unittest.TestCase):
         dest.with_suffix(".zip.sha256").unlink(missing_ok=True)
 
     def test_eicar_is_quarantined_and_alerted(self):
-        work = Path("/tmp/localdesk-eicar")
+        work = Path("/tmp/wingman-eicar")
         if work.exists():
             shutil.rmtree(work)
         incoming = work / "incoming"
@@ -196,14 +196,14 @@ class AuditAndPackTests(unittest.TestCase):
         scanner.chmod(0o755)
         sample = incoming / "invoice.txt"
         sample.write_text(EICAR)
-        previous = {key: os.environ.get(key) for key in ("CLAMD_HOST", "CLAMD_REQUIRED", "LOCALDESK_QUARANTINE", "LOCALDESK_AUDIT_DIR", "LOCALDESK_CLAMSCAN", "LOCALDESK_USE_CLAMSCAN", "PATH", "CLAMD_SOCKET")}
+        previous = {key: os.environ.get(key) for key in ("CLAMD_HOST", "CLAMD_REQUIRED", "WINGMAN_QUARANTINE", "WINGMAN_AUDIT_DIR", "WINGMAN_CLAMSCAN", "WINGMAN_USE_CLAMSCAN", "PATH", "CLAMD_SOCKET")}
         os.environ.pop("CLAMD_HOST", None)
         os.environ["CLAMD_SOCKET"] = str(work / "missing.sock")
         os.environ["CLAMD_REQUIRED"] = "1"
-        os.environ["LOCALDESK_QUARANTINE"] = str(quarantine)
-        os.environ["LOCALDESK_AUDIT_DIR"] = str(audit)
-        os.environ["LOCALDESK_CLAMSCAN"] = "auto"
-        os.environ["LOCALDESK_USE_CLAMSCAN"] = "1"
+        os.environ["WINGMAN_QUARANTINE"] = str(quarantine)
+        os.environ["WINGMAN_AUDIT_DIR"] = str(audit)
+        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
         os.environ["PATH"] = str(fake)
         try:
             with self.assertRaises(IngestBlocked) as caught:
@@ -249,15 +249,15 @@ class InstallerWireTests(unittest.TestCase):
         )
         self.assertEqual(env["HF_HUB_OFFLINE"], "1")
         self.assertEqual(env["JWT_EXPIRES_IN"], "8h")
-        self.assertEqual(env["LOCALDESK_LUKS_UNLOCK"], "tpm2")
-        env["LOCALDESK_DOMAIN"] = "assistant.example.edu"
+        self.assertEqual(env["WINGMAN_LUKS_UNLOCK"], "tpm2")
+        env["WINGMAN_DOMAIN"] = "assistant.example.edu"
         caddy = render_caddy(env)
         self.assertIn("tls1.2 tls1.3", caddy)
         self.assertIn("Permissions-Policy", caddy)
         self.assertIn("Content-Security-Policy", caddy)
         self.assertIn("Break-glass sign-in is only available from this server.", caddy)
-        company = render_caddy({**env, "LOCALDESK_TLS_SOURCE": "company", "LOCALDESK_DOMAIN": "assistant.example.edu"})
-        self.assertIn("/etc/localdesk/tls/cert.pem", company)
+        company = render_caddy({**env, "WINGMAN_TLS_SOURCE": "company", "WINGMAN_DOMAIN": "assistant.example.edu"})
+        self.assertIn("/etc/wingman/tls/cert.pem", company)
         wizard = (ROOT / "share" / "wizard" / "index.html").read_text()
         self.assertIn('name="luks" value="tpm2" checked', wizard)
         self.assertIn('name="offbox" value="local" checked', wizard)
@@ -270,7 +270,7 @@ class InstallerWireTests(unittest.TestCase):
         self.assertIn("Recommended for most", wizard)
         self.assertTrue((ROOT / "docs" / "incident-runbook.md").exists())
         self.assertTrue((ROOT / "scripts" / "cis-ubuntu-l1.sh").exists())
-        self.assertIn("PermitRootLogin no", (ROOT / "supply" / "host" / "ssh" / "99-localdesk.conf").read_text())
+        self.assertIn("PermitRootLogin no", (ROOT / "supply" / "host" / "ssh" / "99-wingman.conf").read_text())
 
 
 if __name__ == "__main__":

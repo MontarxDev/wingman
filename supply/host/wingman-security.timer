@@ -1,5 +1,5 @@
 [Unit]
-Description=Weekly LocalDesk vulnerability scan
+Description=Weekly Wingman vulnerability scan
 
 [Timer]
 OnCalendar=weekly

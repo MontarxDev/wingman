@@ -142,9 +142,9 @@ def plain_why(exc: BaseException, step_name: str) -> str:
 
 def retry_command(*, answers_saved: bool, pull_only: bool) -> str:
     if not answers_saved:
-        return "sudo localdesk install"
+        return "sudo wingman install"
     flag = " --pull-only" if pull_only else ""
-    return f"sudo localdesk install --config /etc/localdesk/answers.json{flag}"
+    return f"sudo wingman install --config /etc/wingman/answers.json{flag}"
 
 
 def failure_text(step: int, total: int, name: str, why: str, retry: str) -> str:
@@ -186,7 +186,7 @@ class InstallLog:
         self._beats = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._loop, name="localdesk-progress", daemon=True)
+        self._thread = threading.Thread(target=self._loop, name="wingman-progress", daemon=True)
         self._thread.start()
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)

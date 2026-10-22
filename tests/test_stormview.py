@@ -25,7 +25,7 @@ class StormViewTests(unittest.TestCase):
         self.assertIn("no-new-privileges:false", db)
         self.assertIn("CHOWN", db)
         self.assertIn("SETUID", db)
-        self.assertIn("localdesk-postgres.sh", db)
+        self.assertIn("wingman-postgres.sh", db)
         entry = (ROOT / "compose" / "postgres-entrypoint.sh").read_text()
         self.assertIn("ssl=on", entry)
         self.assertIn("ssl_cert_file", entry)
@@ -52,21 +52,21 @@ class StormViewTests(unittest.TestCase):
             again = []
             self.assertFalse(register_gvisor(Path("/usr/local/bin/runsc"), daemon, restart=lambda: again.append("yes")))
             self.assertEqual(again, [])
-            os.environ["LOCALDESK_SKIP_DOCKER_RESTART"] = "1"
+            os.environ["WINGMAN_SKIP_DOCKER_RESTART"] = "1"
             daemon.write_text("{}\n")
             try:
                 skipped = []
                 self.assertTrue(register_gvisor(Path("/usr/local/bin/runsc"), daemon, restart=lambda: skipped.append("yes")))
                 self.assertEqual(skipped, [])
             finally:
-                os.environ.pop("LOCALDESK_SKIP_DOCKER_RESTART", None)
+                os.environ.pop("WINGMAN_SKIP_DOCKER_RESTART", None)
 
     def test_c_and_d_rerun_removes_code_runner_and_does_not_pull_it(self):
         from lib.setup import pull_services
 
         source = (ROOT / "lib" / "setup.py").read_text()
         self.assertIn('"rm", "-s", "-f", "code-runner"', source)
-        names = pull_services({"LOCALDESK_E2E": "0", "LOCALDESK_ENGINE": "ollama", "CONTENT_EXTRACTION_ENGINE": "docling"})
+        names = pull_services({"WINGMAN_E2E": "0", "WINGMAN_ENGINE": "ollama", "CONTENT_EXTRACTION_ENGINE": "docling"})
         self.assertNotIn("code-runner", names)
         self.assertIn("db", names)
         self.assertIn("open-webui", names)
@@ -78,7 +78,7 @@ class StormViewTests(unittest.TestCase):
         self.assertIn("HOME: /tmp", block)
         self.assertIn("shm_size: 256mb", block)
         self.assertIn("- /root", block)
-        self.assertIn("localdesk-code-runner:0.14.2", block)
+        self.assertIn("wingman-code-runner:0.14.2", block)
 
     def test_f_kuma_cookie_secret_is_a_length_oauth2_proxy_accepts(self):
         from lib.render_env import build_env, cookie_secret, load_versions
@@ -113,16 +113,16 @@ class StormViewTests(unittest.TestCase):
             self.assertNotIn("import yaml", (ROOT / relative).read_text())
         policy = dump_policy(
             {
-                "users_group": "LocalDesk-Users",
-                "admins_group": "LocalDesk-Admins",
+                "users_group": "Wingman-Users",
+                "admins_group": "Wingman-Admins",
                 "knowledge": {"Admissions": {"allow_groups": ["Admissions Staff"], "deny_groups": ["Guests"]}},
             }
         )
         loaded = load_policy(policy)
         self.assertEqual(loaded["knowledge"]["Admissions"]["allow_groups"], ["Admissions Staff"])
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
-        self.assertIn("${LOCALDESK_STATE_DIR}/runtime:/etc/localdesk/runtime:ro", compose)
-        self.assertIn("${LOCALDESK_STATE_DIR}/runtime:/catalog", compose)
+        self.assertIn("${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime:ro", compose)
+        self.assertIn("${WINGMAN_STATE_DIR}/runtime:/catalog", compose)
         self.assertNotIn("retrieval-catalog.json:/", compose)
 
     def test_i_indexer_reuses_a_cached_token_and_cools_down(self):
@@ -141,7 +141,7 @@ class StormViewTests(unittest.TestCase):
                 client.signin()
             self.assertEqual(caught.exception.status, 429)
         ingest = (ROOT / "ingest" / "ingest.py").read_text()
-        self.assertIn("LOCALDESK_WEBUI_TOKEN", ingest)
+        self.assertIn("WINGMAN_WEBUI_TOKEN", ingest)
         self.assertIn("exc.status == 401", ingest)
 
     def test_j_ten_gigabyte_card_fits_qwen3_and_install_does_not_rerun_setup(self):
@@ -176,7 +176,7 @@ class StormViewTests(unittest.TestCase):
         self.assertNotIn("--project-name", argv)
         self.assertIn(str(root / "install" / "compose" / "docker-compose.yml"), argv)
         postinst = (ROOT / "packaging" / "postinst").read_text()
-        self.assertIn("try-restart localdesk-admin-agent.service", postinst)
+        self.assertIn("try-restart wingman-admin-agent.service", postinst)
 
     def test_l_markdown_and_text_files_match_the_default_types(self):
         from lib.sources import _types, matches
@@ -235,12 +235,12 @@ class StormViewTests(unittest.TestCase):
         from scripts.security_scan import images_for_scan, scan_image, trivy_command
 
         lock = json.loads((ROOT / "supply" / "images.lock.json").read_text())
-        ollama = images_for_scan(lock, {"LOCALDESK_ENGINE": "ollama"})
+        ollama = images_for_scan(lock, {"WINGMAN_ENGINE": "ollama"})
         self.assertTrue(ollama)
         self.assertFalse(any(row.get("id") == "VLLM_IMAGE" for row in ollama))
         self.assertTrue(any(row.get("enabled") is False for row in lock.get("images") or []))
         self.assertFalse(any(row.get("enabled") is False for row in ollama))
-        selected = images_for_scan(lock, {"LOCALDESK_ENGINE": "vllm"})
+        selected = images_for_scan(lock, {"WINGMAN_ENGINE": "vllm"})
         self.assertTrue(any(row.get("id") == "VLLM_IMAGE" for row in selected))
         command = trivy_command("trivy", "example.invalid/app@sha256:" + ("ab" * 32))
         self.assertIn("--skip-db-update", command)
@@ -307,13 +307,13 @@ class StormViewTests(unittest.TestCase):
         calls = []
         wizard.shutil.which = lambda name: "/usr/bin/xdg-open" if name == "xdg-open" else None
         wizard.subprocess.Popen = lambda *args, **kwargs: calls.append(args)
-        previous = os.environ.pop("LOCALDESK_OPEN_BROWSER", None)
+        previous = os.environ.pop("WINGMAN_OPEN_BROWSER", None)
         previous_display = os.environ.get("DISPLAY")
         os.environ["DISPLAY"] = ":0"
         try:
             wizard._open_desktop("http://127.0.0.1:8790/")
             self.assertEqual(calls, [])
-            os.environ["LOCALDESK_OPEN_BROWSER"] = "1"
+            os.environ["WINGMAN_OPEN_BROWSER"] = "1"
             wizard._open_desktop("http://127.0.0.1:8790/")
             self.assertTrue(calls)
             self.assertEqual(calls[0][0][0], "xdg-open")
@@ -321,9 +321,9 @@ class StormViewTests(unittest.TestCase):
             wizard.shutil.which = original_which
             wizard.subprocess.Popen = original_popen
             if previous is None:
-                os.environ.pop("LOCALDESK_OPEN_BROWSER", None)
+                os.environ.pop("WINGMAN_OPEN_BROWSER", None)
             else:
-                os.environ["LOCALDESK_OPEN_BROWSER"] = previous
+                os.environ["WINGMAN_OPEN_BROWSER"] = previous
             if previous_display is None:
                 os.environ.pop("DISPLAY", None)
             else:
@@ -345,7 +345,7 @@ class StormViewTests(unittest.TestCase):
         script = (ROOT / "tests" / "e2e_deb.sh").read_text()
         self.assertIn("python3 -m unittest discover", workflow)
         self.assertIn("tests/e2e_deb.sh", workflow)
-        self.assertIn("LOCALDESK_E2E=1", script)
+        self.assertIn("WINGMAN_E2E=1", script)
         self.assertNotIn("self.fail(", (ROOT / "tests" / "test_security_p0.py").read_text())
 
 

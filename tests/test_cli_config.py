@@ -20,7 +20,7 @@ class CliConfigTests(unittest.TestCase):
             return {
                 "url": "http://10.0.0.5",
                 "admin_email": raw["admin_email"],
-                "credentials_file": "/etc/localdesk/admin-credentials",
+                "credentials_file": "/etc/wingman/admin-credentials",
                 "domain_help": "Create a DNS A record.",
             }
 
@@ -29,9 +29,9 @@ class CliConfigTests(unittest.TestCase):
         original_state = cli.setup.STATE
         cli.setup.apply = fake_apply
         cli.os.geteuid = lambda: 0
-        cli.setup.STATE = Path("/tmp") / f"localdesk-cli-{os.getpid()}"
+        cli.setup.STATE = Path("/tmp") / f"wingman-cli-{os.getpid()}"
         cli.setup.STATE.mkdir()
-        path = Path("/tmp") / f"localdesk-answers-{os.getpid()}.json"
+        path = Path("/tmp") / f"wingman-answers-{os.getpid()}.json"
         path.write_text(
             json.dumps(
                 {

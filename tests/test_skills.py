@@ -204,7 +204,7 @@ class SkillPermissionTests(unittest.TestCase):
         set_approvers(store, "staff", ["lead@example.edu"])
         status, _headers, raw = gate.serve(
             "POST",
-            "/api/localdesk/skills",
+            "/api/wingman/skills",
             {"Authorization": "Bearer ada-token"},
             json.dumps({"title": "Weekly note", "body": "First shared wording."}).encode(),
             "10.1.2.3",
@@ -213,7 +213,7 @@ class SkillPermissionTests(unittest.TestCase):
         created = json.loads(raw)
         status, _headers, raw = gate.serve(
             "GET",
-            "/api/localdesk/skills",
+            "/api/wingman/skills",
             {"Cookie": "token=bea-token"},
             b"",
             "10.4.4.4",
@@ -222,7 +222,7 @@ class SkillPermissionTests(unittest.TestCase):
         self.assertEqual(json.loads(raw)["skills"], [])
         status, _headers, raw = gate.serve(
             "POST",
-            "/api/localdesk/skills",
+            "/api/wingman/skills",
             {"Authorization": "Bearer ada-token"},
             json.dumps({"action": "submit", "id": created["id"], "scope": "group", "group": "staff"}).encode(),
             "10.1.2.3",
@@ -231,7 +231,7 @@ class SkillPermissionTests(unittest.TestCase):
         notice = (runtime / "skill-notifications.jsonl").read_text()
         self.assertIn("lead@example.edu", notice)
         self.assertNotIn("First shared wording.", notice)
-        status, _headers, page = gate.serve("GET", "/localdesk/skills", {}, b"", "")
+        status, _headers, page = gate.serve("GET", "/wingman/skills", {}, b"", "")
         self.assertEqual(status, 200)
         self.assertIn(b"Your skills", page)
         audit = "".join(path.read_text() for path in (self.root / "audit").glob("*.jsonl"))
@@ -251,7 +251,7 @@ class SkillPermissionTests(unittest.TestCase):
         self.assertIn("Skills", html)
         self.assertIn('data-help="skills-pending"', html)
         self.assertNotIn("innerHTML", html + script + user_page)
-        self.assertIn("localdesk_0.2.11_amd64.deb", (ROOT / "README.md").read_text())
+        self.assertIn("wingman_0.2.12_amd64.deb", (ROOT / "README.md").read_text())
 
 
 if __name__ == "__main__":

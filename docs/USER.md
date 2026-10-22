@@ -1,4 +1,4 @@
-# Using LocalDesk
+# Using Wingman
 
 Open the address your administrator gave you, for example `https://assistant.example.edu`. Sign in with the same work account you use on your PC.
 

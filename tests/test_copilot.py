@@ -67,15 +67,15 @@ class CopilotTests(unittest.TestCase):
         scanner.chmod(0o755)
         self.previous = {
             key: os.environ.get(key)
-            for key in ("CLAMD_HOST", "CLAMD_REQUIRED", "LOCALDESK_QUARANTINE", "LOCALDESK_AUDIT_DIR", "LOCALDESK_CLAMSCAN", "LOCALDESK_USE_CLAMSCAN", "PATH", "CLAMD_SOCKET")
+            for key in ("CLAMD_HOST", "CLAMD_REQUIRED", "WINGMAN_QUARANTINE", "WINGMAN_AUDIT_DIR", "WINGMAN_CLAMSCAN", "WINGMAN_USE_CLAMSCAN", "PATH", "CLAMD_SOCKET")
         }
         os.environ.pop("CLAMD_HOST", None)
         os.environ["CLAMD_SOCKET"] = str(self.root / "missing.sock")
         os.environ["CLAMD_REQUIRED"] = "0"
-        os.environ["LOCALDESK_QUARANTINE"] = str(self.root / "quarantine")
-        os.environ["LOCALDESK_AUDIT_DIR"] = str(self.root / "audit")
-        os.environ["LOCALDESK_CLAMSCAN"] = "auto"
-        os.environ["LOCALDESK_USE_CLAMSCAN"] = "1"
+        os.environ["WINGMAN_QUARANTINE"] = str(self.root / "quarantine")
+        os.environ["WINGMAN_AUDIT_DIR"] = str(self.root / "audit")
+        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
         os.environ["PATH"] = str(self.fake)
         save_policy(
             self.runtime,
@@ -141,7 +141,7 @@ class CopilotTests(unittest.TestCase):
             NOW,
             engine="fallback",
         )
-        self.assertEqual(fallback["generator"], "localdesk-ooxml")
+        self.assertEqual(fallback["generator"], "wingman-ooxml")
         packed = zipfile.ZipFile(self.runtime / "copilot" / "files" / f"{fallback['id']}.docx")
         self.assertIn(CANARY, packed.read("word/document.xml").decode())
         self.assertFalse(feature_enabled(save_policy(self.runtime, {"groups": {"Staff": {"office": True}}}), ["staff"], "office"))
@@ -355,13 +355,13 @@ class CopilotTests(unittest.TestCase):
             sessions_path=sessions,
         )
         (self.root / "secrets").mkdir(exist_ok=True)
-        status, _headers, raw = gate.serve("GET", "/localdesk/copilot", {}, b"", "")
+        status, _headers, raw = gate.serve("GET", "/wingman/copilot", {}, b"", "")
         self.assertEqual(status, 200)
         self.assertIn(b"Office tools", raw)
         self.assertNotIn(b"innerHTML", (ROOT / "share" / "copilot" / "app.js").read_bytes())
         status, _headers, raw = gate.serve(
             "POST",
-            "/api/localdesk/copilot",
+            "/api/wingman/copilot",
             {"Authorization": "Bearer ada-token"},
             json.dumps({"action": "office", "kind": "pdf", "title": "Note", "body": "Hello", "source_ids": ["staff-doc", "finance-doc"]}).encode(),
             "10.1.2.3",
@@ -377,7 +377,7 @@ class CopilotTests(unittest.TestCase):
         self.assertEqual(status, 403, raw)
         status, _headers, raw = gate.serve(
             "POST",
-            "/api/localdesk/copilot",
+            "/api/wingman/copilot",
             {"Authorization": "Bearer ada-token"},
             json.dumps({"action": "mail", "mail_action": "send", "draft": {"body": "send this secret"}}).encode(),
             "10.1.2.3",

@@ -144,12 +144,27 @@ function showLogin() {
   document.getElementById("login").hidden = false;
 }
 
+function roleNames(groups) {
+  const names = (groups || []).slice();
+  const alias = {
+    "LocalDesk-Admins": "Wingman-Admins",
+    "LocalDesk-Auditors": "Wingman-Auditors",
+    "LocalDesk-Helpdesk": "Wingman-Helpdesk",
+    "LocalDesk-SkillApprovers": "Wingman-SkillApprovers",
+    "LocalDesk-Users": "Wingman-Users"
+  };
+  names.forEach(function (name) {
+    if (alias[name] && names.indexOf(alias[name]) === -1) names.push(alias[name]);
+  });
+  return names;
+}
+
 function showApp(upn, groups) {
   document.getElementById("login").hidden = true;
   document.getElementById("app").hidden = false;
   document.getElementById("who").textContent = "Signed in as " + upn;
-  const names = groups || [];
-  const approverOnly = names.indexOf("LocalDesk-SkillApprovers") !== -1 && names.indexOf("LocalDesk-Admins") === -1 && names.indexOf("LocalDesk-Auditors") === -1 && names.indexOf("LocalDesk-Helpdesk") === -1;
+  const names = roleNames(groups);
+  const approverOnly = names.indexOf("Wingman-SkillApprovers") !== -1 && names.indexOf("Wingman-Admins") === -1 && names.indexOf("Wingman-Auditors") === -1 && names.indexOf("Wingman-Helpdesk") === -1;
   const requested = (location.hash || "#overview").replace("#", "") || "overview";
   const page = approverOnly ? "skills" : requested;
   showPage(document.getElementById("page-" + page) ? page : "overview");
@@ -768,7 +783,7 @@ let brandView = null;
 function applyBrand(view) {
   if (!view) return;
   brandView = view;
-  const name = view.assistant_name || "LocalDesk";
+  const name = view.assistant_name || "Wingman";
   document.title = name + " admin";
   const loginTitle = document.getElementById("login-title");
   if (loginTitle) loginTitle.textContent = name + " admin";
@@ -810,12 +825,13 @@ function applyTheme(theme) {
   const button = document.getElementById("theme-toggle");
   if (button) button.setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
   if (button) button.textContent = theme === "dark" ? "Light theme" : "Dark theme";
-  try { localStorage.setItem("localdesk-theme", theme); } catch (err) { /* the page still switches */ }
+  try { localStorage.setItem("wingman-theme", theme); } catch (err) { /* the page still switches */ }
   if (brandView) applyBrand(brandView);
 }
 
 try {
-  applyTheme(localStorage.getItem("localdesk-theme") === "dark" ? "dark" : "light");
+  const savedTheme = localStorage.getItem("wingman-theme") || localStorage.getItem("localdesk-theme");
+  applyTheme(savedTheme === "dark" ? "dark" : "light");
 } catch (err) {
   applyTheme("light");
 }
@@ -920,7 +936,7 @@ document.getElementById("audit-csv").addEventListener("click", function () {
     const blob = new Blob([result.csv || ""], { type: "text/csv" });
     const link = el("a", "audit.csv");
     link.href = URL.createObjectURL(blob);
-    link.download = "localdesk-audit.csv";
+    link.download = "wingman-audit.csv";
     link.click();
     showStatus("Downloaded " + result.count + " rows.", "ok");
   }).catch(function (error) { showStatus(error.message, "bad"); });
@@ -1278,7 +1294,7 @@ function loadBranding() {
   return call("branding.get").then(function (result) {
     const row = result.branding || {};
     document.getElementById("brand-org").value = row.organization_name || "";
-    document.getElementById("brand-assistant").value = row.assistant_name || "LocalDesk";
+    document.getElementById("brand-assistant").value = row.assistant_name || "Wingman";
     document.getElementById("brand-accent").value = row.accent || "#1d4ed8";
     document.getElementById("brand-primary").value = row.primary || "#1e3a8a";
     document.getElementById("brand-signin").value = row.sign_in_message || "";
