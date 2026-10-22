@@ -395,6 +395,66 @@ ADMIN_HELP: tuple[Help, ...] = (
         ),
     ),
     _help(
+        "components-check",
+        "Check for updates",
+        "Compares each installed pin with a newer digest an administrator has recorded on this server.",
+        (
+            "You see the installed version and the recorded newer version before anything changes.",
+            "The check does not contact a registry and does not pull an image.",
+            "A floating latest tag is refused.",
+        ),
+        (
+            "A newer version appears only after its digest is recorded here.",
+            "The check does not install anything.",
+            "ClamAV signatures are the only update that can run on a schedule.",
+        ),
+    ),
+    _help(
+        "components-update",
+        "Update one component",
+        "Backs up with restic, snapshots the database, pulls the recorded digest, and rolls back if health or the model self-test fails.",
+        (
+            "You type UPDATE after reading the changelog and the advisory link.",
+            "The previous pin and its snapshot stay so revert can put them back.",
+            "A failed health check restores the previous version.",
+        ),
+        (
+            "The assistant can restart while the new pin is checked.",
+            "The backup has to succeed or the pull does not start.",
+            "This does not float to a latest tag.",
+        ),
+    ),
+    _help(
+        "components-revert",
+        "Revert one component",
+        "Restores one of the last three known-good pins and the snapshot saved with it.",
+        (
+            "Revert is one confirmation and does not invent a version.",
+            "The current pin is backed up first, so a bad revert can be undone.",
+            "Config for that pin is restored with the digest.",
+        ),
+        (
+            "You can go back only as far as the saved pins, which stops at three.",
+            "A failed health check after revert returns to the pin you just left.",
+            "Connectors and bundled libraries are not packages and have nothing to revert.",
+        ),
+    ),
+    _help(
+        "components-update-all",
+        "Update every recorded component",
+        "Uses one backup and one database snapshot, then applies each recorded digest. Any failed check restores the whole set.",
+        (
+            "One confirmation covers every component that has a newer recorded digest.",
+            "A failure on a later component rolls the earlier ones back too.",
+            "ClamAV signatures stay on their own schedule and are not part of this pass.",
+        ),
+        (
+            "The assistant is unavailable while the checks run.",
+            "A component with no recorded digest is left as it is.",
+            "You still type UPDATE ALL. A click is not enough.",
+        ),
+    ),
+    _help(
         "updates-apply",
         "Apply the pinned update",
         "Runs the same update as the command line: notes, a backup, then the pinned images, and a rollback if health fails.",

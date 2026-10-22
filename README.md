@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh 
 Or build and install the package (GitHub Releases also attaches `wingman_<version>_amd64.deb` when a `v*` tag is pushed):
 
 ```bash
-sudo apt install ./wingman_0.2.13_amd64.deb
+sudo apt install ./wingman_0.2.14_amd64.deb
 ```
 
 The package prints a one-time setup code and this line:
@@ -104,10 +104,11 @@ sudo wingman backup
 sudo wingman security
 sudo wingman logs open-webui
 sudo wingman update
+sudo wingman components
 sudo wingman uninstall --yes
 ```
 
-`wingman update` prints the pinned changelog, checks registry digests, asks you to type `yes`, and takes an encrypted backup before it pulls. `wingman help clamav` (and `restic`, `kuma`, `n8n`, `laya`) explains the optional pieces.
+`wingman update` prints the pinned changelog, checks registry digests, asks you to type `yes`, and takes an encrypted backup before it pulls. `wingman components` lists every pinned component, the installed version, and any newer digest recorded on the server. An update still waits for `--yes`, takes a backup, and rolls back if the health check fails. ClamAV signatures are the only automatic update. `wingman help clamav` (and `restic`, `kuma`, `n8n`, `laya`) explains the optional pieces.
 
 `sudo wingman sync-groups --map snapshot.json` replaces managed group membership from a JSON object of email to group names. An empty list removes that person from every managed group.
 

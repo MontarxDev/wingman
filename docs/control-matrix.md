@@ -70,7 +70,7 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | Encrypted backup plan | existing | restic arguments and a password field. A backup is not run here. | `tests/test_security_p0.py` |
 | Offsite option | existing | The wizard can name an SFTP repository. It is not contacted from this machine. | installer answers |
 | Scheduled restore execution | not feasible here | `backups.restore` records the plan and, when execute is off, does not run `restic`. | agent returns the armed note |
-| Admin-approved update and rollback | existing | `update_plan` stops without confirmation, and adds rollback when the health check fails. | `tests/test_security_p0.py` |
+| Admin-approved update and rollback | existing | `update_plan` stops without confirmation, and adds rollback when the health check fails. Per-component update and revert keep the last three pins. | `tests/test_security_p0.py`, `tests/test_components.py` |
 | Secrets handling | existing | Root-only env, redaction of password, totp, token, and secret fields. Secrets are not printed by the agent. | `tests/test_admin.py` |
 
 ## Incident response
@@ -130,6 +130,10 @@ The command, package, pages, paths, and environment variables are Wingman. An ex
 ## SkillSpector 0.2.13
 
 Submitted and edited skills, and each connector, are scanned with NVIDIA SkillSpector v2.13.0 before an approver can accept them. The scan is `skillspector scan --no-llm` with no network. The approval screen shows the score from 0 to 100, the findings, and the recommendation. High and malicious results are blocked. Medium results need an administrator. The older checks for tools, code, web search, connectors, and outside addresses still apply. A deeper review uses only the local model and cannot clear a static block. An administrator approves a scanner pin before shared skills and connectors are scanned again. Scan scores and finding ids are written to the audit log. The skill text and the connector token are not. Test: `tests/test_skillspector.py`.
+
+## Components 0.2.14
+
+The admin page Updates & Components and `wingman components` list every pinned image, model, connector, library, SkillSpector, faster-whisper, ClamAV, and Wingman itself. Each row shows the installed version, a newer version only when a digest is recorded locally, and the changelog and advisory links. Update and Update all take one restic backup and a database snapshot, pull that digest, verify it, then run health checks and the model self-test. A failed check restores the previous pin. Revert keeps the last three known-good pins and their snapshots. ClamAV signatures are the only automatic update. CI keeps the `.deb` artifact for 3 days and uploads it only for a push to the default branch or a tag. Test: `tests/test_components.py`.
 
 ## Still true after 0.2.6
 

@@ -47,7 +47,7 @@
         <button type="button" data-page="models">Models and engine</button>
         <button type="button" data-page="sources">Knowledge sources</button>
         <button type="button" data-page="documents">Documents</button>
-        <button type="button" data-page="updates">Updates</button>
+        <button type="button" data-page="updates">Updates & Components</button>
         <button type="button" data-page="backups">Backups</button>
         <button type="button" data-page="security">Security</button>
         <button type="button" data-page="alerts">Alerts</button>
@@ -479,9 +479,18 @@
       </section>
 
       <section id="page-updates" data-page-panel="updates" hidden>
-        <h2 data-help="updates-apply">Updates</h2>
+        <h2 data-help="components-update">Updates & Components</h2>
+        <p class="note" data-help="components-revert">Nothing updates by itself except ClamAV signatures. Update takes a backup and a database snapshot, checks the digest, then runs health checks and the model self-test. A failed check restores the previous pin.</p>
+        <div class="actions">
+          <button type="button" id="components-check" class="secondary" data-help="components-check">Check for updates</button>
+          <button type="button" id="components-update-all" data-help="components-update-all">Update all</button>
+        </div>
+        <div id="component-list"></div>
+        <h3>Update history</h3>
+        <div id="component-history"></div>
+        <h3>Pinned set</h3>
         <div id="update-body"></div>
-        <div class="actions"><button type="button" id="updates-apply">Apply with backup</button></div>
+        <div class="actions"><button type="button" id="updates-apply" data-help="updates-apply">Apply pinned set</button></div>
       </section>
 
       <section id="page-backups" data-page-panel="backups" hidden>

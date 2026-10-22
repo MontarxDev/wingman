@@ -178,8 +178,11 @@ sudo wingman models test
 
 Container images in `VERSIONS` match `supply/images.lock.json` and are pinned as `tag@sha256:…`. Do not switch them to a floating tag. `sudo wingman update` prints the changelog and advisory links, checks that each tag still points at the locked digest (and runs `cosign verify` when a pin is marked signed), then asks you to type `yes`. It takes a restic backup before it pulls. `--yes` skips the prompt and still runs the backup. Nothing here uses Watchtower, and unattended-upgrades patches Ubuntu security updates only. Docker and NVIDIA packages are blacklisted from those automatic upgrades.
 
+`wingman components` lists Open WebUI, Ollama, vLLM, Docling, ClamAV, SkillSpector, faster-whisper, the MCP connectors, Caddy, Postgres, Uptime Kuma, n8n, the model catalog, and Wingman. Check compares a digest recorded on this server. It does not contact a registry. `wingman components update <name> --yes` and the admin Update button take a restic backup and a database snapshot, pull that digest, and roll back if health checks or the model self-test fail. Revert restores one of the last three known-good pins. ClamAV signatures are the only automatic update.
+
 ```bash
 sudo wingman update
+sudo wingman components
 sudo wingman security
 sudo wingman backup
 sudo wingman restore /srv/wingman/backups/manual/postgres.sql

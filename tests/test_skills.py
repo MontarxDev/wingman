@@ -254,7 +254,7 @@ class SkillPermissionTests(unittest.TestCase):
         self.assertIn("Skills", html)
         self.assertIn('data-help="skills-pending"', html)
         self.assertNotIn("innerHTML", html + script + user_page)
-        self.assertIn("wingman_0.2.13_amd64.deb", (ROOT / "README.md").read_text())
+        self.assertIn("wingman_0.2.14_amd64.deb", (ROOT / "README.md").read_text())
 
 
 if __name__ == "__main__":

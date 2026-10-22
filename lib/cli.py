@@ -179,6 +179,45 @@ def cmd_logs(args) -> None:
     _compose(*command)
 
 
+def cmd_components(args) -> None:
+    from lib.components import ComponentBook, ComponentError
+
+    action = args.components_command or "list"
+    changing = action in {"update", "revert", "update-all"}
+    book = ComponentBook(setup.STATE, setup.ROOT, execute=bool(changing and args.yes))
+    try:
+        if action == "list":
+            for row in book.list_rows():
+                auto = " automatic" if row["auto"] else ""
+                print(f"{row['name']}: installed {row['installed']}; latest {row['latest']}; {row['status']}{auto}")
+            return
+        if action == "history":
+            for row in book.history():
+                print(f"{row.get('at', '')} {row.get('id', '')} {row.get('action', '')} {row.get('result', '')}")
+            if not book.history():
+                print("No component updates are recorded.")
+            return
+        if action == "check":
+            names = [args.name] if args.name else [row["id"] for row in book.list_rows()]
+            for name in names:
+                book.check(name)
+            print("Check compared the local feed. No registry was contacted.")
+            return
+        if not args.yes:
+            raise SystemExit("Refusing to change a component without --yes.")
+        if action == "update":
+            result = book.update(args.name, actor="cli", confirm="UPDATE")
+        elif action == "revert":
+            result = book.revert(args.name, actor="cli", confirm="REVERT")
+        else:
+            result = book.update_all(actor="cli", confirm="UPDATE ALL")
+    except ComponentError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(result["result"])
+    for command in result.get("commands") or []:
+        print(" ".join(command))
+
+
 def cmd_update(args) -> None:
     from lib.supply import assert_minimums, assert_versions_match_lock, confirm_update, update_briefing, verify_live_digests
 
@@ -763,6 +802,21 @@ def main() -> None:
     update.add_argument("--yes", action="store_true")
     update.add_argument("--check", action="store_true")
     update.set_defaults(func=cmd_update)
+    components = sub.add_parser("components")
+    components_sub = components.add_subparsers(dest="components_command")
+    components_sub.add_parser("list")
+    components_check = components_sub.add_parser("check")
+    components_check.add_argument("name", nargs="?")
+    components_update = components_sub.add_parser("update")
+    components_update.add_argument("name")
+    components_update.add_argument("--yes", action="store_true")
+    components_revert = components_sub.add_parser("revert")
+    components_revert.add_argument("name")
+    components_revert.add_argument("--yes", action="store_true")
+    components_all = components_sub.add_parser("update-all")
+    components_all.add_argument("--yes", action="store_true")
+    components_sub.add_parser("history")
+    components.set_defaults(func=cmd_components, components_command="list", name="", yes=False)
     audit = sub.add_parser("audit")
     audit_sub = audit.add_subparsers(dest="audit_command", required=True)
     verify = audit_sub.add_parser("verify")

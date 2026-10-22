@@ -134,6 +134,9 @@ REAUTH = frozenset(
         "chat.disable",
         "chat.enable",
         "updates.apply",
+        "components.update",
+        "components.revert",
+        "components.update_all",
         "backups.restore",
         "engine.set",
         "sources.remove",
@@ -251,6 +254,10 @@ class AdminAgent:
             "sources.remove": self.sources_remove,
             "updates.status": self.updates_status,
             "updates.apply": self.updates_apply,
+            "components.check": self.components_check,
+            "components.update": self.components_update,
+            "components.revert": self.components_revert,
+            "components.update_all": self.components_update_all,
             "backups.status": self.backups_status,
             "backups.run": self.backups_run,
             "backups.restore": self.backups_restore,
@@ -1356,12 +1363,16 @@ class AdminAgent:
         cache = self.state / "advisories.json"
         known = set()
         advisories = new_advisories(json.loads(cache.read_text()) if cache.exists() else {"advisories": []}, known)
+        book = self._components()
         return {
             "briefing": update_briefing(),
             "trivy": report.get("images", report.get("trivy", [])),
             "advisories": advisories,
             "reboot_required": Path("/var/run/reboot-required").exists(),
             "plan": update_plan(True, True, True),
+            "components": book.list_rows(),
+            "history": book.history(),
+            "automatic": ["clamav-signatures"],
         }
 
     def updates_apply(self, args: dict, actor: str) -> dict:
@@ -1372,6 +1383,64 @@ class AdminAgent:
             return {"ran": False, "plan": plan, "note": "Apply is armed. On the office server it backs up, pulls the pinned images, and rolls back if health fails."}
         self._run(["wingman", "update", "--yes"])
         return {"ran": True, "plan": plan}
+
+    def _components(self):
+        from lib.components import ComponentBook
+
+        return ComponentBook(self.state, self.install, runner=self._run, execute=self.execute)
+
+    def _component_call(self, action):
+        from lib.components import ComponentError
+
+        try:
+            return action()
+        except ComponentError as exc:
+            raise AgentError(str(exc)) from exc
+
+    def _audit_component(self, action: str, result: dict, actor: str) -> None:
+        self._audit(
+            "components." + action,
+            {
+                "id": result.get("id") or "",
+                "result": result.get("result") or "",
+                "installed": result.get("installed") or "",
+                "target": result.get("target") or "",
+            },
+            actor,
+        )
+
+    def components_check(self, args: dict, actor: str) -> dict:
+        del actor
+        component_id = str(args.get("id") or "").strip()
+        book = self._components()
+        if component_id:
+            return self._component_call(lambda: book.check(component_id))
+        rows = []
+        for item in book.list_rows():
+            rows.append(self._component_call(lambda ident=item["id"]: book.check(ident)))
+        return {"components": rows}
+
+    def components_update(self, args: dict, actor: str) -> dict:
+        self._confirm(args, "UPDATE")
+        result = self._component_call(
+            lambda: self._components().update(str(args.get("id") or ""), actor=actor, confirm="UPDATE")
+        )
+        self._audit_component("update", result, actor)
+        return result
+
+    def components_revert(self, args: dict, actor: str) -> dict:
+        self._confirm(args, "REVERT")
+        result = self._component_call(
+            lambda: self._components().revert(str(args.get("id") or ""), actor=actor, confirm="REVERT")
+        )
+        self._audit_component("revert", result, actor)
+        return result
+
+    def components_update_all(self, args: dict, actor: str) -> dict:
+        self._confirm(args, "UPDATE ALL")
+        result = self._component_call(lambda: self._components().update_all(actor=actor, confirm="UPDATE ALL"))
+        self._audit_component("update_all", result, actor)
+        return result
 
     def backups_status(self, args: dict, actor: str) -> dict:
         del args, actor

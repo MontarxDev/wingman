@@ -660,8 +660,109 @@ function loadDocs() {
   });
 }
 
+function safeLink(href, label) {
+  if (!/^https:\/\//.test(href || "")) return el("span", label);
+  const link = document.createElement("a");
+  link.textContent = label;
+  link.href = href;
+  link.rel = "noopener noreferrer";
+  link.target = "_blank";
+  return link;
+}
+
+function componentGroups(rows) {
+  const groups = [
+    ["Programs", ["image", "package", "bundled", "signatures"]],
+    ["Models", ["model"]],
+    ["Connectors", ["connector"]],
+    ["Libraries", ["library"]],
+  ];
+  return groups.map(function (group) {
+    return { title: group[0], rows: rows.filter(function (row) { return group[1].indexOf(row.kind) !== -1; }) };
+  }).filter(function (group) { return group.rows.length; });
+}
+
+function componentCard(row) {
+  const card = el("div", null, "card");
+  card.setAttribute("data-component", row.id);
+  card.appendChild(el("p", row.name));
+  card.appendChild(el("p", "Installed " + (row.installed || "unknown") + ". Latest " + (row.latest || row.installed || "unknown") + ". " + (row.status || ""), "note"));
+  if (row.auto) card.appendChild(el("p", "This is the only automatic update.", "note"));
+  if (row.note) card.appendChild(el("p", row.note, "note"));
+  if (row.known && row.known.length) card.appendChild(el("p", "Earlier versions: " + row.known.join(", "), "note"));
+  const links = el("p");
+  if (row.changelog) {
+    links.appendChild(safeLink(row.changelog, "Changelog"));
+    links.appendChild(document.createTextNode(" "));
+  }
+  if (row.advisory) links.appendChild(safeLink(row.advisory, "Security advisories"));
+  if (links.childNodes.length) card.appendChild(links);
+  if (!isAdmin()) return card;
+  const actions = el("div", null, "actions");
+  const check = el("button", "Check for updates");
+  check.type = "button";
+  check.className = "secondary";
+  check.addEventListener("click", function () {
+    call("components.check", { id: row.id }).then(loadUpdates).catch(function (error) { showStatus(error.message, "bad"); });
+  });
+  actions.appendChild(check);
+  if (row.updatable && (row.status === "available" || row.kind === "signatures")) {
+    const update = el("button", row.kind === "signatures" ? "Update signatures" : "Update");
+    update.type = "button";
+    update.addEventListener("click", function () {
+      confirmed("UPDATE", "Back up and update " + row.name + " to the recorded pin. Type UPDATE.", function () {
+        return call("components.update", { id: row.id, confirm: "UPDATE" }).then(loadUpdates);
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    actions.appendChild(update);
+  }
+  if (row.updatable && row.kind !== "signatures" && row.known && row.known.length) {
+    const revert = el("button", "Revert");
+    revert.type = "button";
+    revert.className = "secondary";
+    revert.addEventListener("click", function () {
+      confirmed("REVERT", "Restore the previous pin for " + row.name + ". Type REVERT.", function () {
+        return call("components.revert", { id: row.id, confirm: "REVERT" }).then(loadUpdates);
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    actions.appendChild(revert);
+  }
+  card.appendChild(actions);
+  return card;
+}
+
+function renderComponents(rows, history) {
+  const list = document.getElementById("component-list");
+  clear(list);
+  componentGroups(rows || []).forEach(function (group) {
+    list.appendChild(el("h3", group.title));
+    group.rows.forEach(function (row) { list.appendChild(componentCard(row)); });
+  });
+  const log = document.getElementById("component-history");
+  clear(log);
+  const table = el("table");
+  const head = el("tr");
+  ["When", "Component", "Action", "Result"].forEach(function (name) { head.appendChild(el("th", name)); });
+  const thead = el("thead");
+  thead.appendChild(head);
+  table.appendChild(thead);
+  const body = el("tbody");
+  (history || []).forEach(function (row) {
+    const line = el("tr");
+    line.appendChild(el("td", row.at || ""));
+    line.appendChild(el("td", row.id || ""));
+    line.appendChild(el("td", row.action || ""));
+    line.appendChild(el("td", (row.result || "") + (row.before ? " " + row.before + " to " + (row.after || "") : "")));
+    body.appendChild(line);
+  });
+  if (!(history || []).length) body.appendChild(el("tr")).appendChild(el("td", "No component updates are recorded."));
+  table.appendChild(body);
+  log.appendChild(table);
+}
+
 function loadUpdates() {
   return call("updates.status").then(function (result) {
+    renderComponents(result.components || [], result.history || []);
     const node = document.getElementById("update-body");
     clear(node);
     node.appendChild(el("h3", "What an update would do"));
@@ -1041,6 +1142,17 @@ document.getElementById("docs-reindex").addEventListener("click", function () {
   const path = document.getElementById("reindex-path").value.trim();
   confirmed(path, "The next pass will read this file again. Type the path.", function () {
     return call("docs.reindex", { path: path, confirm: path }).then(loadDocs);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("components-check").addEventListener("click", function () {
+  call("components.check", {}).then(function () {
+    showStatus("Checked the recorded feed. No registry was contacted.", "ok");
+    return loadUpdates();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("components-update-all").addEventListener("click", function () {
+  confirmed("UPDATE ALL", "Back up once, then apply every recorded digest. A failed check restores the set. Type UPDATE ALL.", function () {
+    return call("components.update_all", { confirm: "UPDATE ALL" }).then(loadUpdates);
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("updates-apply").addEventListener("click", function () {
