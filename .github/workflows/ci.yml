@@ -22,10 +22,15 @@ jobs:
           sudo tar -C /usr/local/bin -xzf /tmp/syft.tar.gz syft
       - name: Build the Debian package
         run: bash packaging/build-deb.sh
+      - name: Read the package version
+        id: version
+        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+      - name: Require the versioned package
+        run: test -f "dist/localdesk_${{ steps.version.outputs.version }}_amd64.deb"
       - uses: actions/upload-artifact@v4
         with:
-          name: localdesk-deb
-          if-no-files-found: warn
+          name: localdesk-${{ steps.version.outputs.version }}-deb
+          if-no-files-found: error
           path: |
             dist/localdesk_*_amd64.deb
             dist/SHA256SUMS

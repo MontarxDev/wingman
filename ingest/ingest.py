@@ -17,11 +17,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lib.access import group_grants, is_public_grant, public_grants
+from lib.access import assert_private, grants_for_groups, group_grants, is_public_grant, public_grants
 from lib.security.malware import IngestBlocked, clam_scan, gate, interpret_clam
 from lib.webui import WebUI, WebUIError, citation_filename
 
 SHARED = Path(os.environ.get("LOCALDESK_SHARED", "/shared"))
+SOURCES = Path(os.environ.get("LOCALDESK_SOURCES", "/sources"))
 STATE_PATH = Path(os.environ.get("LOCALDESK_INGEST_STATE", "/state/ingested.json"))
 INTERVAL = int(os.environ.get("LOCALDESK_INGEST_INTERVAL", "15"))
 BASE = os.environ.get("LOCALDESK_WEBUI_INTERNAL", "http://open-webui:8080")
@@ -104,15 +105,77 @@ def ensure_knowledge(client: WebUI, group: dict) -> dict:
     return created
 
 
-def ingest_file(client: WebUI, knowledge_id: str, path: Path) -> None:
+def ingest_file(client: WebUI, knowledge_id: str, path: Path, citation: str | None = None) -> None:
     verdict = gate(path)
     if verdict == "infected":
         raise RuntimeError(f"{path.name} was blocked by the virus scan and was not sent to Docling.")
-    relative = path.relative_to(SHARED) if path.is_relative_to(SHARED) else Path(path.name)
-    uploaded = client.upload_file(path, citation_filename(str(relative)))
+    if citation is None:
+        relative = path.relative_to(SHARED) if path.is_relative_to(SHARED) else Path(path.name)
+        citation = citation_filename(str(relative))
+    uploaded = client.upload_file(path, citation)
     uploaded_id = file_id(uploaded)
     wait_until_processed(client, uploaded_id)
     client.request("POST", f"/api/v1/knowledge/{knowledge_id}/file/add", {"file_id": uploaded_id})
+
+
+def source_mirrors(root: Path) -> list[tuple[Path, dict]]:
+    """Local mirrors that are not paused. The remote system is not contacted here."""
+    found = []
+    if not root.exists():
+        return found
+    for folder in sorted(path for path in root.iterdir() if path.is_dir()):
+        meta_path = folder / "meta.json"
+        mirror = folder / "mirror"
+        if not meta_path.is_file() or not mirror.is_dir():
+            continue
+        meta = json.loads(meta_path.read_text())
+        if meta.get("paused"):
+            continue
+        found.append((mirror, meta))
+    return found
+
+
+def ensure_source_knowledge(client: WebUI, meta: dict) -> dict:
+    name = meta["name"]
+    group_ids = [ensure_group(client, group_name)["id"] for group_name in meta.get("groups") or []]
+    grants = grants_for_groups(group_ids, write=False)
+    assert_private(grants)
+    listing = client.request("GET", "/api/v1/knowledge/")
+    items = listing.get("items", listing if isinstance(listing, list) else [])
+    existing = next((item for item in items if item.get("name") == name), None)
+    if existing:
+        client.request("POST", f"/api/v1/knowledge/{existing['id']}/access/update", {"access_grants": grants})
+        existing["access_grants"] = grants
+        return existing
+    return client.request(
+        "POST",
+        "/api/v1/knowledge/create",
+        {"name": name, "description": f"Read-only source {name}", "access_grants": grants},
+    )
+
+
+def scan_sources(client: WebUI, state: dict, root: Path | None = None) -> None:
+    for mirror, meta in source_mirrors(root or SOURCES):
+        try:
+            knowledge = ensure_source_knowledge(client, meta)
+        except (WebUIError, RuntimeError, ValueError) as exc:
+            print(f"ingest: skipping source {meta.get('name')}: {exc}", flush=True)
+            continue
+        source_id = meta.get("id") or mirror.parent.name
+        for file_path in sorted(path for path in mirror.rglob("*") if path.is_file() and not path.name.startswith(".")):
+            relative = str(file_path.relative_to(mirror))
+            key = f"sources/{source_id}/{relative}"
+            digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+            if state["files"].get(key) == digest:
+                continue
+            try:
+                ingest_file(client, knowledge["id"], file_path, citation_filename(f"{meta['name']}/{relative}"))
+            except (WebUIError, RuntimeError, TimeoutError, IngestBlocked) as exc:
+                print(f"ingest: {key} failed: {exc}", flush=True)
+                continue
+            state["files"][key] = digest
+            save_state(state)
+            print(f"ingest: indexed {key}", flush=True)
 
 
 def scan_once(client: WebUI, state: dict) -> None:
@@ -138,6 +201,7 @@ def scan_once(client: WebUI, state: dict) -> None:
             state["files"][key] = digest
             save_state(state)
             print(f"ingest: indexed {key}", flush=True)
+    scan_sources(client, state)
 
 
 def main() -> None:

@@ -184,29 +184,40 @@ class Handler(BaseHTTPRequestHandler):
                 return
             state.progress = {"lines": [], "done": False, "error": "", "result": None, "running": True}
 
-        def log(line: str) -> None:
+        from lib.progress import InstallLog
+
+        tracker = InstallLog(path=STATE_DIR / "install.log", echo=None, interval=2)
+
+        def publish(**updates) -> None:
+            snap = tracker.snapshot()
             with state.lock:
-                state.progress["lines"].append(line)
-                state.progress["lines"] = state.progress["lines"][-400:]
+                current = state.progress
+                snap["lines"] = list(tracker.lines[-400:])
+                snap["done"] = updates.get("done", current.get("done", False))
+                snap["running"] = updates.get("running", current.get("running", True))
+                snap["result"] = updates.get("result", current.get("result"))
+                failure = tracker.failure
+                snap["error"] = updates.get("error", failure["text"] if failure else current.get("error") or "")
+                snap["failure"] = failure
+                state.progress = snap
+
+        tracker.on_change = publish
+        publish(running=True, done=False, error="", result=None)
 
         def work() -> None:
             try:
-                result = setup.apply(data, log)
-                with state.lock:
-                    state.progress["result"] = result
-                    state.progress["done"] = True
+                result = setup.apply(data, tracker)
+                publish(result=result, done=True, running=False, error="")
                 if state.mode == "setup":
                     subprocess.run(["systemctl", "disable", "localdesk-setup.service"], check=False, capture_output=True)
                     delay = float(os.environ.get("LOCALDESK_SETUP_EXIT_DELAY", "60"))
                     threading.Timer(delay, self.server.shutdown).start()
             except Exception as exc:
-                log(str(exc))
-                with state.lock:
-                    state.progress["error"] = str(exc)
-                    state.progress["done"] = True
+                info = tracker.failure or tracker.fail(exc)
+                publish(error=info["text"], done=True, running=False)
             finally:
-                with state.lock:
-                    state.progress["running"] = False
+                tracker.close()
+                publish(running=False)
 
         threading.Thread(target=work, daemon=True).start()
         self._json(202, {"ok": True})

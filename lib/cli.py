@@ -72,6 +72,19 @@ def prompt_answers() -> dict:
     return answers
 
 
+def cmd_sources_sync(_args) -> None:
+    if os.geteuid() != 0:
+        raise SystemExit("Run as root: sudo localdesk sources sync")
+    from lib.sources import Store
+
+    rows = Store(setup.STATE).sync_due()
+    if not rows:
+        print("No knowledge source was due.")
+        return
+    for row in rows:
+        print(f"{row.get('name')}: {row.get('message') or 'checked'}")
+
+
 def cmd_install(args) -> None:
     if os.geteuid() != 0:
         raise SystemExit("Run as root: sudo localdesk install")
@@ -81,7 +94,15 @@ def cmd_install(args) -> None:
         raw = prompt_answers()
     if getattr(args, "pull_only", False):
         raw["pull_only"] = True
-    result = setup.apply(raw)
+    from lib.progress import InstallLog
+
+    tracker = InstallLog(path=setup.STATE / "install.log", echo=print, tty=sys.stderr)
+    try:
+        result = setup.apply(raw, tracker)
+    except Exception:
+        raise SystemExit(1) from None
+    finally:
+        tracker.close()
     if result.get("pull_only"):
         print(result["message"])
         return
@@ -589,6 +610,9 @@ def main() -> None:
         help="Download container images and Ollama models, then stop so setup can be finished later.",
     )
     install.set_defaults(func=cmd_install)
+    sources = sub.add_parser("sources")
+    sources_sub = sources.add_subparsers(dest="sources_command", required=True)
+    sources_sub.add_parser("sync").set_defaults(func=cmd_sources_sync)
     setup_cmd = sub.add_parser("setup")
     setup_cmd.set_defaults(func=cmd_setup)
     settings = sub.add_parser("settings")

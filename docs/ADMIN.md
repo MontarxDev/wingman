@@ -6,6 +6,24 @@ The break-glass admin password is created at install and stored in `/etc/localde
 
 Chats are private to each person. The admin account is not given the product's "browse other people's chats" switch. Someone with root on the server can still read the database. Treat server root as a privileged operator.
 
+## Knowledge sources
+
+The admin console has a Knowledge sources page. A source is a place the assistant may read, not only a drop folder on this server. The choices are a local folder, an SMB/CIFS Windows share, an NFS export, a SharePoint library, a work or school OneDrive, WebDAV or Nextcloud, an S3-compatible bucket, and optional Google Drive.
+
+Each source has a test button, a schedule, include and exclude patterns, file-type filters, and the directory groups that may ask about it. Those groups are applied when the file is added to the knowledge base. The sync account only reads files it is allowed to read. LocalDesk does not copy every NTFS or SharePoint permission onto each chunk, and it never writes or deletes the remote file.
+
+Credentials are encrypted under `/etc/localdesk/secrets/`. The audit log records the add, change, or removal and redacts passwords and keys. ClamAV scans each file before it is indexed. Removing a source asks for the source name and then deletes that source's index entries.
+
+`sudo localdesk sources sync` runs the sources that are due. A timer on the office server calls it about every 15 minutes.
+
+## Install progress
+
+The browser wizard and `sudo localdesk install` show the current step, an overall percent, download progress for images and models, time remaining, and a heartbeat. The file `/etc/localdesk/install.log` does not contain the progress bars. A failure names the step, a plain-English reason, and the retry command, usually `sudo localdesk install --config /etc/localdesk/answers.json`.
+
+## CPU-only servers
+
+With no NVIDIA GPU, the suggestion is Ollama and a 4-bit model that fits the memory and the core count. vLLM is called out as a poor fit and is not selected. Docling stays on the CPU image. The speed sentence is a planning estimate, not a benchmark from this machine.
+
 ## Groups and folders
 
 Each directory group you name gets a folder:

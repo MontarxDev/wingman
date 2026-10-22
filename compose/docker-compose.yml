@@ -209,6 +209,7 @@ services:
       LOCALDESK_MAX_UPLOAD_BYTES: ${LOCALDESK_MAX_UPLOAD_BYTES:-104857600}
       LOCALDESK_QUARANTINE: /quarantine
       LOCALDESK_AUDIT_DIR: /audit
+      LOCALDESK_SOURCES: /sources
       PYTHONPATH: /opt/localdesk
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -219,6 +220,7 @@ services:
       - /srv/localdesk/quarantine:/quarantine
       - /srv/localdesk/audit:/audit
       - /run/clamav:/run/clamav:ro
+      - ${LOCALDESK_STATE_DIR}/sources:/sources:ro
     tmpfs:
       - /tmp
       - /run

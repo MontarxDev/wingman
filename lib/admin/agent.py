@@ -42,7 +42,8 @@ ADMIN_GROUP = "LocalDesk-Admins"
 SERVICES = ("caddy", "open-webui", "db", "ollama", "vllm", "docling", "ingest", "admin")
 ENGINES = ("ollama", "vllm", "both")
 EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
-HIDDEN = {"password", "totp", "token", "secret"}
+HIDDEN = {"password", "totp", "token", "secret", "client_secret", "secret_access_key", "private_key"}
+_SECRET_PARTS = ("password", "totp", "token", "secret", "private_key", "credential")
 
 
 class AgentError(Exception):
@@ -53,8 +54,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _safe(args: dict) -> dict:
-    return {key: ("[redacted]" if key in HIDDEN else value) for key, value in args.items()}
+def _secret_key(key: str) -> bool:
+    lowered = str(key).lower()
+    return any(part in lowered for part in _SECRET_PARTS)
+
+
+def _safe(value):
+    if isinstance(value, dict):
+        return {key: ("[redacted]" if _secret_key(key) else _safe(item)) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_safe(item) for item in value]
+    return value
 
 
 def _name(value: str) -> str:
@@ -113,6 +123,12 @@ class AdminAgent:
             "engine.set": self.engine_set,
             "docs.list": self.docs_list,
             "docs.reindex": self.docs_reindex,
+            "sources.list": self.sources_list,
+            "sources.save": self.sources_save,
+            "sources.test": self.sources_test,
+            "sources.pause": self.sources_pause,
+            "sources.reindex": self.sources_reindex,
+            "sources.remove": self.sources_remove,
             "updates.status": self.updates_status,
             "updates.apply": self.updates_apply,
             "backups.status": self.backups_status,
@@ -400,7 +416,14 @@ class AdminAgent:
 
     def _gpu(self) -> dict:
         if shutil.which("nvidia-smi") is None:
-            return {"available": False, "note": "No NVIDIA tool is installed on this server."}
+            return {
+                "available": False,
+                "cpu_only": True,
+                "note": (
+                    "No NVIDIA GPU was found. Use Ollama on this CPU. vLLM will not run here. "
+                    "Docling stays on the CPU image. A short reply is slower than on a graphics card."
+                ),
+            }
         text = self._run(
             [
                 "nvidia-smi",
@@ -764,6 +787,81 @@ class AdminAgent:
         state_path.parent.mkdir(parents=True, exist_ok=True)
         state_path.write_text(json.dumps(state, indent=2) + "\n")
         return {"cleared": key}
+
+    def _source_store(self):
+        from lib.sources import Store
+
+        return Store(self.state, runner=self.runner if self.execute else None, execute=self.execute)
+
+    def sources_list(self, args: dict, actor: str) -> dict:
+        del args, actor
+        return {"sources": self._source_store().list_sources()}
+
+    def sources_save(self, args: dict, actor: str) -> dict:
+        del actor
+        try:
+            saved = self._source_store().save(args)
+        except Exception as exc:
+            from lib.sources import SourceError
+
+            if isinstance(exc, SourceError):
+                raise AgentError(str(exc)) from exc
+            raise
+        return saved
+
+    def sources_test(self, args: dict, actor: str) -> dict:
+        del actor
+        try:
+            return self._source_store().test(_name(str(args.get("id") or "")))
+        except Exception as exc:
+            from lib.sources import SourceError
+
+            if isinstance(exc, SourceError):
+                raise AgentError(str(exc)) from exc
+            raise
+
+    def sources_pause(self, args: dict, actor: str) -> dict:
+        del actor
+        try:
+            return self._source_store().pause(_name(str(args.get("id") or "")), bool(args.get("paused", True)))
+        except Exception as exc:
+            from lib.sources import SourceError
+
+            if isinstance(exc, SourceError):
+                raise AgentError(str(exc)) from exc
+            raise
+
+    def sources_reindex(self, args: dict, actor: str) -> dict:
+        del actor
+        try:
+            return self._source_store().reindex(_name(str(args.get("id") or "")))
+        except Exception as exc:
+            from lib.sources import SourceError
+
+            if isinstance(exc, SourceError):
+                raise AgentError(str(exc)) from exc
+            raise
+
+    def sources_remove(self, args: dict, actor: str) -> dict:
+        del actor
+        source_id = _name(str(args.get("id") or ""))
+        try:
+            source = self._source_store().get(source_id)
+        except Exception as exc:
+            from lib.sources import SourceError
+
+            if isinstance(exc, SourceError):
+                raise AgentError(str(exc)) from exc
+            raise
+        self._confirm(args, source["name"])
+        try:
+            return self._source_store().remove(source_id, str(args.get("confirm") or ""))
+        except Exception as exc:
+            from lib.sources import SourceError
+
+            if isinstance(exc, SourceError):
+                raise AgentError(str(exc)) from exc
+            raise
 
     def updates_status(self, args: dict, actor: str) -> dict:
         del args, actor

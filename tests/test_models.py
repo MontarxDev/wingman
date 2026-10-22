@@ -96,6 +96,25 @@ class RankTests(unittest.TestCase):
         small = rank(hw(8, 4, 100, ()), users=4)
         self.assertEqual(small["recommended"]["id"], "qwen2.5:1.5b")
         self.assertEqual(small["embed_model"], "all-minilm")
+        self.assertTrue(report["cpu_only"])
+        self.assertIn("Ollama", report["vllm_warning"])
+        self.assertIn("vLLM", report["vllm_warning"])
+        self.assertEqual(report["docling_image"], "cpu")
+        self.assertIn("CPU image", report["docling_note"])
+        self.assertIn("planning estimate", report["speed_note"])
+        self.assertIn("4-bit", report["speed_note"])
+
+    def test_few_cores_do_not_get_a_large_model_and_vllm_falls_back(self):
+        wide = rank(hw(64, 2, 500, ()), users=1)
+        self.assertEqual(wide["recommended"]["id"], "qwen2.5:1.5b")
+        self.assertEqual(wide["recommended"]["engine"], "ollama")
+        self.assertTrue(all(row["params_b"] <= 1.5 for row in wide["choices"]))
+        asked = rank(PROFILE_CPU, users=2, engine="vllm")
+        self.assertEqual(asked["recommended"]["engine"], "ollama")
+        self.assertIn("will not be installed", asked["vllm_warning"])
+        plan = plan_install(PROFILE_CPU, {"engine": "vllm", "concurrent_users": 2})
+        self.assertEqual(plan["engine"], "ollama")
+        self.assertIn("vLLM", plan["model_warning"])
 
     def test_old_compute_capability_cannot_use_vllm(self):
         report = rank(hw(64, 8, 400, (gpu(24, 6.1, "P100"),)), users=4)

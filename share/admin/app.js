@@ -149,6 +149,14 @@ function showApp(upn) {
   showPage(document.getElementById("page-" + page) ? page : "overview");
 }
 
+function setPageState(text, kind) {
+  const node = document.getElementById("page-state");
+  if (!node) return;
+  node.hidden = !text;
+  node.textContent = text || "";
+  node.className = "page-state" + (kind ? " " + kind : "");
+}
+
 function showPage(name) {
   document.querySelectorAll("[data-page-panel]").forEach(function (panel) {
     panel.hidden = panel.getAttribute("data-page-panel") !== name;
@@ -164,6 +172,7 @@ function showPage(name) {
     audit: loadAudit,
     access: loadAccess,
     models: loadModels,
+    sources: loadSources,
     documents: loadDocs,
     updates: loadUpdates,
     backups: loadBackups,
@@ -171,8 +180,17 @@ function showPage(name) {
     alerts: loadAlerts,
     settings: loadSettings,
   };
-  if (!loaders[name]) return;
-  loaders[name]().catch(function (error) { showStatus(error.message, "bad"); });
+  const title = name.charAt(0).toUpperCase() + name.slice(1);
+  setPageState("Loading " + title + "…", "loading");
+  const run = loaders[name];
+  if (!run) {
+    setPageState("");
+    return;
+  }
+  run().then(function () { setPageState(""); }).catch(function (error) {
+    setPageState(error.message || "This page could not load.", "error");
+    showStatus(error.message, "bad");
+  });
 }
 
 function loadHealth() {
@@ -361,6 +379,154 @@ function loadModels() {
   });
 }
 
+function sourceKind() {
+  return document.getElementById("source-type").value;
+}
+
+function showSourceFields() {
+  const kind = sourceKind();
+  const visible = {
+    "source-local-fields": kind === "local",
+    "source-host-fields": kind === "smb" || kind === "nfs",
+    "source-share-fields": kind === "smb",
+    "source-export-fields": kind === "nfs",
+    "source-url-fields": kind === "webdav",
+    "source-site-fields": kind === "sharepoint",
+    "source-user-fields": kind === "onedrive",
+    "source-bucket-fields": kind === "s3",
+    "source-folder-fields": kind === "gdrive",
+    "source-login-fields": kind === "smb" || kind === "webdav",
+    "source-graph-fields": kind === "sharepoint" || kind === "onedrive",
+    "source-s3-secret-fields": kind === "s3",
+    "source-gdrive-secret-fields": kind === "gdrive",
+  };
+  Object.keys(visible).forEach(function (id) {
+    const node = document.getElementById(id);
+    if (node) node.hidden = !visible[id];
+  });
+}
+
+function sourcePayload() {
+  const kind = sourceKind();
+  const secrets = {};
+  if (kind === "smb" || kind === "webdav") {
+    secrets.username = document.getElementById("source-username").value;
+    secrets.password = document.getElementById("source-password").value;
+    if (kind === "smb") secrets.domain = document.getElementById("source-domain").value;
+  }
+  if (kind === "sharepoint" || kind === "onedrive") {
+    secrets.tenant_id = document.getElementById("source-tenant").value;
+    secrets.client_id = document.getElementById("source-client").value;
+    secrets.client_secret = document.getElementById("source-client-secret").value;
+  }
+  if (kind === "s3") {
+    secrets.access_key_id = document.getElementById("source-access-key").value;
+    secrets.secret_access_key = document.getElementById("source-secret-key").value;
+  }
+  if (kind === "gdrive") {
+    secrets.client_email = document.getElementById("source-client-email").value;
+    secrets.private_key = document.getElementById("source-private-key").value;
+  }
+  const payload = {
+    id: document.getElementById("source-id").value,
+    name: document.getElementById("source-name").value.trim(),
+    type: kind,
+    interval_minutes: Number(document.getElementById("source-interval").value),
+    include: document.getElementById("source-include").value,
+    exclude: document.getElementById("source-exclude").value,
+    file_types: document.getElementById("source-file-types").value,
+    groups: document.getElementById("source-groups").value,
+    path: document.getElementById("source-path").value.trim(),
+    host: document.getElementById("source-host").value.trim(),
+    share: document.getElementById("source-share").value.trim(),
+    export: document.getElementById("source-export").value.trim(),
+    url: document.getElementById("source-url").value.trim(),
+    site: document.getElementById("source-site").value.trim(),
+    library: document.getElementById("source-library").value.trim(),
+    user: document.getElementById("source-user").value.trim(),
+    endpoint: document.getElementById("source-endpoint").value.trim(),
+    bucket: document.getElementById("source-bucket").value.trim(),
+    prefix: document.getElementById("source-prefix").value.trim(),
+    region: document.getElementById("source-region").value.trim(),
+    folder_id: document.getElementById("source-folder").value.trim(),
+    read_only: true,
+  };
+  const filled = {};
+  Object.keys(secrets).forEach(function (key) {
+    if (secrets[key]) filled[key] = secrets[key];
+  });
+  if (Object.keys(filled).length) payload.secrets = filled;
+  return payload;
+}
+
+function fillSource(row) {
+  document.getElementById("source-id").value = row.id || "";
+  document.getElementById("source-name").value = row.name || "";
+  document.getElementById("source-type").value = row.type || "local";
+  document.getElementById("source-interval").value = String(row.interval_minutes == null ? 60 : row.interval_minutes);
+  const location = row.location || {};
+  document.getElementById("source-path").value = location.path || "";
+  document.getElementById("source-host").value = location.host || "";
+  document.getElementById("source-share").value = location.share || "";
+  document.getElementById("source-export").value = location.export || "";
+  document.getElementById("source-url").value = location.url || "";
+  document.getElementById("source-site").value = location.site || "";
+  document.getElementById("source-library").value = location.library || "Documents";
+  document.getElementById("source-user").value = location.user || "";
+  document.getElementById("source-endpoint").value = location.endpoint || "";
+  document.getElementById("source-bucket").value = location.bucket || "";
+  document.getElementById("source-prefix").value = location.prefix || "";
+  document.getElementById("source-region").value = location.region || "us-east-1";
+  document.getElementById("source-folder").value = location.folder_id || "";
+  document.getElementById("source-include").value = (row.include || []).join(", ");
+  document.getElementById("source-exclude").value = (row.exclude || []).join(", ");
+  document.getElementById("source-file-types").value = (row.file_types || []).join(", ");
+  document.getElementById("source-groups").value = (row.groups || []).join(", ");
+  document.getElementById("source-password").value = "";
+  document.getElementById("source-client-secret").value = "";
+  document.getElementById("source-secret-key").value = "";
+  document.getElementById("source-private-key").value = "";
+  showSourceFields();
+}
+
+function badge(text, kind) {
+  return el("span", text, "badge " + (kind || ""));
+}
+
+function loadSources() {
+  showSourceFields();
+  return call("sources.list").then(function (result) {
+    const list = document.getElementById("sources-list");
+    clear(list);
+    const rows = result.sources || [];
+    if (!rows.length) {
+      list.appendChild(el("p", "No knowledge sources yet. Add a folder or a share below.", "note"));
+      return;
+    }
+    rows.forEach(function (row) {
+      const card = el("div", null, "card");
+      const status = row.status || {};
+      card.appendChild(el("p", row.name + " · " + row.type));
+      const flags = el("p");
+      flags.appendChild(badge(row.paused ? "Paused" : "Active", row.paused ? "warn" : "ok"));
+      flags.appendChild(badge("Read only", "ok"));
+      const count = status.files || 0;
+      flags.appendChild(badge(count + (count === 1 ? " file" : " files"), ""));
+      card.appendChild(flags);
+      const when = status.last_sync ? "Last sync " + status.last_sync : "Not synced yet";
+      const errors = (status.errors || []).length ? " Errors: " + status.errors.join("; ") : "";
+      card.appendChild(el("p", when + "." + errors, errors ? "banner warn" : "note"));
+      card.appendChild(el("p", "Groups: " + ((row.groups || []).join(", ") || "none"), "note"));
+      const edit = el("button", "Edit");
+      edit.type = "button";
+      edit.className = "secondary";
+      edit.addEventListener("click", function () { fillSource(row); });
+      card.appendChild(edit);
+      list.appendChild(card);
+    });
+  });
+}
+
 function loadDocs() {
   return call("docs.list").then(function (result) {
     const folders = document.getElementById("folders");
@@ -505,6 +671,80 @@ document.getElementById("login-form").addEventListener("submit", function (event
 
 document.getElementById("logout").addEventListener("click", function () {
   api("/admin/api/logout", {}).then(function () { showLogin(); }).catch(function () { showLogin(); });
+});
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  const button = document.getElementById("theme-toggle");
+  if (button) button.setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
+  if (button) button.textContent = theme === "dark" ? "Light theme" : "Dark theme";
+  try { localStorage.setItem("localdesk-theme", theme); } catch (err) { /* the page still switches */ }
+}
+
+try {
+  applyTheme(localStorage.getItem("localdesk-theme") === "dark" ? "dark" : "light");
+} catch (err) {
+  applyTheme("light");
+}
+document.getElementById("theme-toggle").addEventListener("click", function () {
+  const current = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+  applyTheme(current);
+});
+document.getElementById("source-type").addEventListener("change", showSourceFields);
+document.getElementById("source-test").addEventListener("click", function () {
+  const payload = sourcePayload();
+  call("sources.save", payload).then(function (saved) {
+    document.getElementById("source-id").value = saved.id;
+    return call("sources.test", { id: saved.id });
+  }).then(function (result) {
+    document.getElementById("source-message").textContent = result.message || "Test finished.";
+    showStatus(result.ok === false ? result.message : "Connection check finished.", result.ok === false ? "bad" : "ok");
+    return loadSources();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("source-save").addEventListener("click", function () {
+  call("sources.save", sourcePayload()).then(function (saved) {
+    document.getElementById("source-id").value = saved.id;
+    showStatus("Saved " + saved.name + ".", "ok");
+    return loadSources();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("source-pause").addEventListener("click", function () {
+  const id = document.getElementById("source-id").value;
+  if (!id) {
+    showStatus("Save the source first.", "bad");
+    return;
+  }
+  call("sources.pause", { id: id, paused: true }).then(function () {
+    showStatus("Paused. Scheduled sync will skip it.", "ok");
+    return loadSources();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("source-reindex").addEventListener("click", function () {
+  const id = document.getElementById("source-id").value;
+  if (!id) {
+    showStatus("Save the source first.", "bad");
+    return;
+  }
+  call("sources.reindex", { id: id }).then(function (result) {
+    document.getElementById("source-message").textContent = result.message || "Reindex finished.";
+    showStatus(result.message || "Reindex finished.", "ok");
+    return loadSources();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("source-remove").addEventListener("click", function () {
+  const id = document.getElementById("source-id").value;
+  const name = document.getElementById("source-name").value.trim();
+  if (!id || !name) {
+    showStatus("Choose a saved source first.", "bad");
+    return;
+  }
+  confirmed(name, "This removes the source and purges its indexed files. Type the source name.", function () {
+    return call("sources.remove", { id: id, confirm: name }).then(function () {
+      document.getElementById("source-id").value = "";
+      return loadSources();
+    });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 
 document.querySelectorAll("nav button").forEach(function (button) {

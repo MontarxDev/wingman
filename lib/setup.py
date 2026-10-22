@@ -239,9 +239,11 @@ def _run(command: list[str], log, *, cwd: Path | None = None, env: dict | None =
     )
     assert process.stdout is not None
     for line in process.stdout:
-        if hide_progress_line(line):
-            continue
-        log(line.rstrip())
+        raw = line.rstrip("\n")
+        if hasattr(log, "feed"):
+            log.feed(raw)
+        elif not hide_progress_line(raw):
+            log(raw)
     code = process.wait()
     if code != 0 and check:
         raise RuntimeError(f"Command failed ({code}): {' '.join(command[:4])}")
@@ -281,6 +283,46 @@ def profiles_for(env: dict) -> list[str]:
     return selected
 
 
+def install_steps(answers: dict) -> list:
+    """Plain-English install steps. Minutes are the usual time, not a promise."""
+    from lib.progress import Step
+
+    e2e = bool(answers.get("e2e"))
+    engine = (answers.get("engine") or "ollama").lower()
+    pull_only = bool(answers.get("pull_only"))
+    hold = not e2e and not answers.get("skip_firewall")
+    steps = [
+        Step("prepare", "Preparing the server", 8),
+        Step("settings", "Saving settings and folders", 1),
+    ]
+    if "laya" in (answers.get("addons") or []) and not pull_only and not e2e:
+        steps.append(Step("laya", "Building the Laya add-on", 8))
+    if hold:
+        steps.append(Step("egress-open", "Opening download access", 1))
+    steps.append(Step("images", "Downloading container images", 20))
+    if engine in {"ollama", "both"} or e2e:
+        steps.append(Step("chat", "Downloading the chat model", 15))
+    else:
+        steps.append(Step("chat", "Leaving chat on vLLM", 1))
+    steps.append(Step("embed", "Downloading the embedding model", 4))
+    if pull_only:
+        if hold:
+            steps.append(Step("egress-close", "Closing download access", 1))
+        steps.append(Step("ready", "Finishing the download", 1))
+        return steps
+    steps.append(Step("assistant", "Starting the assistant", 5))
+    if engine in {"vllm", "both"} and not e2e:
+        steps.append(Step("vllm", "Waiting for the vLLM model to load", 12))
+    if hold:
+        steps.append(Step("egress-close", "Closing download access", 1))
+        steps.append(Step("restart", "Restarting with downloads closed", 2))
+    if not e2e:
+        steps.append(Step("check", "Checking that the model can answer", 4))
+    steps.append(Step("access", "Restricting models to the selected groups", 2))
+    steps.append(Step("ready", "Finishing setup", 1))
+    return steps
+
+
 def _compose(
     env: dict,
     log,
@@ -288,8 +330,9 @@ def _compose(
     extra_profiles: tuple[str, ...] = (),
     extra_files: tuple[str, ...] = (),
     check: bool = True,
+    progress: str = "quiet",
 ) -> int:
-    command = ["docker", "compose", "--progress", "quiet", "--env-file", str(STATE / "env"), "-f", str(COMPOSE)]
+    command = ["docker", "compose", "--progress", progress, "--env-file", str(STATE / "env"), "-f", str(COMPOSE)]
     gpu = STATE / "gpu.yml"
     if gpu.exists():
         command.extend(["-f", str(gpu)])
@@ -451,6 +494,23 @@ def assert_groups_private(answers: dict, env: dict) -> None:
 
 
 def apply(raw: dict, log=log_print) -> dict:
+    from lib.progress import InstallLog
+
+    tracker = log if isinstance(log, InstallLog) else InstallLog(echo=log, path=STATE / "install.log")
+    owns = tracker is not log
+    try:
+        return _apply(raw, tracker)
+    except Exception as exc:
+        if tracker.failure is None:
+            tracker.fail(exc)
+        tracker.write_failure()
+        raise
+    finally:
+        if owns:
+            tracker.close()
+
+
+def _apply(raw: dict, log=log_print) -> dict:
     answers = normalize(raw)
     info = detect_hardware()
     if answers.get("e2e"):
@@ -467,7 +527,12 @@ def apply(raw: dict, log=log_print) -> dict:
             log("Warning: " + warning)
         elif plan.get("model_why"):
             log(plan["model_why"])
-    log("Preparing the server (Docker, firewall, folders).")
+    if hasattr(log, "set_steps"):
+        log.set_steps(install_steps(answers))
+        log.pull_only = bool(answers.get("pull_only"))
+        log.begin("prepare")
+    else:
+        log("Preparing the server (Docker, firewall, folders).")
     prepare_host(answers, log)
     STATE.mkdir(parents=True, exist_ok=True)
     cert = STATE / "ldap-ca.crt"
@@ -485,6 +550,8 @@ def apply(raw: dict, log=log_print) -> dict:
     env = build_env(answers, versions, existing)
     assert_groups_private(answers, env)
     pull_only = bool(answers.pop("pull_only", False))
+    if hasattr(log, "begin"):
+        log.begin("settings")
     saved = {
         key: value
         for key, value in answers.items()
@@ -492,6 +559,8 @@ def apply(raw: dict, log=log_print) -> dict:
     }
     (STATE / "answers.json").write_text(json.dumps(saved, indent=2) + "\n")
     (STATE / "answers.json").chmod(0o600)
+    if hasattr(log, "answers_saved"):
+        log.answers_saved = True
     env_path = STATE / "env"
     env_path.write_text(format_env(env))
     env_path.chmod(0o600)
@@ -519,11 +588,9 @@ def apply(raw: dict, log=log_print) -> dict:
     if pull_only:
         log("This run only downloads images and models. Setup is not finished until you install again without --pull-only.")
     if "laya" in answers["addons"] and not pull_only:
+        if hasattr(log, "begin"):
+            log.begin("laya")
         _ensure_laya(env, log)
-    if pull_only:
-        log("Downloading container images, then the Ollama models. The assistant is not started in this run.")
-    else:
-        log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
     hold_updates = not answers.get("e2e") and not answers.get("skip_firewall")
     online = STATE / "hf-online.yml"
     updates = STATE / "egress-updates-open"
@@ -531,16 +598,27 @@ def apply(raw: dict, log=log_print) -> dict:
         online.write_text('services:\n  vllm:\n    environment:\n      HF_HUB_OFFLINE: "0"\n')
         updates.write_text("open\n")
         updates.chmod(0o600)
+        if hasattr(log, "begin"):
+            log.begin("egress-open")
         log("Opening registry and model-host egress for this install.")
         _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
     else:
         log("Leaving container egress unchanged for this run.")
+    if hasattr(log, "begin"):
+        log.begin("images")
+    log("Downloading container images. The log keeps errors only. The status line shows the download.")
+    _compose(env, log, "pull", progress="json")
     if pull_only:
-        _compose(env, log, "pull")
         _compose(env, log, "up", "-d", "ollama")
     elif hold_updates:
+        if hasattr(log, "begin"):
+            log.begin("assistant")
+        log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
         _compose(env, log, "up", "-d", "--remove-orphans", extra_files=(str(online),))
     else:
+        if hasattr(log, "begin"):
+            log.begin("assistant")
+        log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
         _compose(env, log, "up", "-d", "--remove-orphans")
     engine = env.get("LOCALDESK_ENGINE", "ollama")
     if not pull_only and engine == "ollama":
@@ -557,10 +635,16 @@ def apply(raw: dict, log=log_print) -> dict:
         model = env.get("LOCALDESK_OLLAMA_MODEL") or env["LOCALDESK_MODEL"]
         if ":latest" in model:
             raise RuntimeError(f"Refusing to download a floating tag ({model}).")
+        if hasattr(log, "begin"):
+            log.begin("chat")
         log(f"Downloading the Ollama chat model ({model}).")
         _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
     else:
+        if hasattr(log, "begin"):
+            log.begin("chat")
         log("Chat is served by vLLM. Ollama is kept for embeddings only.")
+    if hasattr(log, "begin"):
+        log.begin("embed")
     log(f"Downloading the embedding model ({embed_pull}).")
     _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", embed_pull)
     if pull_only:
@@ -569,8 +653,12 @@ def apply(raw: dict, log=log_print) -> dict:
                 updates.unlink()
             if online.exists():
                 online.unlink()
+            if hasattr(log, "begin"):
+                log.begin("egress-close")
             log("Closing registry egress. Signature and OS security updates stay allowed.")
             _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
+        if hasattr(log, "begin"):
+            log.begin("ready")
         message = (
             "Images and models are on disk. "
             "Run sudo localdesk install again without --pull-only to finish setup."
@@ -587,6 +675,8 @@ def apply(raw: dict, log=log_print) -> dict:
             "domain_help": "",
         }
     if engine in {"vllm", "both"}:
+        if hasattr(log, "begin"):
+            log.begin("vllm")
         log("Waiting for vLLM to load its AWQ or GPTQ weights.")
         _wait_vllm(env, log)
     if hold_updates:
@@ -594,14 +684,24 @@ def apply(raw: dict, log=log_print) -> dict:
             updates.unlink()
         if online.exists():
             online.unlink()
+        if hasattr(log, "begin"):
+            log.begin("egress-close")
         log("Closing registry egress. Signature and OS security updates stay allowed.")
         _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
+        if hasattr(log, "begin"):
+            log.begin("restart")
         _compose(env, log, "up", "-d")
     if not answers.get("e2e"):
+        if hasattr(log, "begin"):
+            log.begin("check")
         _capability_check(env, log)
+    if hasattr(log, "begin"):
+        log.begin("access")
     log("Restricting models to the selected groups.")
     _run(["python3", str(ROOT / "scripts" / "apply_access.py")], log, env={**os.environ, "LOCALDESK_ENV": str(env_path), "LOCALDESK_WEBUI": "http://127.0.0.1"})
     _close_setup_port()
+    if hasattr(log, "begin"):
+        log.begin("ready")
     address = lan_ip()
     url = env["WEBUI_URL"]
     result = {

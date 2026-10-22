@@ -490,6 +490,140 @@ ADMIN_HELP: tuple[Help, ...] = (
         recommended=True,
     ),
     _help(
+        "sources",
+        "Knowledge sources",
+        "A source is a place LocalDesk is allowed to read so the assistant can answer from those files.",
+        (
+            "One list covers a server folder, a Windows share, NFS, SharePoint, OneDrive, WebDAV, S3, and Google Drive.",
+            "Each source can be tested, paused, and indexed again without a shell command.",
+            "Removing a source also removes its indexed chunks after you type the name.",
+        ),
+        (
+            "The sync account sees only the files that account can read.",
+            "A cloud source needs an application login created by the tenant admin.",
+            "The first copy can take a long time on a large share.",
+        ),
+        recommended=True,
+    ),
+    _help(
+        "source-local",
+        "Folder on this server",
+        "Reads a folder that already lives on this machine, such as an upload directory. Files are copied into the index mirror and the originals stay put.",
+        (
+            "No network share and no extra password.",
+            "Permissions are the Unix permissions of the folder.",
+            "The fastest choice when the files are already on this server.",
+        ),
+        (
+            "A folder on another computer is not visible until you share it.",
+            "Everyone who can read that folder on disk can see the same files the sync sees.",
+        ),
+        recommended=True,
+    ),
+    _help(
+        "source-smb",
+        "Windows share (SMB)",
+        "Reads a Windows file share with an Active Directory service account. The mount is read-only, and the password is stored encrypted, not in the command.",
+        (
+            "Uses the file server the office already has.",
+            "The service account only sees files that account is allowed to open.",
+            "Staff groups you name are the people who can ask about the copy.",
+        ),
+        (
+            "The service account must be allowed to read the share.",
+            "LocalDesk does not copy every NTFS permission onto each answer.",
+            "A password change means editing the source and saving it again.",
+        ),
+    ),
+    _help(
+        "source-nfs",
+        "NFS export",
+        "Reads a Unix NFS export with a read-only mount. There is no write option in the mount command.",
+        (
+            "Fits a file server that already exports NFS.",
+            "No password is stored when the export uses the server address.",
+            "The mount options are read-only, nosuid, and nodev.",
+        ),
+        (
+            "NFS permissions follow the server, which is easy to get wrong.",
+            "A world-readable export becomes a world-readable source.",
+        ),
+    ),
+    _help(
+        "source-sharepoint",
+        "SharePoint library",
+        "Reads one SharePoint document library with Microsoft Graph for a work or school tenant. The app registration must be read-only. Personal Outlook.com is not supported.",
+        (
+            "Uses the document library people already work in.",
+            "Graph is called with GET after a read-only organization login.",
+            "Files the app cannot read are skipped.",
+        ),
+        (
+            "Someone has to create the app registration in the tenant.",
+            "Sites.Read.All is broad, so give it only to this service.",
+            "LocalDesk does not mirror every SharePoint sharing link.",
+        ),
+    ),
+    _help(
+        "source-onedrive",
+        "OneDrive for work or school",
+        "Reads one work or school OneDrive with Microsoft Graph. Personal Microsoft accounts are not supported, and the login is read-only.",
+        (
+            "Covers a shared mailbox or a department account.",
+            "The same read-only Graph login as SharePoint.",
+            "You name the work account whose drive is read.",
+        ),
+        (
+            "A personal OneDrive.com account will not connect.",
+            "The app can read other drives if the tenant grants that.",
+            "Sharing links inside OneDrive are not copied one by one.",
+        ),
+    ),
+    _help(
+        "source-webdav",
+        "WebDAV or Nextcloud",
+        "Reads a WebDAV or Nextcloud folder over HTTPS. LocalDesk sends PROPFIND and GET only. It does not upload or delete.",
+        (
+            "Works with Nextcloud and other WebDAV servers.",
+            "The address has to be https, so the password is not sent in the clear.",
+            "Include and exclude patterns still apply.",
+        ),
+        (
+            "A server that allows only HTTP is refused.",
+            "The account you type can read everything that account can read.",
+        ),
+    ),
+    _help(
+        "source-s3",
+        "S3-compatible bucket",
+        "Reads an S3-compatible bucket with GET. List and download are allowed. Upload and delete are not implemented.",
+        (
+            "Fits MinIO and other S3-compatible stores on your network.",
+            "The secret key is encrypted on this server.",
+            "A prefix limits the copy to one folder in the bucket.",
+        ),
+        (
+            "The key must be allowed to list and read that bucket.",
+            "A key that is also allowed to write is still used only to read.",
+            "Bucket policies are not copied onto each chunk.",
+        ),
+    ),
+    _help(
+        "source-gdrive",
+        "Google Drive (optional)",
+        "Reads a Google Drive folder with a service account whose only scope is drive.readonly. This is optional and is off until you add it.",
+        (
+            "Useful when a team already keeps files in a shared Drive folder.",
+            "The private key stays encrypted and is not written to the audit log.",
+            "The scope cannot be changed to a write scope from this form.",
+        ),
+        (
+            "A Google Workspace admin has to create the service account.",
+            "The folder must be shared with that service account.",
+            "Personal Gmail drives are a poor fit for an office tenant.",
+        ),
+    ),
+    _help(
         "alerts-syslog",
         "Send alerts to a syslog host",
         "Copies the same alerts to a syslog server you name. The dashboard banner stays.",

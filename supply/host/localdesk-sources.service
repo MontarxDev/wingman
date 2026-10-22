@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync LocalDesk knowledge sources
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/opt/localdesk
+Environment=LOCALDESK_ROOT=/opt/localdesk
+ExecStart=/usr/bin/localdesk sources sync
+Nice=10

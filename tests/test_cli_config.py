@@ -14,7 +14,8 @@ class CliConfigTests(unittest.TestCase):
     def test_config_file_calls_the_shared_installer(self):
         seen = {}
 
-        def fake_apply(raw):
+        def fake_apply(raw, log=None):
+            del log
             seen["raw"] = raw
             return {
                 "url": "http://10.0.0.5",
@@ -25,8 +26,11 @@ class CliConfigTests(unittest.TestCase):
 
         original = cli.setup.apply
         original_euid = cli.os.geteuid
+        original_state = cli.setup.STATE
         cli.setup.apply = fake_apply
         cli.os.geteuid = lambda: 0
+        cli.setup.STATE = Path("/tmp") / f"localdesk-cli-{os.getpid()}"
+        cli.setup.STATE.mkdir()
         path = Path("/tmp") / f"localdesk-answers-{os.getpid()}.json"
         path.write_text(
             json.dumps(
@@ -44,6 +48,7 @@ class CliConfigTests(unittest.TestCase):
         finally:
             cli.setup.apply = original
             cli.os.geteuid = original_euid
+            cli.setup.STATE = original_state
             path.unlink(missing_ok=True)
         self.assertEqual(seen["raw"]["org_name"], "Example University")
         self.assertEqual(seen["raw"]["auth"], "later")

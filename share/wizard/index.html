@@ -71,8 +71,11 @@
     .banner.bad { background: #fdecec; color: var(--bad); }
     pre {
       white-space: pre-wrap; background: #1c1915; color: #f4f1ea;
-      border-radius: 10px; padding: 0.8rem; min-height: 8rem; max-height: 18rem; overflow: auto;
+      border-radius: 10px; padding: 0.8rem; min-height: 8rem; max-height: 12rem; overflow: auto;
     }
+    .meter { height: 0.85rem; background: #e6e0d6; border-radius: 999px; overflow: hidden; margin: 0.35rem 0 0.2rem; }
+    .meter > span { display: block; height: 100%; width: 0; background: var(--accent); }
+    .progress-label { font-weight: 700; margin: 0.2rem 0; }
     dl { display: grid; grid-template-columns: 11rem 1fr; gap: 0.35rem 1rem; }
     dt { color: var(--muted); }
     dd { margin: 0; }
@@ -129,6 +132,7 @@
       <div class="stat"><b>Processor</b><span id="cpu">Checking…</span></div>
       <div class="stat"><b>Free disk</b><span id="disk">Checking…</span></div>
       <div class="stat"><b>Graphics</b><span id="gpu">Checking…</span></div>
+      <p class="banner bad" id="cpu-note" hidden></p>
       <div class="guide" data-guide="hardware"></div>
       <fieldset>
         <legend>Model engine</legend>
@@ -328,7 +332,20 @@
 
     <section id="step-progress" hidden>
       <h2>Installing</h2>
-      <p class="note">This can take a while the first time. The log stays on this page.</p>
+      <p id="progress-step" class="progress-label" role="status">Step 0 of 0: Starting</p>
+      <div id="progress-overall" class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Overall progress">
+        <span id="progress-overall-bar"></span>
+      </div>
+      <p id="progress-percent" class="note">0%</p>
+      <p id="progress-remaining" class="note">Estimating time remaining.</p>
+      <p id="progress-heartbeat" class="note">Still working.</p>
+      <div id="progress-download" hidden>
+        <p id="progress-download-label" class="progress-label">Download</p>
+        <div id="progress-file" class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Current download">
+          <span id="progress-file-bar"></span>
+        </div>
+        <p id="progress-download-detail" class="note"></p>
+      </div>
       <pre id="log" role="log" aria-live="polite"></pre>
       <p id="progress-error" class="banner bad" hidden></p>
     </section>
@@ -474,6 +491,12 @@
       $("disk").textContent = hardware.disk_free_gb != null ? hardware.disk_free_gb + " GB free" : "Unknown";
       $("gpu").textContent = hardware.gpu_label || "No NVIDIA GPU detected — CPU mode";
       if (hardware.concurrency_note) $("concurrency-note").textContent = hardware.concurrency_note;
+      const cpuNote = $("cpu-note");
+      if (cpuNote) {
+        const parts = [hardware.vllm_warning, hardware.speed_note, hardware.docling_note].filter(Boolean);
+        cpuNote.hidden = parts.length === 0;
+        cpuNote.textContent = parts.join(" ");
+      }
       const engine = hardware.engine || "ollama";
       const radio = document.querySelector('input[name="engine"][value="' + engine + '"]');
       if (radio) radio.checked = true;
@@ -710,14 +733,56 @@
       banner($("ldap-result"), result.ok, result.message);
     });
 
+    function paintBar(bar, percent) {
+      const value = Math.max(0, Math.min(100, Number(percent) || 0));
+      bar.style.width = value + "%";
+      bar.parentElement.setAttribute("aria-valuenow", String(Math.round(value)));
+    }
+
+    function formatDuration(seconds) {
+      const total = Math.max(0, Math.round(Number(seconds) || 0));
+      const minutes = Math.floor(total / 60);
+      const rest = total % 60;
+      if (minutes) return minutes + "m " + rest + "s";
+      return rest + "s";
+    }
+
+    function paintProgress(progress) {
+      const step = progress.step || 0;
+      const total = progress.steps || 0;
+      const name = progress.step_name || "Starting";
+      $("progress-step").textContent = "Step " + step + " of " + total + ": " + name;
+      paintBar($("progress-overall-bar"), progress.percent || 0);
+      $("progress-percent").textContent = (progress.percent || 0) + "%";
+      $("progress-remaining").textContent = "About " + formatDuration(progress.remaining_seconds) + " remaining.";
+      const elapsed = formatDuration(progress.elapsed_seconds);
+      const usual = progress.usual_minutes || 1;
+      $("progress-heartbeat").textContent = "Elapsed " + elapsed + ". Still working, this step usually takes ~" + usual + " min.";
+      const download = progress.download;
+      const box = $("progress-download");
+      if (!download) {
+        box.hidden = true;
+      } else {
+        box.hidden = false;
+        $("progress-download-label").textContent = download.label || "Download";
+        paintBar($("progress-file-bar"), download.percent || 0);
+        const done = download.done_mb == null ? "?" : Math.round(download.done_mb);
+        const all = download.total_mb == null ? "?" : Math.round(download.total_mb);
+        const speed = download.speed_mb_s ? download.speed_mb_s.toFixed(1) + " MB/s" : "speed still settling";
+        const eta = download.eta_seconds ? "ETA " + formatDuration(download.eta_seconds) : "ETA unknown";
+        $("progress-download-detail").textContent = done + " MB of " + all + " MB, " + speed + ", " + eta;
+      }
+      $("log").textContent = (progress.lines || []).join("\n");
+      $("log").scrollTop = $("log").scrollHeight;
+    }
+
     $("install").addEventListener("click", async () => {
       $("install").disabled = true;
       show("step-progress");
       await api("/api/install", collect());
       const timer = setInterval(async () => {
         const progress = await api("/api/progress");
-        $("log").textContent = progress.lines.join("\n");
-        $("log").scrollTop = $("log").scrollHeight;
+        paintProgress(progress);
         if (!progress.done) return;
         clearInterval(timer);
         if (progress.error) {
@@ -736,6 +801,7 @@
       }, 1000);
     });
 
+    window.localdeskPaintProgress = paintProgress;
     api("/api/meta").then((meta) => {
       mode = meta.mode;
       if (mode === "settings") {

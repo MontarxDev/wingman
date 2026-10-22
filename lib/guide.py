@@ -48,7 +48,10 @@ _TOPICS: tuple[Topic, ...] = (
         tip="A model that does not fit will be slow or will fail to start. The list only shows ones that fit.",
         more=(
             "The check looks at how many graphics cards you have, how much memory is on them, and how new they are. "
-            "It also looks at ordinary memory and free disk, because the model has to be downloaded and kept loaded."
+            "It also looks at ordinary memory and free disk, because the model has to be downloaded and kept loaded. "
+            "With no NVIDIA card, the suggestion is Ollama and a small 4-bit model sized to the processor. "
+            "vLLM is not used, Docling stays on the CPU image, and a short reply can take about a minute. "
+            "That speed is a planning estimate, not a measured benchmark."
         ),
     ),
     Topic(

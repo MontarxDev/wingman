@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/admin/app.css">
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
   <section id="login">
     <h1>LocalDesk admin</h1>
     <p class="lede">Sign in with your work email, password, and the code from your authenticator. This console is only for the LocalDesk admins group, and the code is required every time.</p>
@@ -25,7 +26,29 @@
   </section>
 
   <div id="app" hidden>
-    <header>
+    <div class="frame">
+    <aside class="sidebar">
+      <p class="brand">LocalDesk <span>Admin</span></p>
+      <nav aria-label="Admin pages">
+        <button type="button" data-page="overview">Overview</button>
+        <button type="button" data-page="antivirus">Antivirus</button>
+        <button type="button" data-page="audit">Audit log</button>
+        <button type="button" data-page="access">Users and access</button>
+        <button type="button" data-page="models">Models and engine</button>
+        <button type="button" data-page="sources">Knowledge sources</button>
+        <button type="button" data-page="documents">Documents</button>
+        <button type="button" data-page="updates">Updates</button>
+        <button type="button" data-page="backups">Backups</button>
+        <button type="button" data-page="security">Security</button>
+        <button type="button" data-page="alerts">Alerts</button>
+        <button type="button" data-page="settings">Settings</button>
+        <button type="button" data-page="compliance">Compliance</button>
+        <button type="button" data-page="logs">Logs</button>
+      </nav>
+      <button type="button" id="theme-toggle" class="secondary">Dark theme</button>
+    </aside>
+    <div class="main-col">
+    <header class="topbar">
       <div>
         <h1>LocalDesk admin</h1>
         <p class="lede">Health, documents, and the settings that keep this server private.</p>
@@ -35,22 +58,8 @@
         <button type="button" class="secondary" id="logout">Sign out</button>
       </div>
     </header>
-    <nav aria-label="Admin pages">
-      <button type="button" data-page="overview">Overview</button>
-      <button type="button" data-page="antivirus">Antivirus</button>
-      <button type="button" data-page="audit">Audit log</button>
-      <button type="button" data-page="access">Users and access</button>
-      <button type="button" data-page="models">Models and engine</button>
-      <button type="button" data-page="documents">Documents</button>
-      <button type="button" data-page="updates">Updates</button>
-      <button type="button" data-page="backups">Backups</button>
-      <button type="button" data-page="security">Security</button>
-      <button type="button" data-page="alerts">Alerts</button>
-      <button type="button" data-page="settings">Settings</button>
-      <button type="button" data-page="compliance">Compliance</button>
-      <button type="button" data-page="logs">Logs</button>
-    </nav>
-    <div class="shell">
+    <main class="shell" id="main">
+      <p id="page-state" class="page-state" role="status" hidden></p>
       <p id="status" class="banner" role="status" hidden></p>
 
       <section id="page-overview" data-page-panel="overview">
@@ -171,6 +180,131 @@
         <div id="gpu"></div>
       </section>
 
+      <section id="page-sources" data-page-panel="sources" hidden>
+        <h2 data-help="sources">Knowledge sources</h2>
+        <p class="note">Add a place the assistant is allowed to read. LocalDesk copies matching files in and scans them. It does not change or delete the original.</p>
+        <div id="sources-list"></div>
+        <h3>Add or edit a source</h3>
+        <input id="source-id" type="hidden">
+        <label for="source-name">Name</label>
+        <input id="source-name" type="text" autocomplete="off">
+        <label for="source-type">Kind of location</label>
+        <select id="source-type">
+          <option value="local">Folder on this server</option>
+          <option value="smb">Windows share (SMB)</option>
+          <option value="nfs">NFS export</option>
+          <option value="sharepoint">SharePoint library</option>
+          <option value="onedrive">OneDrive (work or school)</option>
+          <option value="webdav">WebDAV or Nextcloud</option>
+          <option value="s3">S3-compatible bucket</option>
+          <option value="gdrive">Google Drive (optional)</option>
+        </select>
+        <div data-help="source-local" id="help-source-local"></div>
+        <div data-help="source-smb" id="help-source-smb"></div>
+        <div data-help="source-nfs" id="help-source-nfs"></div>
+        <div data-help="source-sharepoint" id="help-source-sharepoint"></div>
+        <div data-help="source-onedrive" id="help-source-onedrive"></div>
+        <div data-help="source-webdav" id="help-source-webdav"></div>
+        <div data-help="source-s3" id="help-source-s3"></div>
+        <div data-help="source-gdrive" id="help-source-gdrive"></div>
+        <label for="source-interval">How often to look for new files</label>
+        <select id="source-interval">
+          <option value="0">Only when I click Reindex</option>
+          <option value="15">Every 15 minutes</option>
+          <option value="60" selected>Hourly</option>
+          <option value="360">Every 6 hours</option>
+          <option value="1440">Daily</option>
+        </select>
+        <div id="source-local-fields">
+          <label for="source-path">Folder on this server</label>
+          <input id="source-path" type="text" placeholder="/srv/files/handbooks">
+        </div>
+        <div id="source-host-fields" hidden>
+          <label for="source-host">Server</label>
+          <input id="source-host" type="text" autocomplete="off">
+        </div>
+        <div id="source-share-fields" hidden>
+          <label for="source-share">Share name</label>
+          <input id="source-share" type="text" autocomplete="off">
+        </div>
+        <div id="source-export-fields" hidden>
+          <label for="source-export">NFS export</label>
+          <input id="source-export" type="text" placeholder="/export/staff">
+        </div>
+        <div id="source-url-fields" hidden>
+          <label for="source-url">https address</label>
+          <input id="source-url" type="url" placeholder="https://cloud.example.edu/remote.php/dav/files/service/">
+        </div>
+        <div id="source-site-fields" hidden>
+          <label for="source-site">SharePoint site</label>
+          <input id="source-site" type="text" placeholder="contoso.sharepoint.com:/sites/Finance">
+          <label for="source-library">Document library</label>
+          <input id="source-library" type="text" value="Documents">
+        </div>
+        <div id="source-user-fields" hidden>
+          <label for="source-user">Work account</label>
+          <input id="source-user" type="email" placeholder="files@contoso.com">
+        </div>
+        <div id="source-bucket-fields" hidden>
+          <label for="source-endpoint">Endpoint</label>
+          <input id="source-endpoint" type="url" placeholder="https://s3.example.edu">
+          <label for="source-bucket">Bucket</label>
+          <input id="source-bucket" type="text">
+          <label for="source-prefix">Prefix</label>
+          <input id="source-prefix" type="text">
+          <label for="source-region">Region</label>
+          <input id="source-region" type="text" value="us-east-1">
+        </div>
+        <div id="source-folder-fields" hidden>
+          <label for="source-folder">Google Drive folder id</label>
+          <input id="source-folder" type="text">
+        </div>
+        <div id="source-login-fields" hidden>
+          <label for="source-username">Username</label>
+          <input id="source-username" type="text" autocomplete="off">
+          <label for="source-password">Password</label>
+          <input id="source-password" type="password" autocomplete="new-password">
+          <label for="source-domain">Domain (SMB, optional)</label>
+          <input id="source-domain" type="text" autocomplete="off">
+        </div>
+        <div id="source-graph-fields" hidden>
+          <label for="source-tenant">Tenant id</label>
+          <input id="source-tenant" type="text" autocomplete="off">
+          <label for="source-client">Application client id</label>
+          <input id="source-client" type="text" autocomplete="off">
+          <label for="source-client-secret">Client secret</label>
+          <input id="source-client-secret" type="password" autocomplete="new-password">
+        </div>
+        <div id="source-s3-secret-fields" hidden>
+          <label for="source-access-key">Access key</label>
+          <input id="source-access-key" type="text" autocomplete="off">
+          <label for="source-secret-key">Secret key</label>
+          <input id="source-secret-key" type="password" autocomplete="new-password">
+        </div>
+        <div id="source-gdrive-secret-fields" hidden>
+          <label for="source-client-email">Service account email</label>
+          <input id="source-client-email" type="email" autocomplete="off">
+          <label for="source-private-key">Private key</label>
+          <textarea id="source-private-key" autocomplete="off"></textarea>
+        </div>
+        <label for="source-include">Only these names (optional, comma separated)</label>
+        <input id="source-include" type="text" placeholder="*.pdf, handbook*">
+        <label for="source-exclude">Skip these names</label>
+        <input id="source-exclude" type="text" placeholder="~$*">
+        <label for="source-file-types">File types</label>
+        <input id="source-file-types" type="text" value="pdf, docx, xlsx, pptx, txt, md, csv">
+        <label for="source-groups">Directory groups who may ask about these files</label>
+        <input id="source-groups" type="text" placeholder="Finance, Staff">
+        <div class="actions">
+          <button type="button" id="source-test" class="secondary">Test connection</button>
+          <button type="button" id="source-save">Save source</button>
+          <button type="button" id="source-pause" class="secondary">Pause</button>
+          <button type="button" id="source-reindex" class="secondary">Reindex</button>
+          <button type="button" id="source-remove" class="danger">Remove</button>
+        </div>
+        <p id="source-message" class="note"></p>
+      </section>
+
       <section id="page-documents" data-page-panel="documents" hidden>
         <h2>Documents</h2>
         <p class="note">Indexed files per knowledge base, drop folders, and a way to send one file through again.</p>
@@ -277,6 +411,8 @@
         <div class="actions"><button type="button" id="logs-tail">Show the latest lines</button></div>
         <pre id="log-text">Choose a service.</pre>
       </section>
+    </main>
+    </div>
     </div>
   </div>
 

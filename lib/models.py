@@ -322,6 +322,44 @@ def find_candidate(model_id: str, catalog: tuple[Candidate, ...] | list[Candidat
     return None
 
 
+VLLM_CPU_WARNING = (
+    "This server has no NVIDIA GPU. Use Ollama. vLLM does not run on CPU and will not be installed."
+)
+CPU_DOCLING_NOTE = "Docling uses the CPU image on this server. The CUDA image is not selected."
+GPU_DOCLING_NOTE = "Docling can use the CUDA image when the NVIDIA card is present."
+
+
+def _cpu_param_cap(cores: int) -> float:
+    """Largest 4-bit model that stays usable on this many CPU cores."""
+    count = max(1, int(cores))
+    if count <= 2:
+        return 1.5
+    if count <= 4:
+        return 3.0
+    if count <= 8:
+        return 8.0
+    if count <= 16:
+        return 14.0
+    return 32.0
+
+
+def cpu_speed_note(params_b: float, cores: int) -> str:
+    """Planning estimate. This is not a measured benchmark."""
+    cores = max(1, int(cores))
+    if params_b <= 1.5:
+        pace = "a short reply often takes several seconds"
+    elif params_b <= 3:
+        pace = "a short reply often takes about a minute"
+    elif params_b <= 8:
+        pace = "a short reply often takes one to three minutes"
+    else:
+        pace = "a short reply can take several minutes"
+    return (
+        f"CPU only, about {params_b:g} billion parameters, 4-bit, on {cores} cores. "
+        f"Expect roughly {pace}. This is a planning estimate, not a measured benchmark."
+    )
+
+
 def _budget(hardware: Hardware, engine: str) -> float:
     if engine == "vllm":
         if not _vllm_gpu_ok(hardware)[0]:
@@ -369,6 +407,11 @@ def _eval_engine(
         if not candidate.ollama_tag:
             reasons.append("no GGUF tag")
         weight = candidate.ollama_gb
+        if not hardware.pool and candidate.params_b > _cpu_param_cap(hardware.cpu_cores) + 1e-9:
+            cap = _cpu_param_cap(hardware.cpu_cores)
+            reasons.append(
+                f"this CPU has {hardware.cpu_cores} cores; a {candidate.params_b:g}B model would be too slow, so the limit here is {cap:g}B"
+            )
     kv = kv_gib(candidate, context, users)
     total = weight + kv
     budget = _budget(hardware, engine)
@@ -416,6 +459,9 @@ def rank(
     requested = (engine or "").lower() or None
     if requested not in {None, "ollama", "vllm", "both"}:
         raise ValueError("engine must be ollama, vllm, or both")
+    cpu_only = not hardware.gpus
+    if cpu_only and requested in {"vllm", "both"}:
+        requested = "ollama"
 
     fits: list[dict] = []
     rejected: list[dict] = []
@@ -521,6 +567,11 @@ def rank(
         "concurrency_note": CONCURRENCY_NOTE,
         "concurrent_users": users,
         "empty_reason": note if recommended is None else "",
+        "cpu_only": cpu_only,
+        "vllm_warning": VLLM_CPU_WARNING if cpu_only else "",
+        "docling_image": "cpu" if cpu_only else "gpu",
+        "docling_note": CPU_DOCLING_NOTE if cpu_only else GPU_DOCLING_NOTE,
+        "speed_note": cpu_speed_note(float(recommended["params_b"]), hardware.cpu_cores) if cpu_only and recommended else "",
     }
 
 
@@ -614,6 +665,9 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
                     "why": found.id,
                 }
     selected_engine = engine or chosen["engine"]
+    if not hardware.gpus and selected_engine in {"vllm", "both"}:
+        selected_engine = "ollama"
+        warning = (warning + " " + VLLM_CPU_WARNING).strip()
     if selected_engine == "both" and chosen["engine"] != "both" and not allow_unfit and not requested:
         raise ValueError(report["empty_reason"])
     friendly = chosen.get("ollama_tag") or chosen["id"]
@@ -756,6 +810,11 @@ def describe(hardware: Hardware, *, users: int = 4, vision: bool = False, engine
         "concurrent_users": users,
         "rejected_count": len(report["rejected"]),
         "rejected": rejection_notes(report),
+        "cpu_only": report.get("cpu_only", False),
+        "vllm_warning": report.get("vllm_warning") or "",
+        "docling_image": report.get("docling_image") or "",
+        "docling_note": report.get("docling_note") or "",
+        "speed_note": report.get("speed_note") or "",
     }
 
 
@@ -786,6 +845,12 @@ def format_report(report: dict) -> str:
     else:
         lines.append(f"Recommended: {recommended['id']} ({recommended['engine']})")
         lines.append(recommended.get("why") or "")
+    if report.get("vllm_warning"):
+        lines.append(report["vllm_warning"])
+    if report.get("speed_note"):
+        lines.append(report["speed_note"])
+    if report.get("docling_note"):
+        lines.append(report["docling_note"])
     if report.get("alternatives"):
         lines.append("")
         lines.append("Alternatives:")

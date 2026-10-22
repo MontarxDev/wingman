@@ -241,12 +241,15 @@ if [[ "${LOCALDESK_SKIP_SUPPLY:-}" != "1" ]]; then
     install -m 0644 "$(dirname "$0")/../supply/host/localdesk-egress.timer" /etc/systemd/system/localdesk-egress.timer
     install -m 0644 "$(dirname "$0")/../supply/host/localdesk-job@.service" /etc/systemd/system/localdesk-job@.service
     install -m 0644 "$(dirname "$0")/../supply/host/localdesk-admin-agent.service" /etc/systemd/system/localdesk-admin-agent.service
+    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-sources.service" /etc/systemd/system/localdesk-sources.service
+    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-sources.timer" /etc/systemd/system/localdesk-sources.timer
     for timer in freshness identity retention restore advisory backup reboot; do
       install -m 0644 "$(dirname "$0")/../supply/host/localdesk-${timer}.timer" "/etc/systemd/system/localdesk-${timer}.timer"
     done
     systemctl daemon-reload
     systemctl enable --now localdesk-security.timer localdesk-egress.timer || true
     systemctl enable --now localdesk-admin-agent.service || true
+    systemctl enable --now localdesk-sources.timer || true
     systemctl enable --now localdesk-freshness.timer localdesk-identity.timer localdesk-retention.timer localdesk-restore.timer localdesk-advisory.timer localdesk-backup.timer localdesk-reboot.timer || true
   fi
 fi
