@@ -11,8 +11,6 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-import yaml
-
 DEFAULTS = {
     "luks_unlock": "tpm2",
     "offbox": "local",
@@ -60,8 +58,68 @@ def apply_security_defaults(answers: dict) -> dict:
     return answers
 
 
+def load_simple_yaml(text: str) -> dict:
+    """The small subset LocalDesk writes: maps, scalars, and inline lists. No PyYAML."""
+    root: dict = {}
+    stack: list[tuple[int, dict]] = [(-1, root)]
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        line = raw.strip()
+        while len(stack) > 1 and indent <= stack[-1][0]:
+            stack.pop()
+        parent = stack[-1][1]
+        if line == "{}":
+            continue
+        if line.endswith(":") and ": " not in line:
+            key = line[:-1].strip()
+            child: dict = {}
+            parent[key] = child
+            stack.append((indent, child))
+            continue
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        value = value.strip()
+        if value in {"{}", ""}:
+            parent[key] = {}
+            if value == "":
+                stack.append((indent, parent[key]))
+        elif value.startswith("[") and value.endswith("]"):
+            inner = value[1:-1].strip()
+            parent[key] = [item.strip().strip("'\"") for item in inner.split(",") if item.strip()] if inner else []
+        else:
+            parent[key] = value.strip("'\"")
+    return root
+
+
+def dump_policy(policy: dict) -> str:
+    lines = [
+        f"users_group: {policy.get('users_group') or 'LocalDesk-Users'}",
+        f"admins_group: {policy.get('admins_group') or 'LocalDesk-Admins'}",
+        "knowledge:",
+    ]
+    knowledge = policy.get("knowledge") or {}
+    if not knowledge:
+        lines.append("  {}")
+    for name, row in knowledge.items():
+        row = row or {}
+        allow = ", ".join(str(item) for item in row.get("allow_groups") or [])
+        deny = ", ".join(str(item) for item in row.get("deny_groups") or [])
+        lines.append(f"  {name}:")
+        lines.append(f"    allow_groups: [{allow}]")
+        lines.append(f"    deny_groups: [{deny}]")
+    return "\n".join(lines) + "\n"
+
+
 def load_policy(text: str) -> dict:
-    payload = yaml.safe_load(text) or {}
+    payload = load_simple_yaml(text) or {}
+    if not isinstance(payload, dict):
+        payload = {}
+    if not isinstance(payload.get("knowledge"), dict):
+        payload["knowledge"] = {}
     payload.setdefault("knowledge", {})
     payload.setdefault("users_group", "LocalDesk-Users")
     payload.setdefault("admins_group", "LocalDesk-Admins")

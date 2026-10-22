@@ -214,6 +214,17 @@ CATALOG: tuple[Candidate, ...] = (
         quality=6,
     ),
     _chat(
+        "qwen3:8b",
+        "qwen3",
+        8,
+        36,
+        8,
+        128,
+        context=40960,
+        ollama_gb=5.6,
+        quality=7,
+    ),
+    _chat(
         "qwen2.5:14b",
         "qwen2.5",
         14,
@@ -379,6 +390,18 @@ def _vllm_gpu_ok(hardware: Hardware) -> tuple[bool, str]:
     return True, ""
 
 
+def _runtime_contexts(engine: str, requested: int) -> list[int]:
+    """vLLM reserves a slot per person. Ollama serves one reply, then the next."""
+    first = max(1, int(requested))
+    if engine == "vllm":
+        return [first]
+    sizes = [first]
+    for size in (32768, 16384, 8192):
+        if size < first and size not in sizes:
+            sizes.append(size)
+    return sizes
+
+
 def _eval_engine(
     candidate: Candidate,
     hardware: Hardware,
@@ -386,7 +409,7 @@ def _eval_engine(
     users: int,
     context: int,
     vision: bool,
-) -> tuple[list[str], float, float, float]:
+) -> tuple[list[str], float, float, float, int]:
     reasons: list[str] = []
     if not candidate.instruct:
         reasons.append("not an instruction-tuned model, so reports and markdown are a poor fit")
@@ -412,20 +435,31 @@ def _eval_engine(
             reasons.append(
                 f"this CPU has {hardware.cpu_cores} cores; a {candidate.params_b:g}B model would be too slow, so the limit here is {cap:g}B"
             )
-    kv = kv_gib(candidate, context, users)
-    total = weight + kv
+    parallel = max(1, int(users)) if engine == "vllm" else 1
     budget = _budget(hardware, engine)
-    if total > budget + 1e-9:
-        reasons.append(f"needs about {total:.1f} GB and this computer has {budget:.1f} GB usable for the model")
+    used = max(1, int(context))
+    kv = kv_gib(candidate, used, parallel)
+    total = weight + kv
+    if not any(item.startswith("needs about") for item in reasons):
+        fitted = False
+        for length in _runtime_contexts(engine, context):
+            kv = kv_gib(candidate, length, parallel)
+            total = weight + kv
+            used = length
+            if total <= budget + 1e-9:
+                fitted = True
+                break
+        if not fitted:
+            reasons.append(f"needs about {total:.1f} GB and this computer has {budget:.1f} GB usable for the model")
     if hardware.disk_free_gb < weight + DISK_MARGIN_GB:
         reasons.append(f"needs about {weight + DISK_MARGIN_GB:.1f} GB of free disk")
-    return reasons, total, kv, weight
+    return reasons, total, kv, weight, used
 
 
-def _why(candidate: Candidate, engine: str, users: int, total: float, vision: bool) -> str:
+def _why(candidate: Candidate, engine: str, users: int, total: float, vision: bool, runtime_context: int = TARGET_CONTEXT) -> str:
     bits = [
         f"{candidate.params_b:g}B",
-        f"{min(candidate.context, TARGET_CONTEXT) // 1000}k context for RAG",
+        f"{max(1, int(runtime_context)) // 1000}k context for RAG",
         "tool calling",
     ]
     if candidate.code:
@@ -440,9 +474,15 @@ def _why(candidate: Candidate, engine: str, users: int, total: float, vision: bo
     extra = ""
     if engine == "vllm" and users >= 4:
         extra = " vLLM is the better fit for this many simultaneous users."
+    if engine == "ollama" and int(runtime_context) < TARGET_CONTEXT:
+        extra += " The context is shortened so the model file fits this graphics card."
     if vision and candidate.vision:
         extra += " It can read scanned documents."
-    return f"{runtime}. " + ", ".join(bits) + f". About {total:.1f} GB for weights and KV cache at {users} simultaneous users." + extra
+    if engine == "ollama":
+        size = f" About {total:.1f} GB for the model file and one active reply."
+    else:
+        size = f" About {total:.1f} GB for weights and KV cache at {users} simultaneous users."
+    return f"{runtime}. " + ", ".join(bits) + size + extra
 
 
 def rank(
@@ -467,7 +507,7 @@ def rank(
     rejected: list[dict] = []
 
     def consider(candidate: Candidate, runtime: str) -> None:
-        reasons, total, kv, weight = _eval_engine(candidate, hardware, runtime, users, context, vision)
+        reasons, total, kv, weight, used = _eval_engine(candidate, hardware, runtime, users, context, vision)
         row = {
             "id": candidate.id,
             "engine": runtime,
@@ -485,12 +525,13 @@ def rank(
             "ollama_tag": candidate.ollama_tag,
             "tensor_parallel": len(hardware.pool) or 1,
             "quality": candidate.quality,
+            "runtime_context": used,
         }
         if reasons:
             row["reason"] = "; ".join(reasons)
             rejected.append(row)
             return
-        row["why"] = _why(candidate, runtime, users, total, vision)
+        row["why"] = _why(candidate, runtime, users, total, vision, used)
         _attach_tradeoff(row)
         runtime_label = {"ollama": "Ollama", "vllm": "vLLM", "both": "Ollama and vLLM"}[runtime]
         row["label"] = f"{candidate.id} on {runtime_label} — {candidate.params_b:g}B, about {total:.1f} GB"
@@ -498,8 +539,8 @@ def rank(
 
     for candidate in catalog:
         if requested == "both":
-            left, _, _, _ = _eval_engine(candidate, hardware, "ollama", users, context, vision)
-            right, total, kv, weight = _eval_engine(candidate, hardware, "vllm", users, context, vision)
+            left, _, _, _, _ = _eval_engine(candidate, hardware, "ollama", users, context, vision)
+            right, total, kv, weight, used = _eval_engine(candidate, hardware, "vllm", users, context, vision)
             reasons = list(dict.fromkeys([*left, *right]))
             row = {
                 "id": candidate.id,
@@ -527,7 +568,8 @@ def rank(
                 row["reason"] = "; ".join(dict.fromkeys(reasons))
                 rejected.append(row)
             else:
-                row["why"] = _why(candidate, "both", users, max(total, weight + kv), vision)
+                row["runtime_context"] = used
+                row["why"] = _why(candidate, "both", users, max(total, weight + kv), vision, used)
                 _attach_tradeoff(row)
                 row["label"] = f"{candidate.id} on Ollama and vLLM — {candidate.params_b:g}B"
                 fits.append(row)
@@ -537,7 +579,10 @@ def rank(
             consider(candidate, runtime)
 
     def sort_key(row: dict) -> tuple:
-        prefer_vllm = 1 if users >= 4 and row["engine"] == "vllm" else 0
+        # Several people prefer vLLM when it can hold a 7B-class model.
+        # A 3B vLLM model must not hide an 8B Ollama file that fits the card.
+        serious_vllm = users >= 4 and row["engine"] == "vllm" and row["params_b"] >= 7
+        prefer_vllm = 1 if serious_vllm else 0
         vision_rank = 1 if (vision or not row["vision"]) else 0
         return (prefer_vllm, row["params_b"], vision_rank, row["quality"], -row["total_gb"])
 

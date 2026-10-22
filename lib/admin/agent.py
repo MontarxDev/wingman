@@ -13,8 +13,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import yaml
-
 from lib.models import CATALOG, find_candidate
 from lib.security.auditlog import append_event, verify_chain
 from lib.security.controls import (
@@ -27,6 +25,7 @@ from lib.security.controls import (
     checklist,
     deprovision_actions,
     knowledge_allowed,
+    dump_policy,
     load_policy,
     new_advisories,
     offboard_reason,
@@ -560,12 +559,38 @@ class AdminAgent:
             "signatures": sig,
         }
 
-    def _services(self) -> list[dict]:
-        if shutil.which("docker") is None:
-            return [{"name": name, "state": "unknown", "detail": "Docker is not on this server."} for name in SERVICES]
-        text = self._run(["docker", "compose", "ps", "--format", "json"])
-        found = {}
-        for line in text.splitlines():
+    def _compose_argv(self, *args: str) -> list[str]:
+        """Talk to the installer's compose project. The agent does not run in that directory."""
+        command = ["docker", "compose"]
+        env = self.state / "env"
+        if env.is_file():
+            command.extend(["--env-file", str(env)])
+        command.extend(
+            [
+                "--project-directory",
+                str(self.install / "compose"),
+                "-f",
+                str(self.install / "compose" / "docker-compose.yml"),
+            ]
+        )
+        gpu = self.state / "gpu.yml"
+        if gpu.is_file():
+            command.extend(["-f", str(gpu)])
+        command.extend(args)
+        return command
+
+    def _compose_rows(self, text: str) -> list[dict]:
+        body = (text or "").strip()
+        if not body:
+            return []
+        if body.startswith("["):
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                return []
+            return [row for row in payload if isinstance(row, dict)] if isinstance(payload, list) else []
+        rows = []
+        for line in body.splitlines():
             line = line.strip()
             if not line.startswith("{"):
                 continue
@@ -573,7 +598,20 @@ class AdminAgent:
                 row = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            service = row.get("Service") or row.get("Name") or ""
+            if isinstance(row, dict):
+                rows.append(row)
+        return rows
+
+    def _services(self) -> list[dict]:
+        if shutil.which("docker") is None:
+            return [{"name": name, "state": "unknown", "detail": "Docker is not on this server."} for name in SERVICES]
+        text = self._run(self._compose_argv("ps", "--format", "json"))
+        found = {}
+        for row in self._compose_rows(text):
+            service = str(row.get("Service") or "")
+            if not service:
+                name = str(row.get("Name") or "")
+                service = name.split("-")[-2] if name.count("-") >= 2 else name
             state = (row.get("State") or row.get("Status") or "").lower()
             found[service] = "up" if "running" in state or state == "up" else "down"
         rows = []
@@ -778,9 +816,8 @@ class AdminAgent:
             }
         path = self.state / "access.yaml"
         path.write_text(
-            yaml.safe_dump(
-                {"users_group": "LocalDesk-Users", "admins_group": "LocalDesk-Admins", "knowledge": mapped},
-                sort_keys=False,
+            dump_policy(
+                {"users_group": "LocalDesk-Users", "admins_group": "LocalDesk-Admins", "knowledge": mapped}
             )
         )
         os.chmod(path, 0o600)
@@ -1114,7 +1151,7 @@ class AdminAgent:
         del actor
         name = self._catalog(str(args.get("name", "")))
         self._confirm(args, name)
-        argv = ["ollama", "pull", name]
+        argv = self._compose_argv("exec", "-T", "ollama", "ollama", "pull", name)
         if not self.execute:
             return {"ran": False, "argv": argv, "note": "Install is armed for the office server."}
         self._run(argv)
@@ -1124,7 +1161,7 @@ class AdminAgent:
         del actor
         name = self._catalog(str(args.get("name", "")))
         self._confirm(args, name)
-        argv = ["ollama", "rm", name]
+        argv = self._compose_argv("exec", "-T", "ollama", "ollama", "rm", name)
         if not self.execute:
             return {"ran": False, "argv": argv}
         self._run(argv)
@@ -1492,7 +1529,7 @@ class AdminAgent:
             return {"service": service, "text": "\n".join(lines)}
         if shutil.which("docker") is None:
             return {"service": service, "text": "No log file is on disk, and Docker is not available."}
-        text = self._run(["docker", "compose", "logs", "--tail", "80", service])
+        text = self._run(self._compose_argv("logs", "--tail", "80", service))
         return {"service": service, "text": text or "That service has no log lines yet."}
 
     def _env(self) -> dict:

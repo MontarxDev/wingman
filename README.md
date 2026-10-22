@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/MontarxDev/localdesk-ai/main/instal
 Or build and install the package (GitHub Releases also attaches `localdesk_<version>_amd64.deb` when a `v*` tag is pushed):
 
 ```bash
-sudo apt install ./localdesk_0.2.7_amd64.deb
+sudo apt install ./localdesk_0.2.8_amd64.deb
 ```
 
 The package prints a one-time setup code and this line:
@@ -29,7 +29,7 @@ Open http://127.0.0.1:8790/setup
 
 The wizard listens on localhost port 8790 and is not opened in the firewall. From another computer, forward that port with SSH. Set `LOCALDESK_SETUP_PORT` before install (for example in `/etc/localdesk/setup.env`) to choose another one. If the port is already taken, setup stops and names the port instead of continuing. ClamAV is installed from the Ubuntu packages. Only virus signatures and operating-system security patches update themselves.
 
-The code is also written to `/etc/localdesk/setup-code` (root can read it; other users cannot). If the server has a desktop, the page opens on its own. The wizard asks for the organization, a break-glass admin, Entra ID or on-premises LDAP, group folders, optional Microsoft 365, and optional add-ons. When setup finishes, the wizard turns itself off.
+The code is also written to `/etc/localdesk/setup-code` (root can read it; other users cannot). The package does not open a desktop browser. Open the printed address on this server, or forward the port with SSH. The wizard asks for the organization, a break-glass admin, Entra ID or on-premises LDAP, group folders, optional Microsoft 365, and optional add-ons. When setup finishes, the wizard turns itself off.
 
 You can skip the prompts with a config file. Copy `examples/answers.example.json`, then:
 

@@ -271,14 +271,18 @@ def scan_once(client: WebUI, state: dict) -> None:
 def main() -> None:
     email = os.environ["WEBUI_ADMIN_EMAIL"]
     password = os.environ["WEBUI_ADMIN_PASSWORD"]
-    client = WebUI(BASE, email, password)
+    token_path = Path(os.environ.get("LOCALDESK_WEBUI_TOKEN", "/state/webui-token"))
+    client = WebUI(BASE, email, password, token_path=token_path)
     state = load_state()
     while True:
         try:
             scan_once(client, state)
+        except WebUIError as exc:
+            print(f"ingest: {exc}", flush=True)
+            if exc.status == 401:
+                client._forget_token()
         except Exception as exc:  # keep the watcher alive across WebUI restarts
             print(f"ingest: {exc}", flush=True)
-            client.token = ""
         time.sleep(INTERVAL)
 
 

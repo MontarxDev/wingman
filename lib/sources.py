@@ -67,13 +67,18 @@ def _patterns(value) -> list[str]:
     return [part for part in parts if part]
 
 
+def _bare(ext: str) -> str:
+    return ext.lower().lstrip(".")
+
+
 def _types(value) -> list[str]:
+    # Stored without a leading dot. Defaults are the same shape, including txt and md.
     if not value:
-        return sorted(ALLOWED)
+        return sorted({_bare(ext) for ext in ALLOWED})
     names = _patterns(value)
     picked = []
     for name in names:
-        ext = name.lower().lstrip(".")
+        ext = _bare(name)
         if f".{ext}" not in ALLOWED:
             raise SourceError(f"{ext} is not a file type LocalDesk indexes.")
         picked.append(ext)
@@ -210,7 +215,8 @@ def validate(spec: dict, *, existing_secrets: bool = False) -> tuple[dict, dict]
 def matches(relative: str, include: list[str], exclude: list[str], file_types: list[str]) -> bool:
     name = relative.replace("\\", "/")
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    if ext not in file_types:
+    allowed = {_bare(item) for item in file_types}
+    if ext not in allowed:
         return False
     if include and not any(fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(Path(name).name, pattern) for pattern in include):
         return False

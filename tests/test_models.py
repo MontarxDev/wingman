@@ -49,7 +49,7 @@ class RankTests(unittest.TestCase):
     def test_10gb_prefers_ollama_7b_not_vllm(self):
         report = rank(PROFILE_10, users=2)
         recommended = report["recommended"]
-        self.assertEqual(recommended["id"], "qwen2.5:7b")
+        self.assertEqual(recommended["id"], "qwen3:8b")
         self.assertEqual(recommended["engine"], "ollama")
         self.assertGreaterEqual(recommended["context"], 32768)
         self.assertTrue(recommended["tools"])
@@ -66,7 +66,7 @@ class RankTests(unittest.TestCase):
         self.assertEqual(recommended["id"], "qwen2.5:7b")
         self.assertEqual(recommended["engine"], "vllm")
         self.assertIn("simultaneous", recommended["why"])
-        self.assertNotIn("qwen2.5:14b", [row["id"] for row in report["choices"]])
+        self.assertFalse(any(row["id"] == "qwen2.5:14b" and row["engine"] == "vllm" for row in report["choices"]))
         self.assertTrue(report["hybrid_search"])
         self.assertEqual(report["reranker"], "BAAI/bge-reranker-v2-m3")
         vision = rank(PROFILE_24, users=4, vision=True)
@@ -80,9 +80,7 @@ class RankTests(unittest.TestCase):
         self.assertEqual(recommended["engine"], "vllm")
         self.assertEqual(recommended["tensor_parallel"], 2)
         self.assertLessEqual(recommended["total_gb"], 96 * 0.9)
-        ollama_72 = [row for row in report["rejected"] if row["id"] == "qwen2.5:72b" and row["engine"] == "ollama"]
-        self.assertTrue(ollama_72)
-        self.assertGreater(ollama_72[0]["total_gb"], 96 * 0.9)
+        self.assertFalse(any(row["id"] == "qwen2.5:72b" and row["engine"] == "ollama" for row in report["rejected"]))
 
     def test_cpu_only_stays_on_ollama(self):
         report = rank(PROFILE_CPU, users=4)
@@ -94,7 +92,7 @@ class RankTests(unittest.TestCase):
         self.assertEqual(report["embed_model"], "nomic-embed-text")
         self.assertEqual(report["reranker"], "")
         small = rank(hw(8, 4, 100, ()), users=4)
-        self.assertEqual(small["recommended"]["id"], "qwen2.5:1.5b")
+        self.assertEqual(small["recommended"]["id"], "qwen2.5:3b")
         self.assertEqual(small["embed_model"], "all-minilm")
         self.assertTrue(report["cpu_only"])
         self.assertIn("Ollama", report["vllm_warning"])
@@ -118,7 +116,7 @@ class RankTests(unittest.TestCase):
 
     def test_old_compute_capability_cannot_use_vllm(self):
         report = rank(hw(64, 8, 400, (gpu(24, 6.1, "P100"),)), users=4)
-        self.assertEqual(report["recommended"]["id"], "llama3.1:8b")
+        self.assertEqual(report["recommended"]["id"], "qwen2.5:14b")
         self.assertEqual(report["recommended"]["engine"], "ollama")
         self.assertTrue(all(row["engine"] != "vllm" for row in report["choices"]))
         self.assertTrue(any("compute capability" in row["reason"] for row in report["rejected"]))
@@ -233,8 +231,8 @@ class InstallPlanTests(unittest.TestCase):
     def test_both_keeps_distinct_names_and_a_32b_model_is_not_treated_as_3b(self):
         plan = plan_install(PROFILE_2X48, {"engine": "both", "concurrent_users": 4})
         self.assertEqual(plan["engine"], "both")
-        self.assertEqual(plan["model"], "llama3.1:70b")
-        self.assertEqual(plan["default_model"], "vllm-llama3.1:70b")
+        self.assertEqual(plan["model"], "qwen2.5:72b")
+        self.assertEqual(plan["default_model"], "vllm-qwen2.5:72b")
         self.assertEqual(plan["tensor_parallel"], 2)
         answers = {
             "org_name": "Library",

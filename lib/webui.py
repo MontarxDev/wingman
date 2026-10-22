@@ -41,22 +41,48 @@ class WebUIError(RuntimeError):
 
 
 class WebUI:
-    def __init__(self, base_url: str, email: str, password: str):
+    def __init__(self, base_url: str, email: str, password: str, token_path: Path | None = None):
         self.base_url = base_url.rstrip("/")
         self.email = email
         self.password = password
+        self.token_path = token_path
         self.token = ""
+        self._signed_in_at = 0.0
+        if token_path is not None and token_path.is_file():
+            self.token = token_path.read_text().strip()
 
-    def signin(self, totp: str | None = None) -> dict:
+    def _remember_token(self, token: str) -> None:
+        self.token = token
+        if self.token_path is None or not token:
+            return
+        self.token_path.parent.mkdir(parents=True, exist_ok=True)
+        self.token_path.write_text(token + "\n")
+        try:
+            os.chmod(self.token_path, 0o600)
+        except OSError:
+            pass
+
+    def _forget_token(self) -> None:
+        self.token = ""
+        if self.token_path is not None:
+            self.token_path.unlink(missing_ok=True)
+
+    def signin(self, totp: str | None = None, *, force: bool = False) -> dict:
+        now = time.time()
+        if self.token and not force:
+            return {"token": self.token}
+        if not force and self._signed_in_at and now - self._signed_in_at < 60:
+            raise WebUIError(429, "Sign-in is cooling down so Open WebUI is not rate limited.", "/api/v1/auths/signin")
         payload = {"email": self.email, "password": self.password}
         code = totp if totp is not None else _totp_for(self.email)
         if code:
             payload["totp"] = code
+        self._signed_in_at = now
         data = self.request("POST", "/api/v1/auths/signin", payload, auth=False)
-        self.token = data["token"]
+        self._remember_token(str(data.get("token") or ""))
         return data
 
-    def request(self, method: str, path: str, payload=None, *, auth: bool = True, ok=(200, 201), timeout: int = 120):
+    def request(self, method: str, path: str, payload=None, *, auth: bool = True, ok=(200, 201), timeout: int = 120, _retry: bool = False):
         body = None if payload is None else json.dumps(payload).encode()
         headers = {"Accept": "application/json"}
         if payload is not None:
@@ -73,6 +99,10 @@ class WebUI:
         except urllib.error.HTTPError as exc:
             raw = exc.read().decode()
             status = exc.code
+        if status == 401 and auth and not _retry:
+            self._forget_token()
+            self.signin(force=True)
+            return self.request(method, path, payload, auth=auth, ok=ok, timeout=timeout, _retry=True)
         if status not in ok:
             raise WebUIError(status, raw, path)
         if not raw:

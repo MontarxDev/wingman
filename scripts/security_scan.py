@@ -35,22 +35,84 @@ def advisories(repo_url: str) -> str:
     return "; ".join(str(row.get("ghsa_id") or row.get("summary") or "advisory") for row in rows[:3])
 
 
+def read_env(path: Path) -> dict[str, str]:
+    found = {}
+    if not path.is_file():
+        return found
+    for line in path.read_text().splitlines():
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        found[key] = value.strip().strip('"')
+    return found
+
+
+def images_for_scan(lock: dict, env: dict | None = None) -> list[dict]:
+    """Skip images this install does not run. vLLM is not scanned on an Ollama server."""
+    env = env or {}
+    engine = (env.get("LOCALDESK_ENGINE") or "ollama").strip()
+    rows = []
+    for row in lock.get("images") or []:
+        if row.get("enabled") is False:
+            continue
+        if row.get("id") == "VLLM_IMAGE" and engine not in {"vllm", "both"}:
+            continue
+        rows.append(row)
+    return rows
+
+
+def image_present(reference: str) -> bool:
+    if shutil.which("docker") is None:
+        return False
+    name = reference.split("@", 1)[0]
+    try:
+        completed = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", name],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
 def trivy_command(trivy: str, reference: str) -> list[str]:
     # Keep the @sha256 pin so the scan cannot follow a moved tag.
-    return [trivy, "image", "--quiet", "--severity", "HIGH,CRITICAL", "--ignore-unfixed", "--format", "json", reference]
+    # --skip-db-update stops a missing vulnerability database from hanging the command.
+    return [
+        trivy,
+        "image",
+        "--quiet",
+        "--skip-db-update",
+        "--timeout",
+        "90s",
+        "--severity",
+        "HIGH,CRITICAL",
+        "--ignore-unfixed",
+        "--format",
+        "json",
+        reference,
+    ]
 
 
 def scan_image(reference: str) -> str:
+    if not image_present(reference):
+        return "not pulled"
     trivy = shutil.which("trivy")
     if not trivy:
         return "trivy is not installed"
-    completed = subprocess.run(
-        trivy_command(trivy, reference),
-        capture_output=True,
-        text=True,
-        timeout=600,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            trivy_command(trivy, reference),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return "scan timed out"
     if completed.returncode != 0:
         return "scan failed"
     try:
@@ -65,8 +127,9 @@ def scan_image(reference: str) -> str:
 
 def main() -> None:
     lock = json.loads(LOCK.read_text())
+    env = read_env(STATE / "env")
     images = []
-    for row in lock["images"]:
+    for row in images_for_scan(lock, env):
         images.append(
             {
                 "id": row["id"],

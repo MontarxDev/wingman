@@ -130,7 +130,7 @@ class DownloadPlanTests(unittest.TestCase):
         self.assertIn("--pull-only", cpu)
         self.assertIn("GPU Docling", gpu)
         self.assertGreater(gpu.index("roughly"), 0)
-        unknown = "\n".join(download_plan_lines({**env, "LOCALDESK_MODEL": "qwen3:8b"}, gpu=True))
+        unknown = "\n".join(download_plan_lines({**env, "LOCALDESK_MODEL": "missing:9b"}, gpu=True))
         self.assertIn("not in the catalog", unknown)
         self.assertNotIn("4.7 GB", unknown)
 

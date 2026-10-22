@@ -1733,6 +1733,20 @@ MODEL_OPTIONS: tuple[Option, ...] = (
         recommended=True,
     ),
     _opt(
+        "qwen3:8b",
+        "Qwen 3 8B",
+        (
+            "A stronger writer than Qwen 2.5 7B, and the 4-bit file is about 5.6 GB.",
+            "Fits a 10 GB graphics card when one person is answering, which is how Ollama runs.",
+            "Tool calling and a long document still work, with no per-message fee.",
+        ),
+        (
+            "The context is shortened on a 10 GB card so the file and the reply both fit.",
+            "Several people at full length at once need a larger card or vLLM.",
+            "Newer weights, so a department should try a real question before switching everyone.",
+        ),
+    ),
+    _opt(
         "qwen2.5:14b",
         "Qwen 2.5 14B",
         (

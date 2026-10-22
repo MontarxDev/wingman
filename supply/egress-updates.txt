@@ -7,6 +7,8 @@ pkg-containers.githubusercontent.com
 quay.io
 ollama.com
 registry.ollama.ai
+# Model blobs redirect here from registry.ollama.ai. The name is the public R2 bucket.
+dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com
 huggingface.co
 cdn-lfs.huggingface.co
 cas-bridge.xethub.hf.co

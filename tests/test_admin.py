@@ -171,7 +171,10 @@ class AdminTests(unittest.TestCase):
             self.agent.dispatch("logs.tail", {"service": "bash"}, session)
         live = AdminAgent(self.state, self.data, self.install, runner=self.runner, execute=True)
         live.dispatch("models.install", {"name": "qwen2.5:0.5b", "confirm": "qwen2.5:0.5b", "totp": totp_code(self.secret, int(time.time()))}, session)
-        self.assertEqual(self.runner.calls[-1], ["ollama", "pull", "qwen2.5:0.5b"])
+        self.assertEqual(
+            self.runner.calls[-1],
+            live._compose_argv("exec", "-T", "ollama", "ollama", "pull", "qwen2.5:0.5b"),
+        )
         self.assertIsInstance(self.runner.calls[-1], list)
 
     def test_eicar_is_quarantined_when_clamscan_exists(self):

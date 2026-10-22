@@ -78,9 +78,13 @@ class Catalog:
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps({"documents": self.documents}, indent=2) + "\n"
         temporary = path.with_suffix(path.suffix + ".tmp")
-        temporary.write_text(json.dumps({"documents": self.documents}, indent=2) + "\n")
-        temporary.replace(path)
+        try:
+            temporary.write_text(text)
+            temporary.replace(path)
+        except OSError:
+            path.write_text(text)
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -98,6 +102,31 @@ class Catalog:
         if not isinstance(documents, list):
             return cls()
         return cls([item for item in documents if isinstance(item, dict)])
+
+
+def annotate_citations(payload, catalog: Catalog):
+    """Fill an empty citation name from the ingest catalog. Open WebUI often leaves it null."""
+    if isinstance(payload, list):
+        return [annotate_citations(item, catalog) for item in payload]
+    if not isinstance(payload, dict):
+        return payload
+    source = payload.get("source")
+    if isinstance(source, dict) and not str(source.get("name") or "").strip():
+        ident = str(source.get("id") or source.get("file_id") or "")
+        document = catalog.get(ident) if ident else None
+        name = str(document.get("name") or "") if document else ""
+        if not name:
+            meta = payload.get("metadata")
+            if isinstance(meta, dict):
+                name = str(meta.get("name") or "")
+            elif isinstance(meta, list) and meta and isinstance(meta[0], dict):
+                name = str(meta[0].get("name") or "")
+        if name and not name.startswith("/"):
+            source = dict(source)
+            source["name"] = name
+            payload = dict(payload)
+            payload["source"] = source
+    return {key: annotate_citations(value, catalog) if key != "source" else value for key, value in payload.items()}
 
 
 def remember(path: Path, document: dict) -> None:

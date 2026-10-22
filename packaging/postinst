@@ -9,6 +9,10 @@ fi
 if [[ -f /etc/localdesk/env ]]; then
   echo "LocalDesk is already configured. The setup wizard was not started."
   echo "Change it later with: sudo localdesk settings"
+  if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || true
+    systemctl try-restart localdesk-admin-agent.service || true
+  fi
   exit 0
 fi
 

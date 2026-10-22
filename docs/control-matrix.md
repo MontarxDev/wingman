@@ -81,6 +81,20 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | Lockdown honored by the gate | built | `sudo localdesk lockdown` writes `/etc/localdesk/lockdown` and `/etc/localdesk/runtime/lockdown`. Ordinary sign-in and ordinary sessions receive HTTP 403. The break-glass account can still sign in. Firewall rules are not changed. | `tests/test_sessions.py` |
 | One click in the admin UI | not feasible as a second switch | The command is the switch. The page does not add another flag the gate would ignore. | — |
 
+## StormView 0.2.8
+
+The 0.2.4 package was installed on Linux Mint 22.3 with an RTX 3080 (10 GB). These rows are what that run showed, and what 0.2.8 changes. The tests run on a developer machine. This machine did not run Ollama, egress, host setup, or a live database.
+
+| Control | Status | What it does | Test |
+| --- | --- | --- | --- |
+| Database container starts | built | Postgres starts as root so the image can drop to the database user, then serves TLS (`sslmode=require`). | `tests/test_stormview.py` |
+| Encrypted backups | built | Nightly and manual backups copy the dump into restic and delete the plaintext file. The weekly restore test reads a snapshot and does not replace the live database. | `tests/test_stormview.py` |
+| Idle timeout | built | Loading a page does not count as activity. Sending a message does. | `tests/test_stormview.py` |
+| Image scan | built | `localdesk security` skips images that are not pulled and skips vLLM unless that engine is selected. Each scan has a short timeout. | `tests/test_stormview.py` |
+| gVisor runtime | built | runsc is merged into Docker's config, other runtimes stay, and Docker restarts when the file changes. | `tests/test_stormview.py` |
+| Citation names | built | An empty citation name is filled from the ingest catalog. | `tests/test_stormview.py` |
+| Installer end to end in CI | built | GitHub Actions runs the unit tests, builds the `.deb`, and runs the installer with the small E2E model. | `.github/workflows/ci.yml`, `tests/e2e_deb.sh` |
+
 ## Still true after 0.2.6
 
 - LDAP, Microsoft Graph, a live WebSocket, restic, LUKS, and OpenSCAP are not executed on the machine that runs the unit tests.

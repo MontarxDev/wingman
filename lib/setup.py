@@ -224,6 +224,9 @@ def hide_progress_line(line: str) -> bool:
         return True
     if re.search(r"\d+(?:\.\d+)?\s*%", visible) and re.search(r"(?:B/s|pulling\s+\S+\s+\d)", visible, re.IGNORECASE):
         return True
+    # Short transfer status lines only. A sentence such as "Downloading the Ollama chat model" stays in the log.
+    if "." not in visible and re.match(r"(?i)(pulling|verifying|extracting|downloading|writing manifest)\b", visible):
+        return True
     return False
 
 
@@ -264,6 +267,61 @@ def prepare_host(answers: dict, log=log_print) -> None:
         env["LOCALDESK_SKIP_EGRESS"] = "1"
     env["LOCALDESK_SETUP_PORT"] = str(setup_port())
     _run(["bash", str(ROOT / "scripts" / "host_setup.sh")], log, env=env)
+
+
+def pull_services(env: dict) -> list[str]:
+    """Registry images only. The code runner is built on this machine and must not be pulled."""
+    names = ["caddy", "admin", "db", "ollama", "ollama-proxy", "open-webui", "chat-gate", "ingest"]
+    profiles = set(profiles_for(env))
+    if "docling" in profiles:
+        names.append("docling")
+    if "searxng" in profiles:
+        names.append("searxng")
+    if "n8n" in profiles:
+        names.extend(["n8n", "oauth2-proxy"])
+    if "kuma" in profiles:
+        names.extend(["kuma", "oauth2-kuma"])
+    if "m365" in profiles:
+        names.append("ms365")
+    if "vllm" in profiles:
+        names.append("vllm")
+    return names
+
+
+def ensure_postgres_tls(folder: Path) -> None:
+    """A self-signed certificate for the database container. Clients use sslmode=require."""
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    cert = folder / "server.crt"
+    key = folder / "server.key"
+    if cert.is_file() and key.is_file() and cert.stat().st_size > 0 and key.stat().st_size > 0:
+        return
+    if shutil.which("openssl") is None:
+        raise RuntimeError("openssl is required to create the database certificate.")
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            "-days",
+            "825",
+            "-subj",
+            "/CN=db",
+            "-addext",
+            "subjectAltName=DNS:db,DNS:localhost",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    os.chmod(cert, 0o644)
+    os.chmod(key, 0o640)
 
 
 def profiles_for(env: dict) -> list[str]:
@@ -469,6 +527,7 @@ def _write_secrets(env: dict) -> None:
         "RESTIC_PASSWORD",
         "WEBUI_ADMIN_PASSWORD",
         "OAUTH2_PROXY_COOKIE_SECRET",
+        "OAUTH2_PROXY_COOKIE_SECRET_KUMA",
     ):
         value = env.get(key)
         if not value:
@@ -488,11 +547,20 @@ def _write_access_policy(answers: dict) -> None:
     path = STATE / "access.yaml"
     path.write_text(access_policy_text(list(answers.get("groups") or [])))
     path.chmod(0o600)
-    catalog = STATE / "retrieval-catalog.json"
+    runtime = STATE / "runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    os.chmod(runtime, 0o700)
+    catalog = runtime / "retrieval-catalog.json"
+    legacy_catalog = STATE / "retrieval-catalog.json"
+    if not catalog.exists() and legacy_catalog.exists():
+        catalog.write_text(legacy_catalog.read_text())
     if not catalog.exists():
         catalog.write_text('{"documents":[]}\n')
     catalog.chmod(0o600)
-    membership = STATE / "membership.json"
+    membership = runtime / "membership.json"
+    legacy_membership = STATE / "membership.json"
+    if not membership.exists() and legacy_membership.exists():
+        membership.write_text(legacy_membership.read_text())
     if not membership.exists():
         membership.write_text("{}\n")
     membership.chmod(0o600)
@@ -627,10 +695,15 @@ def _apply(raw: dict, log=log_print) -> dict:
         _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
     else:
         log("Leaving container egress unchanged for this run.")
+    ensure_postgres_tls(STATE / "secrets" / "postgres")
+    if "code" in set(profiles_for(env)):
+        log("Stopping the code runner so this run can rebuild it. Its workspace is temporary.")
+        _compose(env, log, "rm", "-s", "-f", "code-runner", check=False)
     if hasattr(log, "begin"):
         log.begin("images")
     log("Downloading container images. The log keeps errors only. The status line shows the download.")
-    _compose(env, log, "pull", progress="json")
+    services = pull_services(env)
+    _compose(env, log, "pull", *services, progress="json")
     if pull_only:
         _compose(env, log, "up", "-d", "ollama")
     elif hold_updates:

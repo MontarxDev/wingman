@@ -75,10 +75,37 @@ def retention() -> int:
 
 
 def restore() -> int:
-    print("Restore test records a plan. A live database restore runs on the office server.")
-    print("pg_restore --list plus a 20-file checksum sample.")
-    _note("backup.restore_test", {"ok": None, "reason": "not run on this timer invocation"})
-    return 0
+    from lib.backup import assess_restore, extract_latest_dump
+
+    env_path = STATE / "env"
+    password = ""
+    if env_path.is_file():
+        for line in env_path.read_text().splitlines():
+            if line.startswith("RESTIC_PASSWORD="):
+                password = line.split("=", 1)[1].strip().strip('"')
+    repository = Path("/srv/localdesk/restic")
+    try:
+        text = ""
+        error = ""
+        for name in ("/srv/localdesk/backups/nightly/postgres.sql", "/srv/localdesk/backups/manual/postgres.sql"):
+            try:
+                text = extract_latest_dump(repository, password, Path("/tmp/localdesk-restore-test.sql"), name)
+                if text:
+                    break
+            except RuntimeError as exc:
+                error = str(exc)
+                continue
+        if not text:
+            raise RuntimeError(error or "No backup snapshot contained a database dump.")
+    except RuntimeError as exc:
+        result = {"ok": False, "applied": False, "reason": str(exc)[:200]}
+        _note("backup.restore_test", result)
+        print(result["reason"])
+        return 1
+    result = assess_restore(text)
+    _note("backup.restore_test", result)
+    print("Restore test finished. The live database was not replaced.")
+    return 0 if result["ok"] else 1
 
 
 def advisory() -> int:
@@ -92,8 +119,41 @@ def advisory() -> int:
 
 
 def backup() -> int:
+    from lib.backup import take_encrypted_backup, write_dump
+
+    env_path = STATE / "env"
+    if not env_path.is_file():
+        print("LocalDesk is not installed, so the nightly backup did not run.")
+        return 1
+    password = ""
+    for line in env_path.read_text().splitlines():
+        if line.startswith("RESTIC_PASSWORD="):
+            password = line.split("=", 1)[1].strip().strip('"')
+    compose = Path("/opt/localdesk/compose/docker-compose.yml")
+    dump = Path("/srv/localdesk/backups/nightly/postgres.sql")
+    write_dump(
+        dump,
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_path),
+            "-f",
+            str(compose),
+            "exec",
+            "-T",
+            "db",
+            "pg_dump",
+            "-U",
+            "localdesk",
+            "localdesk",
+        ],
+        cwd=compose.parent,
+    )
+    result = take_encrypted_backup(dump, [Path("/srv/localdesk/shared"), STATE], Path("/srv/localdesk/restic"), password)
+    _note("backup.nightly", {"ok": True, "plaintext_dump": result["plaintext_dump"]})
     print("restic " + " ".join(restic_forget_args()))
-    print("Nightly backup is local unless an SFTP target was named. The password is not printed.")
+    print("Nightly encrypted backup finished. The password was not printed.")
     return 0
 
 

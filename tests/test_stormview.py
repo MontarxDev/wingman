@@ -1,0 +1,353 @@
+"""Regressions from the StormView install of 0.2.4 (Mint 22.3, RTX 3080 10GB)."""
+
+import inspect
+import io
+import json
+import os
+import tempfile
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class StormViewTests(unittest.TestCase):
+    def test_a_postgres_can_drop_privileges_and_serve_tls(self):
+        compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+        db = compose.split("\n  db:\n", 1)[1].split("\n  ollama:\n", 1)[0]
+        self.assertIn('user: "0:0"', db)
+        self.assertIn("no-new-privileges:false", db)
+        self.assertIn("CHOWN", db)
+        self.assertIn("SETUID", db)
+        self.assertIn("localdesk-postgres.sh", db)
+        entry = (ROOT / "compose" / "postgres-entrypoint.sh").read_text()
+        self.assertIn("ssl=on", entry)
+        self.assertIn("ssl_cert_file", entry)
+        self.assertTrue(os.access(ROOT / "compose" / "postgres-entrypoint.sh", os.X_OK))
+
+    def test_b_gvisor_merges_into_docker_and_restarts_when_changed(self):
+        from scripts.install_supply import gvisor_daemon, register_gvisor
+
+        source = (ROOT / "scripts" / "install_supply.py").read_text()
+        self.assertNotIn("runsc install", source)
+        self.assertIn("systemctl", source)
+        merged = gvisor_daemon(
+            {"runtimes": {"nvidia": {"path": "nvidia-container-runtime"}}, "log-driver": "json-file"},
+            "/usr/local/bin/runsc",
+        )
+        self.assertEqual(merged["runtimes"]["nvidia"]["path"], "nvidia-container-runtime")
+        self.assertEqual(merged["runtimes"]["runsc"]["runtimeArgs"], ["--platform=systrap"])
+        self.assertEqual(merged["log-driver"], "json-file")
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Path(tmp) / "docker" / "daemon.json"
+            restarted = []
+            self.assertTrue(register_gvisor(Path("/usr/local/bin/runsc"), daemon, restart=lambda: restarted.append("yes")))
+            self.assertEqual(restarted, ["yes"])
+            again = []
+            self.assertFalse(register_gvisor(Path("/usr/local/bin/runsc"), daemon, restart=lambda: again.append("yes")))
+            self.assertEqual(again, [])
+            os.environ["LOCALDESK_SKIP_DOCKER_RESTART"] = "1"
+            daemon.write_text("{}\n")
+            try:
+                skipped = []
+                self.assertTrue(register_gvisor(Path("/usr/local/bin/runsc"), daemon, restart=lambda: skipped.append("yes")))
+                self.assertEqual(skipped, [])
+            finally:
+                os.environ.pop("LOCALDESK_SKIP_DOCKER_RESTART", None)
+
+    def test_c_and_d_rerun_removes_code_runner_and_does_not_pull_it(self):
+        from lib.setup import pull_services
+
+        source = (ROOT / "lib" / "setup.py").read_text()
+        self.assertIn('"rm", "-s", "-f", "code-runner"', source)
+        names = pull_services({"LOCALDESK_E2E": "0", "LOCALDESK_ENGINE": "ollama", "CONTENT_EXTRACTION_ENGINE": "docling"})
+        self.assertNotIn("code-runner", names)
+        self.assertIn("db", names)
+        self.assertIn("open-webui", names)
+
+    def test_e_code_runner_has_a_writable_home_under_gvisor(self):
+        compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+        block = compose.split("\n  code-runner:\n", 1)[1].split("\n  searxng:\n", 1)[0]
+        self.assertIn("runtime: runsc", block)
+        self.assertIn("HOME: /tmp", block)
+        self.assertIn("shm_size: 256mb", block)
+        self.assertIn("- /root", block)
+        self.assertIn("localdesk-code-runner:0.14.2", block)
+
+    def test_f_kuma_cookie_secret_is_a_length_oauth2_proxy_accepts(self):
+        from lib.render_env import build_env, cookie_secret, load_versions
+        from lib.setup import normalize
+
+        self.assertEqual(cookie_secret("b" * 16), "b" * 16)
+        self.assertEqual(cookie_secret("a" * 64), "a" * 32)
+        env = build_env(
+            normalize({"admin_email": "a@example.edu", "groups": ["staff"], "auth": "later"}),
+            load_versions(ROOT / "VERSIONS"),
+            {"OAUTH2_PROXY_COOKIE_SECRET": "c" * 64},
+        )
+        self.assertIn(len(env["OAUTH2_PROXY_COOKIE_SECRET"]), {16, 24, 32})
+        self.assertIn(len(env["OAUTH2_PROXY_COOKIE_SECRET_KUMA"]), {16, 24, 32})
+        compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+        kuma = compose.split("\n  oauth2-kuma:\n", 1)[1][:1500]
+        self.assertIn("OAUTH2_PROXY_COOKIE_SECRET_KUMA", kuma)
+
+    def test_g_ollama_blob_host_is_on_the_install_allowlist(self):
+        standing = (ROOT / "supply" / "egress-allowlist.txt").read_text()
+        updates = (ROOT / "supply" / "egress-updates.txt").read_text()
+        host = "dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com"
+        self.assertIn("registry.ollama.ai", updates)
+        self.assertIn(host, updates)
+        self.assertNotIn(host, standing)
+        self.assertNotIn("huggingface.co", standing)
+
+    def test_h_gate_and_indexer_do_not_import_pyyaml_or_bind_a_single_catalog_file(self):
+        from lib.security.controls import dump_policy, load_policy
+
+        for relative in ("lib/security/controls.py", "lib/admin/agent.py", "ingest/ingest.py", "lib/chatgate.py"):
+            self.assertNotIn("import yaml", (ROOT / relative).read_text())
+        policy = dump_policy(
+            {
+                "users_group": "LocalDesk-Users",
+                "admins_group": "LocalDesk-Admins",
+                "knowledge": {"Admissions": {"allow_groups": ["Admissions Staff"], "deny_groups": ["Guests"]}},
+            }
+        )
+        loaded = load_policy(policy)
+        self.assertEqual(loaded["knowledge"]["Admissions"]["allow_groups"], ["Admissions Staff"])
+        compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+        self.assertIn("${LOCALDESK_STATE_DIR}/runtime:/etc/localdesk/runtime:ro", compose)
+        self.assertIn("${LOCALDESK_STATE_DIR}/runtime:/catalog", compose)
+        self.assertNotIn("retrieval-catalog.json:/", compose)
+
+    def test_i_indexer_reuses_a_cached_token_and_cools_down(self):
+        from lib.webui import WebUI, WebUIError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            token_path = Path(tmp) / "webui-token"
+            token_path.write_text("cached-token\n")
+            client = WebUI("http://example.invalid", "ada@example.edu", "secret", token_path=token_path)
+            client.request = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("cached token was not reused"))
+            self.assertEqual(client.signin()["token"], "cached-token")
+            client._forget_token()
+            self.assertFalse(token_path.exists())
+            client._signed_in_at = time.time()
+            with self.assertRaises(WebUIError) as caught:
+                client.signin()
+            self.assertEqual(caught.exception.status, 429)
+        ingest = (ROOT / "ingest" / "ingest.py").read_text()
+        self.assertIn("LOCALDESK_WEBUI_TOKEN", ingest)
+        self.assertIn("exc.status == 401", ingest)
+
+    def test_j_ten_gigabyte_card_fits_qwen3_and_install_does_not_rerun_setup(self):
+        from lib.cli import cmd_models_install
+        from lib.models import find_candidate, rank
+        from lib.guide import find_option
+        from tests.test_models import PROFILE_10
+
+        self.assertIsNotNone(find_candidate("qwen3:8b"))
+        self.assertIsNotNone(find_option("qwen3:8b"))
+        report = rank(PROFILE_10, users=4)
+        recommended = report["recommended"]
+        self.assertEqual(recommended["id"], "qwen3:8b")
+        self.assertEqual(recommended["engine"], "ollama")
+        self.assertLess(recommended["total_gb"], 9)
+        rejected = [row for row in report["rejected"] if row["id"] == "qwen3:8b" and row["engine"] == "ollama"]
+        self.assertFalse(rejected)
+        source = inspect.getsource(cmd_models_install)
+        self.assertNotIn("setup.apply", source)
+        self.assertIn('"pull"', source)
+
+    def test_k_admin_health_uses_the_compose_file_and_postinst_restarts_the_agent(self):
+        from lib.admin.agent import AdminAgent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent = AdminAgent(root / "state", root / "data", root / "install")
+            argv = agent._compose_argv("ps", "--format", "json")
+        self.assertEqual(argv[:2], ["docker", "compose"])
+        self.assertIn("--project-directory", argv)
+        self.assertIn("-f", argv)
+        self.assertNotIn("--project-name", argv)
+        self.assertIn(str(root / "install" / "compose" / "docker-compose.yml"), argv)
+        postinst = (ROOT / "packaging" / "postinst").read_text()
+        self.assertIn("try-restart localdesk-admin-agent.service", postinst)
+
+    def test_l_markdown_and_text_files_match_the_default_types(self):
+        from lib.sources import _types, matches
+
+        types = _types("")
+        self.assertIn("md", types)
+        self.assertIn("txt", types)
+        self.assertNotIn(".md", types)
+        self.assertTrue(matches("notes.md", [], [], types))
+        self.assertTrue(matches("notes.md", [], [], ["md"]))
+        self.assertTrue(matches("notes.md", [], [], [".md"]))
+        self.assertTrue(matches("plain.txt", [], [], types))
+        self.assertFalse(matches("notes.bin", [], [], types))
+
+    def test_m_backup_deletes_the_plaintext_dump_and_restore_does_not_apply_it(self):
+        from lib.backup import assess_restore, take_encrypted_backup, write_dump
+        import lib.supply as supply
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dump = Path(tmp) / "postgres.sql"
+
+            class Done:
+                returncode = 0
+
+            def run(command, stdout, check=False, cwd=None):
+                del command, check, cwd
+                stdout.write("PostgreSQL database dump\nCREATE TABLE chats ();\n")
+                return Done()
+
+            write_dump(dump, ["pg_dump"], run=run)
+            self.assertTrue(dump.is_file())
+            seen = {}
+
+            def fake_restic(paths, repository, password):
+                seen["exists"] = Path(paths[0]).is_file()
+                seen["password"] = password
+
+            original = supply.restic_backup
+            supply.restic_backup = fake_restic
+            try:
+                result = take_encrypted_backup(dump, [], Path(tmp) / "restic", "secret")
+            finally:
+                supply.restic_backup = original
+            self.assertTrue(seen["exists"])
+            self.assertFalse(dump.exists())
+            self.assertFalse(result["plaintext_dump"])
+        checked = assess_restore("PostgreSQL database dump\n")
+        self.assertTrue(checked["ok"])
+        self.assertFalse(checked["applied"])
+        jobs = (ROOT / "scripts" / "jobs.py").read_text()
+        self.assertIn("write_dump", jobs)
+        self.assertIn("assess_restore", jobs)
+        self.assertIn("The live database was not replaced.", jobs)
+
+    def test_n_security_scan_skips_unused_images_and_limits_trivy(self):
+        from scripts.security_scan import images_for_scan, scan_image, trivy_command
+
+        lock = json.loads((ROOT / "supply" / "images.lock.json").read_text())
+        ollama = images_for_scan(lock, {"LOCALDESK_ENGINE": "ollama"})
+        self.assertTrue(ollama)
+        self.assertFalse(any(row.get("id") == "VLLM_IMAGE" for row in ollama))
+        self.assertTrue(any(row.get("enabled") is False for row in lock.get("images") or []))
+        self.assertFalse(any(row.get("enabled") is False for row in ollama))
+        selected = images_for_scan(lock, {"LOCALDESK_ENGINE": "vllm"})
+        self.assertTrue(any(row.get("id") == "VLLM_IMAGE" for row in selected))
+        command = trivy_command("trivy", "example.invalid/app@sha256:" + ("ab" * 32))
+        self.assertIn("--skip-db-update", command)
+        self.assertIn("--timeout", command)
+        self.assertIn("@sha256:", command[-1])
+        self.assertEqual(scan_image("example.invalid/not-pulled:stormview"), "not pulled")
+        self.assertIn("scan timed out", (ROOT / "scripts" / "security_scan.py").read_text())
+
+    def test_o_page_polls_do_not_extend_the_idle_timeout(self):
+        from lib.chatgate import counts_as_activity
+        from lib.sessions import SessionBook
+
+        self.assertFalse(counts_as_activity("GET", "/api/v1/chats"))
+        self.assertTrue(counts_as_activity("POST", "/api/chat/completions"))
+        with tempfile.TemporaryDirectory() as tmp:
+            book = SessionBook(Path(tmp) / "chat-sessions.json")
+            start = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
+            book.record("token", "ada@example.edu", device="Browser", ip="127.0.0.1", now=start)
+            settings = {"session_hours": 8, "idle_minutes": 30}
+            status, row = book.accept("token", start + timedelta(minutes=20), settings, touch=False)
+            self.assertEqual(status, "ok")
+            self.assertEqual(row["last_seen"], start.isoformat())
+            status, _row = book.accept("token", start + timedelta(minutes=31), settings, touch=False)
+            self.assertEqual(status, "idle")
+
+    def test_p_postgres_urls_require_ssl_and_a_certificate_is_written(self):
+        import shutil
+
+        from lib.render_env import build_env, load_versions
+        from lib.setup import ensure_postgres_tls, normalize
+
+        env = build_env(
+            normalize({"admin_email": "a@example.edu", "groups": ["staff"], "auth": "later"}),
+            load_versions(ROOT / "VERSIONS"),
+            {},
+        )
+        self.assertIn("sslmode=require", env["DATABASE_URL"])
+        self.assertIn("sslmode=require", env["PGVECTOR_DB_URL"])
+        if shutil.which("openssl") is None:
+            self.skipTest("openssl is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "postgres"
+            ensure_postgres_tls(folder)
+            self.assertGreater(folder.joinpath("server.crt").stat().st_size, 0)
+            self.assertGreater(folder.joinpath("server.key").stat().st_size, 0)
+
+    def test_q_empty_citation_names_are_filled_from_the_catalog(self):
+        from lib.retrieval import Catalog, annotate_citations
+
+        catalog = Catalog([{"id": "file-1", "name": "handbook.pdf"}])
+        payload = {"source": {"id": "file-1", "name": None}, "text": "see the handbook"}
+        filled = annotate_citations(payload, catalog)
+        self.assertEqual(filled["source"]["name"], "handbook.pdf")
+        skipped = annotate_citations({"source": {"id": "file-1", "name": "/tmp/handbook.pdf"}}, catalog)
+        self.assertEqual(skipped["source"]["name"], "/tmp/handbook.pdf")
+
+    def test_r_package_install_does_not_open_a_desktop_browser(self):
+        import lib.wizard as wizard
+
+        postinst = (ROOT / "packaging" / "postinst").read_text()
+        self.assertNotIn("xdg-open", postinst)
+        original_which = wizard.shutil.which
+        original_popen = wizard.subprocess.Popen
+        calls = []
+        wizard.shutil.which = lambda name: "/usr/bin/xdg-open" if name == "xdg-open" else None
+        wizard.subprocess.Popen = lambda *args, **kwargs: calls.append(args)
+        previous = os.environ.pop("LOCALDESK_OPEN_BROWSER", None)
+        previous_display = os.environ.get("DISPLAY")
+        os.environ["DISPLAY"] = ":0"
+        try:
+            wizard._open_desktop("http://127.0.0.1:8790/")
+            self.assertEqual(calls, [])
+            os.environ["LOCALDESK_OPEN_BROWSER"] = "1"
+            wizard._open_desktop("http://127.0.0.1:8790/")
+            self.assertTrue(calls)
+            self.assertEqual(calls[0][0][0], "xdg-open")
+        finally:
+            wizard.shutil.which = original_which
+            wizard.subprocess.Popen = original_popen
+            if previous is None:
+                os.environ.pop("LOCALDESK_OPEN_BROWSER", None)
+            else:
+                os.environ["LOCALDESK_OPEN_BROWSER"] = previous
+            if previous_display is None:
+                os.environ.pop("DISPLAY", None)
+            else:
+                os.environ["DISPLAY"] = previous_display
+
+    def test_s_log_lines_clear_the_progress_line(self):
+        from lib.progress import InstallLog
+
+        buffer = io.StringIO()
+        log = InstallLog(tty=buffer, interval=60)
+        try:
+            log("Downloaded the database image.")
+        finally:
+            log.close()
+        self.assertIn("\r\x1b[KDownloaded the database image.\n", buffer.getvalue())
+
+    def test_t_ci_runs_unit_tests_and_the_installer_end_to_end(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        script = (ROOT / "tests" / "e2e_deb.sh").read_text()
+        self.assertIn("python3 -m unittest discover", workflow)
+        self.assertIn("tests/e2e_deb.sh", workflow)
+        self.assertIn("LOCALDESK_E2E=1", script)
+        self.assertNotIn("self.fail(", (ROOT / "tests" / "test_security_p0.py").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

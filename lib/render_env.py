@@ -24,6 +24,7 @@ SECRET_KEYS = (
     "MS365_CLIENT_SECRET",
     "RESTIC_PASSWORD",
     "OAUTH2_PROXY_COOKIE_SECRET",
+    "OAUTH2_PROXY_COOKIE_SECRET_KUMA",
 )
 
 MS365_SCOPES = "Mail.Read Calendars.Read Files.Read User.Read"
@@ -103,6 +104,18 @@ def _small_model(model: str) -> bool:
     return any(token in name for token in (":0.5b", ":1.5b", ":3b", ":135m", "smollm"))
 
 
+def cookie_secret(existing: str = "") -> str:
+    """oauth2-proxy accepts 16, 24, or 32 bytes. A 64-character hex string is rejected."""
+    raw = (existing or "").strip()
+    size = len(raw.encode("utf-8"))
+    if size in {16, 24, 32}:
+        return raw
+    # Older installs stored token_hex(32). Keep the first 32 characters so a re-run does not rotate it.
+    if size == 64 and all(char in "0123456789abcdefABCDEF" for char in raw):
+        return raw[:32]
+    return secrets.token_hex(16)
+
+
 def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] | None = None) -> dict[str, str]:
     existing = dict(existing or {})
     auth = answers.get("auth", "local")
@@ -114,6 +127,9 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     env: dict[str, str] = {}
     env.update(versions)
     for key in SECRET_KEYS:
+        if key in {"OAUTH2_PROXY_COOKIE_SECRET", "OAUTH2_PROXY_COOKIE_SECRET_KUMA"}:
+            env[key] = cookie_secret(existing.get(key, ""))
+            continue
         env[key] = existing.get(key) or secrets.token_hex(32)
 
     groups = _csv(answers.get("groups") or "staff")
@@ -287,7 +303,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
         }
     )
     password = env["POSTGRES_PASSWORD"]
-    database_url = f"postgresql://localdesk:{password}@db:5432/localdesk"
+    database_url = f"postgresql://localdesk:{password}@db:5432/localdesk?sslmode=require"
     env["DATABASE_URL"] = database_url
     env["PGVECTOR_DB_URL"] = database_url
 

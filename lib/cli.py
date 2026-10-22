@@ -200,22 +200,34 @@ def cmd_update(args) -> None:
 
 
 def cmd_backup(args) -> None:
-    from lib.supply import restic_backup
+    from lib.backup import take_encrypted_backup, write_dump
 
     target = Path(args.dest or "/srv/localdesk/backups") / "manual"
-    target.mkdir(parents=True, exist_ok=True)
     dump = target / "postgres.sql"
-    with dump.open("w") as handle:
-        subprocess.run(
-            ["docker", "compose", "--env-file", str(setup.STATE / "env"), "-f", str(setup.COMPOSE), "exec", "-T", "db", "pg_dump", "-U", "localdesk", "localdesk"],
-            check=True,
-            cwd=setup.ROOT / "compose",
-            stdout=handle,
-        )
-    os.chmod(dump, 0o600)
     env = parse_env((setup.STATE / "env").read_text())
+    write_dump(
+        dump,
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(setup.STATE / "env"),
+            "-f",
+            str(setup.COMPOSE),
+            "exec",
+            "-T",
+            "db",
+            "pg_dump",
+            "-U",
+            "localdesk",
+            "localdesk",
+        ],
+        cwd=setup.ROOT / "compose",
+    )
     repository = Path("/srv/localdesk/restic")
-    restic_backup([dump, Path("/srv/localdesk/shared"), setup.STATE], repository, env.get("RESTIC_PASSWORD", ""))
+    take_encrypted_backup(dump, [Path("/srv/localdesk/shared"), setup.STATE], repository, env.get("RESTIC_PASSWORD", ""))
+    if dump.exists():
+        raise SystemExit("The plaintext database dump was left on disk.")
     print(f"Encrypted backup stored in {repository}. The password was not printed.")
 
 
@@ -407,14 +419,36 @@ def cmd_models_recommend(args) -> None:
 
 def cmd_models_install(args) -> None:
     _require_root("models install")
-    answers = _load_answers()
-    answers["model"] = args.name
-    answers["allow_unfit"] = True
-    if args.engine:
-        answers["engine"] = args.engine
-    result = setup.apply(answers)
-    print(f"Installed {args.name}. Open {result['url']}")
-    print("If a capability check warned, the model is still installed. Read the lines above before pointing staff at it.")
+    env_path = setup.STATE / "env"
+    if not env_path.exists():
+        raise SystemExit(
+            "Choose the model in the setup wizard. The catalog already includes it, and the first install downloads it."
+        )
+    from lib.models import find_candidate
+
+    if find_candidate(args.name) is None:
+        raise SystemExit(f"{args.name} is not in the LocalDesk catalog.")
+    subprocess.run(
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_path),
+            "--project-directory",
+            str(setup.ROOT / "compose"),
+            "-f",
+            str(setup.COMPOSE),
+            "exec",
+            "-T",
+            "ollama",
+            "ollama",
+            "pull",
+            args.name,
+        ],
+        check=True,
+        cwd=setup.ROOT / "compose",
+    )
+    print(f"Downloaded {args.name} into Ollama. Chats and the database were left as they are.")
 
 
 def cmd_models_test(_args) -> None:

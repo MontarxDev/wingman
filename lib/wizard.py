@@ -274,7 +274,8 @@ def _announce(url: str, code: str) -> None:
 
 
 def _open_desktop(url: str) -> None:
-    if os.environ.get("LOCALDESK_NO_BROWSER") == "1" or not shutil.which("xdg-open"):
+    # A package install must not steal the desktop. Set LOCALDESK_OPEN_BROWSER=1 to opt in.
+    if os.environ.get("LOCALDESK_OPEN_BROWSER") != "1" or not shutil.which("xdg-open"):
         return
     displays = []
     if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):

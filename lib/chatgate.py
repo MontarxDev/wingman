@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from lib.retrieval import (
     Catalog,
+    annotate_citations,
     filter_chat_body,
     group_names,
     jwt_payload,
@@ -45,6 +46,12 @@ DIRECTORY_END = "The directory rejected this account. Sign in again if it is sti
 DISABLED_ACCOUNT = "An administrator has disabled this account. Sign-in stays off until they enable it."
 REVOKED_SESSION = "An administrator signed this session out."
 IDLE_SESSION = "This session was idle too long. Sign in again."
+
+
+def counts_as_activity(method: str, target: str) -> bool:
+    """Background polls must not keep a session alive. Sending or changing something does."""
+    del target
+    return method in {"POST", "PUT", "PATCH", "DELETE"}
 WORKDAY_SESSION = "This session reached the workday limit. Sign in again."
 LOCKED_ACCOUNT = "This account is locked after several refused sign-ins. Try again in 15 minutes."
 _SKILL_PAGES = {
@@ -249,7 +256,7 @@ class Gate:
             return self._oauth(method, path, headers, body, client)
         if target in {"/health", "/healthz"}:
             return self._proxy(method, path, headers, body)
-        email, failure = self._authenticate(headers)
+        email, failure = self._authenticate(headers, touch=counts_as_activity(method, target))
         if failure:
             self._note(f"refused {method} {target}: session closed")
             return failure
@@ -285,6 +292,7 @@ class Gate:
         except json.JSONDecodeError:
             return status, response_headers, raw
         cleaned = scrub_payload(payload, self._policy(), user, self._catalog(), self.clock())
+        cleaned = annotate_citations(cleaned, self._catalog())
         encoded = json.dumps(cleaned).encode()
         return self._with_dlp(email, status, [("Content-Type", "application/json")], encoded)
 
@@ -479,11 +487,11 @@ class Gate:
             now=self.clock(),
         )
 
-    def _authenticate(self, headers: dict):
+    def _authenticate(self, headers: dict, *, touch: bool = True):
         token = self._bearer(headers)
         if not token:
             return "", self._json(401, {"detail": NEED_SESSION})
-        status, record = self.book.accept(token, self.clock(), self.book.settings())
+        status, record = self.book.accept(token, self.clock(), self.book.settings(), touch=touch)
         if status != "ok":
             return "", self._end(self._session_message(status))
         return str(record.get("email") or ""), None

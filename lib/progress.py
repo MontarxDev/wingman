@@ -224,6 +224,10 @@ class InstallLog:
         self._emit()
 
     def feed(self, line: str) -> None:
+        for part in str(line).split("\r"):
+            self._feed_one(part)
+
+    def _feed_one(self, line: str) -> None:
         from lib.setup import hide_progress_line
 
         parsed = parse_transfer(line)
@@ -248,6 +252,9 @@ class InstallLog:
             self.lines.append(text)
             self.lines = self.lines[-400:]
             self._write_line(text)
+        if self.tty is not None:
+            self.tty.write("\r\x1b[K" + text + "\n")
+            self.tty.flush()
         if self.echo is not None:
             self.echo(text)
         self._emit()

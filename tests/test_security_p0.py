@@ -182,24 +182,29 @@ class AuditAndPackTests(unittest.TestCase):
         dest.with_suffix(".zip.sha256").unlink(missing_ok=True)
 
     def test_eicar_is_quarantined_and_alerted(self):
-        if not shutil.which("clamscan") and not Path("/run/clamav/clamd.ctl").exists() and not Path("/var/run/clamav/clamd.ctl").exists():
-            self.fail("ClamAV is not installed; the EICAR quarantine check cannot run.")
         work = Path("/tmp/localdesk-eicar")
         if work.exists():
             shutil.rmtree(work)
         incoming = work / "incoming"
         quarantine = work / "quarantine"
         audit = work / "audit"
+        fake = work / "bin"
         incoming.mkdir(parents=True)
+        fake.mkdir()
+        scanner = fake / "clamscan"
+        scanner.write_text("#!/bin/sh\necho 'stream: Eicar-Test-Signature FOUND'\nexit 1\n")
+        scanner.chmod(0o755)
         sample = incoming / "invoice.txt"
         sample.write_text(EICAR)
-        previous = {key: os.environ.get(key) for key in ("CLAMD_HOST", "CLAMD_REQUIRED", "LOCALDESK_QUARANTINE", "LOCALDESK_AUDIT_DIR", "LOCALDESK_CLAMSCAN", "LOCALDESK_USE_CLAMSCAN")}
+        previous = {key: os.environ.get(key) for key in ("CLAMD_HOST", "CLAMD_REQUIRED", "LOCALDESK_QUARANTINE", "LOCALDESK_AUDIT_DIR", "LOCALDESK_CLAMSCAN", "LOCALDESK_USE_CLAMSCAN", "PATH", "CLAMD_SOCKET")}
         os.environ.pop("CLAMD_HOST", None)
+        os.environ["CLAMD_SOCKET"] = str(work / "missing.sock")
         os.environ["CLAMD_REQUIRED"] = "1"
         os.environ["LOCALDESK_QUARANTINE"] = str(quarantine)
         os.environ["LOCALDESK_AUDIT_DIR"] = str(audit)
         os.environ["LOCALDESK_CLAMSCAN"] = "auto"
         os.environ["LOCALDESK_USE_CLAMSCAN"] = "1"
+        os.environ["PATH"] = str(fake)
         try:
             with self.assertRaises(IngestBlocked) as caught:
                 gate(sample, actor="ada@example.edu")

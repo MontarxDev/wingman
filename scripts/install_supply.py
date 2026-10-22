@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import urllib.request
@@ -85,6 +88,42 @@ def download(url: str) -> bytes:
         return response.read()
 
 
+def gvisor_daemon(existing: dict | None, runsc_path: str) -> dict:
+    """Add runsc without dropping other runtimes, including NVIDIA."""
+    data = dict(existing or {})
+    runtimes = data.get("runtimes")
+    runtimes = dict(runtimes) if isinstance(runtimes, dict) else {}
+    runtimes["runsc"] = {"path": runsc_path, "runtimeArgs": ["--platform=systrap"]}
+    data["runtimes"] = runtimes
+    return data
+
+
+def register_gvisor(runsc: Path, daemon_path: Path, restart=None) -> bool:
+    """Merge runsc into daemon.json. Restart Docker only when the file changes."""
+    existing_text = daemon_path.read_text() if daemon_path.is_file() else ""
+    try:
+        existing = json.loads(existing_text) if existing_text.strip() else {}
+    except json.JSONDecodeError:
+        existing = {}
+    if not isinstance(existing, dict):
+        existing = {}
+    rendered = json.dumps(gvisor_daemon(existing, str(runsc)), indent=2) + "\n"
+    if rendered == existing_text:
+        return False
+    daemon_path.parent.mkdir(parents=True, exist_ok=True)
+    daemon_path.write_text(rendered)
+    if os.environ.get("LOCALDESK_SKIP_DOCKER_RESTART") == "1":
+        return True
+    if restart is not None:
+        restart()
+        return True
+    if shutil.which("systemctl"):
+        subprocess.run(["systemctl", "restart", "docker"], check=False)
+    else:
+        subprocess.run(["service", "docker", "restart"], check=False)
+    return True
+
+
 def main() -> None:
     if os.geteuid() != 0:
         raise SystemExit("Supply tools are installed as root.")
@@ -99,10 +138,13 @@ def main() -> None:
         print(f"Installed {row['name']}")
     runsc = DEST / "runsc"
     if runsc.exists():
-        import subprocess
-
-        subprocess.run([str(runsc), "install"], check=False)
-        print("gVisor runtime registered. Restart Docker if containers were already running.")
+        changed = register_gvisor(runsc, Path("/etc/docker/daemon.json"))
+        if os.environ.get("LOCALDESK_SKIP_DOCKER_RESTART") == "1":
+            print("gVisor runtime registered. Docker was not restarted.")
+        elif changed:
+            print("gVisor runtime registered and Docker was restarted.")
+        else:
+            print("gVisor runtime was already registered.")
 
 
 if __name__ == "__main__":

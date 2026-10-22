@@ -160,12 +160,12 @@ class SessionBook:
 
         self._mutate(change)
 
-    def accept(self, token: str, now: datetime, settings: dict) -> tuple[str, dict]:
+    def accept(self, token: str, now: datetime, settings: dict, *, touch: bool = True) -> tuple[str, dict]:
         found = {"status": "missing", "row": {}}
 
         def change(data: dict) -> None:
             status, row = self._judge(data, token, now, settings)
-            if status == "ok":
+            if status == "ok" and touch:
                 data["sessions"][_token_hash(token)]["last_seen"] = now.isoformat()
                 row = dict(row)
                 row["last_seen"] = now.isoformat()
