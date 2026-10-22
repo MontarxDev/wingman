@@ -74,9 +74,11 @@ services:
       HOME: /tmp
       LOCALDESK_ADMIN_SOCKET: /run/localdesk/admin.sock
       LOCALDESK_ADMIN_TOKEN_FILE: /run/secrets/admin-agent.token
+      LOCALDESK_ADMIN_ALLOWLIST: /etc/localdesk/runtime/admin-allowlist.txt
     volumes:
       - ${LOCALDESK_INSTALL_DIR}:/opt/localdesk:ro
       - ${LOCALDESK_STATE_DIR}/secrets/admin-agent.token:/run/secrets/admin-agent.token:ro
+      - ${LOCALDESK_STATE_DIR}/runtime:/etc/localdesk/runtime:ro
       - /run/localdesk:/run/localdesk:ro
     tmpfs:
       - /tmp

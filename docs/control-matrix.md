@@ -1,0 +1,91 @@
+# Control matrix
+
+Reviewed for a small office that handles sensitive records and wants the shape of FERPA, NIST 800-53 moderate, CIS, and SOC 2 controls. This is an engineering checklist. It is not an attestation.
+
+Status is **existing** (already shipped before 0.2.6), **built** (glue added in 0.2.6), or **not feasible** (named limit). The test column is a unit test that runs on a developer machine. It is not a live LDAP, Graph, WebSocket, restic, LUKS, or OpenSCAP proof.
+
+## People
+
+| Control | Status | What it does | Test |
+| --- | --- | --- | --- |
+| Onboard through the directory | existing | Entra or LDAPS creates the chat user. Signup is off. | `tests/test_render_env.py` |
+| Disable an account here | existing | `chat.disable` blocks sign-in on this server and does not write to Active Directory or Entra. | `tests/test_sessions.py` |
+| Enable that account again | existing | `chat.enable` clears the local disable flag. A previous sign-out cutoff stays. | `tests/test_sessions.py` |
+| Force sign-out of one person | existing | `chat.revoke` with a reason. The next request is refused. | `tests/test_sessions.py` |
+| Force sign-out of everyone | existing | Typed phrase `sign out everyone` plus a reason. | `tests/test_sessions.py` |
+| Session list | existing | Device, address, and last seen. The session token is stored only as a hash and is not listed. | `tests/test_sessions.py` |
+| Lockout after failed sign-ins | built | Five refusals in 15 minutes, then HTTP 429. The sixth attempt is refused before the password is checked. A successful sign-in clears the counter. fail2ban still watches sshd only. | `tests/test_reuse.py`, `tests/test_sessions.py` |
+| Password or MFA reset for a directory user | not feasible | Active Directory or Entra owns that secret. This console cannot set it. | — |
+| Break-glass rotation | existing | `localdesk rotate-secrets` replaces the local break-glass password and authenticator. | `tests/test_security_p0.py` |
+| Admin, auditor, helpdesk | built | `LocalDesk-Admins` can run every command. `LocalDesk-Auditors` can run read commands, including `privacy.export`. `LocalDesk-Helpdesk` can also sign out, disable, enable, and erase. Open WebUI's own roles cannot express a deny, so this split is local to the console. | `tests/test_reuse.py` |
+| Re-authentication for destructive commands | built | Commands in `REAUTH` need a current authenticator code in `totp`. The audit record redacts that field. | `tests/test_admin.py`, `tests/test_sessions.py` |
+| Break-glass still requires MFA | existing | A directory assertion without an MFA claim is refused. Break-glass login still issues only the admins group. | `tests/test_admin.py` |
+
+## Data
+
+| Control | Status | What it does | Test |
+| --- | --- | --- | --- |
+| Per-group knowledge sources | existing | A missing policy, an unknown id, or a directory check older than 15 minutes is a deny. | `tests/test_retrieval_e2e.py`, `tests/test_sessions.py` |
+| Export one person's LocalDesk record | built | `privacy.export` returns sessions, chat-index ids, and the disable flag. | `tests/test_reuse.py` |
+| Erase that record | built | `privacy.erase` refuses a legal hold, then revokes and disables the account and drops chat-index rows. | `tests/test_reuse.py` |
+| Delete message text in Postgres | not feasible from this console | `privacy.erase` does not run SQL. The note in the result says the text remains. | `tests/test_reuse.py` asserts the note |
+| Retention and legal hold | existing | Chat and audit retention settings, holds that block erasure. | `tests/test_admin.py` |
+| Chat history retention | existing | The retention values are saved into the env file. A purge job still has to run on the office server. | `tests/test_admin.py` |
+| DLP-style warning | built | SSN and Luhn-valid card patterns from the audit redactor. Header `X-LocalDesk-DLP`. The body is not rewritten. The matched text is not stored. | `tests/test_sessions.py` |
+| Block external sharing | existing | Community sharing, public chat links, and user skill publishing stay off. | `tests/test_reuse.py` |
+
+## Model and tools
+
+| Control | Status | What it does | Test |
+| --- | --- | --- | --- |
+| Prompt-injection fence on retrieved chunks | built | Allowed chunks are wrapped with `[untrusted document]`. The other group's chunk is still dropped. The model's answer is not wrapped. | `tests/test_sessions.py` |
+| Tool-use allowlist | existing | Direct tool servers are off. The code runner starts with an empty group grant. MCP is admin-configured. | `tests/test_render_env.py` |
+| MCP address check | built | Only an HTTP URL on localhost, a single Docker label, `host.docker.internal`, or a private address. | `tests/test_reuse.py` |
+| Code runner limits | existing | gVisor, read-only root, no outbound domains, 2g memory, 128 pids, no published port, no Docker socket. | `tests/test_hardening.py` |
+| Analysis import list | built | `analysis_imports` flags anything outside the pinned set. The runner process does not call it. | `tests/test_reuse.py` |
+| Web search per group | existing | Web search stays off until a group is granted. SearxNG is an optional profile. | `tests/test_render_env.py` |
+
+## Network
+
+| Control | Status | What it does | Test |
+| --- | --- | --- | --- |
+| TLS 1.2 and 1.3 | existing | Rendered when a domain or a company certificate is set. | `tests/test_security_p0.py` |
+| HSTS | existing | `max-age=31536000; includeSubDomains` only when a domain is set. Plain HTTP on port 80 has no HSTS header. | `tests/test_supply.py` |
+| Firewall default deny and egress allowlist | existing | Scripts are shipped. This developer machine does not apply them. | `tests/test_supply.py` |
+| Rate limit | built | 120 requests a minute per client address inside the chat gate. `/health` is exempt. The counter resets when the process restarts. Caddy has no rate-limit module in the pinned image. | `tests/test_reuse.py` |
+| Admin IP allowlist | built | `LOCALDESK_ADMIN_ALLOWLIST` points at a file of addresses and CIDRs. An empty or missing file allows every address. The console trusts the first `X-Forwarded-For` hop because Caddy is the TCP peer. The admin container publishes no host port. | `tests/test_reuse.py` |
+| No outbound except the allowlist | existing | The allowlist file is rendered and shown on the security page. Applying iptables is an office step, not a test step. | `lib/admin/agent.py` `security_status` |
+
+## Monitoring, audit, backup, updates
+
+| Control | Status | What it does | Test |
+| --- | --- | --- | --- |
+| Alert labels | existing | Antivirus hit, failed logins, disk, service down, backup age, restore failure, and related labels. | `tests/test_security_p0.py` |
+| Certificate expiry label | built | `cert-expiry` when the remaining days are under 30. | `tests/test_reuse.py` |
+| Email delivery | not feasible as a live send | `alerts.test` and `queue_alerts` append to a local outbox. No SMTP socket is opened. An office relay can be named in the alert settings. | `tests/test_reuse.py` |
+| Tamper-evident audit | existing | Hash-chained daily JSONL, mode 0700/0600. Concurrent writers can still break the chain. | `tests/test_admin.py` |
+| Syslog export | existing | A snippet is written when syslog is selected. This machine does not ship a packet. | `tests/test_admin.py` covers the save path's refusal without a fresh code |
+| Who accessed a document | existing | `audit.who` and CSV export. | `tests/test_admin.py` |
+| Encrypted backup plan | existing | restic arguments and a password field. A backup is not run here. | `tests/test_security_p0.py` |
+| Offsite option | existing | The wizard can name an SFTP repository. It is not contacted from this machine. | installer answers |
+| Scheduled restore execution | not feasible here | `backups.restore` records the plan and, when execute is off, does not run `restic`. | agent returns the armed note |
+| Admin-approved update and rollback | existing | `update_plan` stops without confirmation, and adds rollback when the health check fails. | `tests/test_security_p0.py` |
+| Secrets handling | existing | Root-only env, redaction of password, totp, token, and secret fields. Secrets are not printed by the agent. | `tests/test_admin.py` |
+
+## Incident response
+
+| Control | Status | What it does | Test |
+| --- | --- | --- | --- |
+| Runbook | existing | `docs/incident-runbook.md` | file is shipped |
+| Lockdown honored by the gate | built | `sudo localdesk lockdown` writes `/etc/localdesk/lockdown` and `/etc/localdesk/runtime/lockdown`. Ordinary sign-in and ordinary sessions receive HTTP 403. The break-glass account can still sign in. Firewall rules are not changed. | `tests/test_sessions.py` |
+| One click in the admin UI | not feasible as a second switch | The command is the switch. The page does not add another flag the gate would ignore. | — |
+
+## Still true after 0.2.6
+
+- LDAP, Microsoft Graph, a live WebSocket, restic, LUKS, and OpenSCAP are not executed on the machine that runs the unit tests.
+- The gate cannot close a socket it does not hold. A chat connection that never returns to this process stays up until it dies on its own.
+- A longer Open WebUI JWT applies after the container restarts.
+- Whisper weights are not in the package.
+- The code-runner image is not rebuilt here, so the pinned pip line is not installed on an already-built runner.
+- Postgres message text is not erased by `privacy.erase`.
+- The auditor role is the admin console, not Open WebUI's chat role.

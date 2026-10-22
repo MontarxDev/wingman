@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import zipfile
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import yaml
@@ -206,7 +208,72 @@ def alerts_for(metrics: dict) -> list[str]:
         found.append("admin-role")
     if metrics.get("downloads_per_hour", 0) > 200:
         found.append("mass-download")
+    days = metrics.get("cert_days")
+    if isinstance(days, int) and days < 30:
+        found.append("cert-expiry")
     return found
+
+
+def cert_days_left(text: str, now: datetime) -> int | None:
+    """Days until the date in an openssl notAfter line. None when the line is absent."""
+    marker = "notAfter="
+    if marker not in text:
+        return None
+    raw = text.split(marker, 1)[1].strip().splitlines()[0].strip()
+    try:
+        end = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return (end - now).days
+
+
+def queue_alerts(path: Path, labels: list[str], actor: str = "localdesk") -> int:
+    """Write alert labels to the local outbox. This does not open an SMTP socket."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with path.open("a", encoding="utf-8") as handle:
+        for label in labels:
+            handle.write(json.dumps({"at": stamp, "actor": actor, "text": label}) + "\n")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return len(labels)
+
+
+def ip_allowed(peer: str, forwarded: str, rules: str) -> bool:
+    """True when the address is inside an allowlist. An empty list allows every address."""
+    lines = [line.strip() for line in rules.splitlines() if line.strip() and not line.strip().startswith("#")]
+    if not lines:
+        return True
+    candidate = forwarded.split(",")[0].strip() if forwarded.strip() else peer.strip()
+    try:
+        address = ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    for line in lines:
+        try:
+            if "/" in line:
+                if address in ipaddress.ip_network(line, strict=False):
+                    return True
+            elif address == ipaddress.ip_address(line):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def client_allowed(peer: str, forwarded: str, rules_path: str) -> bool:
+    if not rules_path:
+        return True
+    path = Path(rules_path)
+    if not path.is_file():
+        return True
+    return ip_allowed(peer, forwarded, path.read_text())
 
 
 def update_plan(confirmed: bool, backup_ok: bool, health_ok: bool) -> list[str]:

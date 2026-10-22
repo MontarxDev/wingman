@@ -8,6 +8,8 @@ import re
 import secrets
 from pathlib import Path
 
+from lib.reuse import accept_mcp_url, meeting_notes_env
+
 SECRET_KEYS = (
     "WEBUI_SECRET_KEY",
     "WEBUI_ADMIN_PASSWORD",
@@ -227,6 +229,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "ENABLE_TITLE_GENERATION": "false",
             "ENABLE_TAGS_GENERATION": "false",
             "ENABLE_FOLLOW_UP_GENERATION": "false",
+            **meeting_notes_env(),
             "ENABLE_OLLAMA_API": _flag(chat_ollama),
             "OLLAMA_BASE_URL": "http://ollama-proxy:11434",
             "OLLAMA_NO_CLOUD": "1",
@@ -355,7 +358,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
         mcp.append(
             {
                 "type": "mcp",
-                "url": "http://ms365:3000/mcp",
+                "url": accept_mcp_url("http://ms365:3000/mcp"),
                 "auth_type": "oauth_2.1_static",
                 "key": "",
                 "config": {"enable": True, "access_grants": mcp_grants},

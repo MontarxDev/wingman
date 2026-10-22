@@ -14,7 +14,7 @@ Contacts: security lead, records officer, FERPA / ADHE contact, counsel. Arkansa
 
 ## 2. Contain
 
-`sudo localdesk lockdown` writes `/etc/localdesk/lockdown`. It records that ordinary logins should stop, new egress should stop, and logs stay. It does not delete logs. Break-glass from the server console remains the way in.
+`sudo localdesk lockdown` writes `/etc/localdesk/lockdown` and `/etc/localdesk/runtime/lockdown`. The chat gate refuses ordinary sign-in and ordinary sessions while the runtime flag is present. The break-glass account named in the installer can still sign in. Logs stay. The command does not change firewall or egress rules.
 
 ## 3. Preserve
 

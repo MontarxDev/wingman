@@ -101,13 +101,13 @@ class AdminTests(unittest.TestCase):
         with self.assertRaises(AgentError):
             self.agent.dispatch("av.delete", {"name": "sample.txt", "password": "secret"}, session)
         self.assertTrue(sample.exists())
-        self.agent.dispatch("av.delete", {"name": "sample.txt", "confirm": "sample.txt"}, session)
+        self.agent.dispatch("av.delete", {"name": "sample.txt", "confirm": "sample.txt", "totp": totp_code(self.secret, int(time.time()))}, session)
         self.assertFalse(sample.exists())
         self.assertFalse((self.agent.quarantine / "sample.txt.json").exists())
         other = self.agent.quarantine / "other.txt"
         other.write_text("blocked")
         (self.agent.quarantine / "other.txt.json").write_text("{}\n")
-        restored = self.agent.dispatch("av.restore", {"name": "other.txt", "confirm": "other.txt"}, session)
+        restored = self.agent.dispatch("av.restore", {"name": "other.txt", "confirm": "other.txt", "totp": totp_code(self.secret, int(time.time()))}, session)
         self.assertTrue(Path(restored["restored"]).is_file())
         self.assertFalse((self.agent.quarantine / "other.txt.json").exists())
         text = "".join(path.read_text() for path in self.agent.audit.glob("*.jsonl"))
@@ -124,7 +124,7 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         with self.assertRaises(AgentError):
             self.agent.dispatch("sessions.revoke", {"id": second}, first)
-        self.agent.dispatch("sessions.revoke", {"id": second, "confirm": second}, first)
+        self.agent.dispatch("sessions.revoke", {"id": second, "confirm": second, "totp": totp_code(self.secret, int(time.time()))}, first)
         self.agent.dispatch("auth.logout", {}, first)
         with self.assertRaises(AgentError):
             self.agent.dispatch("health", {}, first)
@@ -137,6 +137,7 @@ class AdminTests(unittest.TestCase):
             "access.save",
             {
                 "confirm": "SAVE",
+                "totp": totp_code(self.secret, int(time.time())),
                 "knowledge": {"Admissions": {"allow_groups": ["Admissions Staff"], "deny_groups": ["Guests"]}},
             },
             session,
@@ -157,7 +158,7 @@ class AdminTests(unittest.TestCase):
             )
         with self.assertRaises(AgentError):
             self.agent.dispatch("holds.place", {"target": "ada@example.edu", "reason": ""}, session)
-        self.agent.dispatch("holds.place", {"target": "ada@example.edu", "reason": "litigation"}, session)
+        self.agent.dispatch("holds.place", {"target": "ada@example.edu", "reason": "litigation", "totp": totp_code(self.secret, int(time.time()))}, session)
         with self.assertRaises(AgentError):
             self.agent.dispatch("holds.release", {"target": "ada@example.edu", "reason": "closed"}, session)
 
@@ -169,7 +170,7 @@ class AdminTests(unittest.TestCase):
         with self.assertRaises(AgentError):
             self.agent.dispatch("logs.tail", {"service": "bash"}, session)
         live = AdminAgent(self.state, self.data, self.install, runner=self.runner, execute=True)
-        live.dispatch("models.install", {"name": "qwen2.5:0.5b", "confirm": "qwen2.5:0.5b"}, session)
+        live.dispatch("models.install", {"name": "qwen2.5:0.5b", "confirm": "qwen2.5:0.5b", "totp": totp_code(self.secret, int(time.time()))}, session)
         self.assertEqual(self.runner.calls[-1], ["ollama", "pull", "qwen2.5:0.5b"])
         self.assertIsInstance(self.runner.calls[-1], list)
 

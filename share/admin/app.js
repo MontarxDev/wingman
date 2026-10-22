@@ -37,7 +37,10 @@ async function api(url, body) {
 }
 
 function call(command, args) {
-  return api("/admin/api/call", { command: command, args: args || {} });
+  const body = Object.assign({}, args || {});
+  const code = document.getElementById("reauth-code");
+  if (code && code.value.trim() && !body.totp) body.totp = code.value.trim();
+  return api("/admin/api/call", { command: command, args: body });
 }
 
 function attachHelp(node) {

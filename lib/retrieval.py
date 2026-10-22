@@ -15,6 +15,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from lib.reuse import fence_untrusted
 from lib.security.controls import load_policy, membership_stale, new_breakglass, retrieval_allowed
 
 _LOCK = threading.Lock()
@@ -387,7 +388,8 @@ def _scrub_hits(payload: dict, policy: dict, user: dict, catalog: Catalog, now: 
             }
             if not keep_item(item, policy, user, catalog, now):
                 continue
-            kept_docs.append(scrub_text(chunk, policy, user, catalog, now) if isinstance(chunk, str) else chunk)
+            kept = scrub_text(chunk, policy, user, catalog, now) if isinstance(chunk, str) else chunk
+            kept_docs.append(fence_untrusted(kept) if isinstance(kept, str) else kept)
             kept_meta.append(meta)
         new_docs.append(kept_docs)
         new_meta.append(kept_meta)

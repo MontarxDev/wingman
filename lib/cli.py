@@ -492,7 +492,8 @@ def cmd_lockdown(_args) -> None:
 
     _require_root("lockdown")
     write_lockdown(setup.STATE / "lockdown")
-    print("Lockdown flag written. Ordinary logins should stop. Logs were kept.")
+    write_lockdown(setup.STATE / "runtime" / "lockdown")
+    print("Lockdown flag written. Ordinary chat sign-in stops. The break-glass account still signs in. Logs were kept.")
     print("Egress rules were not changed. Apply the office firewall change before you continue.")
 
 

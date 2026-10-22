@@ -26,7 +26,10 @@ from lib.retrieval import (
     totp_secret,
 )
 from lib.security.controls import totp_code
+from lib.reuse import dlp_labels
 from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
+from lib.security.lockout import locked, note_failure, note_success
+from lib.security.ratelimit import RateWindow
 from lib.sessions import SessionBook, SessionError, client_ip, device_label
 
 DENIED_KNOWLEDGE = "You are not allowed to open this knowledge base."
@@ -41,6 +44,8 @@ DISABLED_ACCOUNT = "An administrator has disabled this account. Sign-in stays of
 REVOKED_SESSION = "An administrator signed this session out."
 IDLE_SESSION = "This session was idle too long. Sign in again."
 WORKDAY_SESSION = "This session reached the workday limit. Sign in again."
+LOCKED_ACCOUNT = "This account is locked after several refused sign-ins. Try again in 15 minutes."
+LOCKDOWN = "Ordinary sign-in is stopped. The break-glass account on this server is still accepted."
 
 
 def _read_json(path: Path) -> dict:
@@ -105,6 +110,9 @@ class Gate:
         self.transport = transport
         self.refresher = None
         self.sessions_path = sessions_path or (membership_path.parent / "runtime" / "chat-sessions.json")
+        self.lockouts = self.sessions_path.parent / "lockouts.json"
+        self.lockdown_path = self.sessions_path.parent / "lockdown"
+        self.rates = RateWindow()
         self.book = SessionBook(self.sessions_path)
         self.sessions: dict[str, str] = {}
 
@@ -213,6 +221,9 @@ class Gate:
 
     def serve(self, method: str, path: str, headers: dict, body: bytes, client: str = "") -> tuple[int, list[tuple[str, str]], bytes]:
         target = path.split("?", 1)[0]
+        if target not in {"/health", "/healthz"} and client and not self.rates.allow(client, self.clock()):
+            self._note("refused: rate limit")
+            return self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."})
         if method == "POST" and target == "/api/v1/auths/signin":
             return self._signin(body, headers, client)
         if target.startswith("/oauth/") and target.endswith("/callback"):
@@ -228,6 +239,9 @@ class Gate:
             self._note(f"refused {method} {target}: directory rejected the account")
             return self._end(DIRECTORY_END)
         user = {"email": email, "groups": groups, "checked_at": self.clock().isoformat()}
+        if self._locked_down() and not self._break_glass(email):
+            self._note(f"refused {method} {target}: lockdown")
+            return self._json(403, {"detail": LOCKDOWN})
         if action == "pause" and (self._content_path(target) or self._upgrade(headers)):
             self._note(f"paused {method} {target}: directory unreachable")
             return self._pause()
@@ -250,7 +264,8 @@ class Gate:
         except json.JSONDecodeError:
             return status, response_headers, raw
         cleaned = scrub_payload(payload, self._policy(), user, self._catalog(), self.clock())
-        return status, [("Content-Type", "application/json")], json.dumps(cleaned).encode()
+        encoded = json.dumps(cleaned).encode()
+        return self._with_dlp(email, status, [("Content-Type", "application/json")], encoded)
 
     def _content_path(self, target: str) -> bool:
         return (
@@ -331,7 +346,14 @@ class Gate:
         except json.JSONDecodeError:
             return status, response_headers, raw
         cleaned = scrub_payload(payload, self._policy(), user, self._catalog(), self.clock())
-        return status, [("Content-Type", "application/json")], json.dumps(cleaned).encode()
+        return self._with_dlp(str(user.get("email") or ""), status, [("Content-Type", "application/json")], json.dumps(cleaned).encode())
+
+    def _with_dlp(self, email: str, status: int, headers: list, raw: bytes):
+        labels = dlp_labels(raw.decode("utf-8", "replace") if raw else "")
+        if not labels:
+            return status, headers, raw
+        self._audit("dlp.warning", {"user": email, "labels": labels, "outcome": "warn"})
+        return status, list(headers) + [("X-LocalDesk-DLP", ",".join(labels))], raw
 
     def _chat_request(self, body: bytes, user: dict) -> bytes:
         try:
@@ -352,11 +374,19 @@ class Gate:
             return self._json(400, {"detail": "Sign-in needs an email and a password."})
         email = str(payload.get("email") or "").strip()
         code = str(payload.get("totp") or "").strip()
+        if email and locked(self.lockouts, email, self.clock()):
+            self._note("refused sign-in: account locked")
+            return self._json(429, {"detail": LOCKED_ACCOUNT})
+        if email and self._locked_down() and not self._break_glass(email):
+            self._note("refused sign-in: lockdown")
+            return self._json(403, {"detail": LOCKDOWN})
         if not email or not code:
             self._note("refused sign-in: authenticator code missing")
             return self._json(401, {"detail": NEED_CODE})
         secret = totp_secret(self.secrets_dir, email, self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", ""))
         if not secret or not self._code_ok(secret, code):
+            if email:
+                note_failure(self.lockouts, email, self.clock())
             self._note("refused sign-in: authenticator code rejected")
             return self._json(401, {"detail": BAD_CODE if secret else NEED_CODE})
         if self.book.disabled(email):
@@ -365,6 +395,7 @@ class Gate:
         forward = {key: value for key, value in payload.items() if key != "totp"}
         status, _headers, raw = self._proxy("POST", "/api/v1/auths/signin", {}, json.dumps(forward).encode())
         if status != 200:
+            note_failure(self.lockouts, email, self.clock())
             self._note("refused sign-in: directory rejected the password")
             return status, [("Content-Type", "application/json")], raw
         try:
@@ -374,6 +405,7 @@ class Gate:
         token = str(parsed.get("token") or "")
         if not token:
             return self._json(502, {"detail": "Sign-in did not finish."})
+        note_success(self.lockouts, email)
         self._remember(token, email, headers, client)
         self._touch(email)
         self._note("accepted sign-in")
@@ -527,6 +559,13 @@ class Gate:
             env=dict(os.environ),
             transport=self.transport,
         )
+
+    def _locked_down(self) -> bool:
+        return self.lockdown_path.is_file()
+
+    def _break_glass(self, email: str) -> bool:
+        admin = (self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", "")).strip().lower()
+        return bool(admin) and email.strip().lower() == admin
 
     def _audit(self, event: str, fields: dict) -> None:
         if not self.audit_dir:

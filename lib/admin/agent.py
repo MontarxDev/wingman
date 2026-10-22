@@ -20,6 +20,8 @@ from lib.security.auditlog import append_event, verify_chain
 from lib.security.controls import (
     access_policy_text,
     alerts_for,
+    cert_days_left,
+    queue_alerts,
     apply_security_defaults,
     build_evidence_pack,
     checklist,
@@ -39,6 +41,68 @@ from lib.security.controls import (
 from lib.security.malware import IngestBlocked, gate, signature_status
 
 ADMIN_GROUP = "LocalDesk-Admins"
+AUDITOR_GROUP = "LocalDesk-Auditors"
+HELPDESK_GROUP = "LocalDesk-Helpdesk"
+ROLE_GROUPS = (ADMIN_GROUP, AUDITOR_GROUP, HELPDESK_GROUP)
+READ_COMMANDS = frozenset(
+    {
+        "health",
+        "av.status",
+        "av.history",
+        "av.quarantine",
+        "audit.search",
+        "audit.who",
+        "audit.csv",
+        "audit.verify",
+        "sessions.list",
+        "chat.sessions",
+        "chat.settings",
+        "evidence.build",
+        "docs.list",
+        "security.status",
+        "backups.status",
+        "updates.status",
+        "alerts.get",
+        "settings.get",
+        "access.policy",
+        "access.check",
+        "privacy.export",
+    }
+)
+HELPDESK_COMMANDS = READ_COMMANDS | frozenset(
+    {
+        "chat.revoke",
+        "chat.disable",
+        "chat.enable",
+        "sessions.revoke",
+        "access.disable",
+        "privacy.erase",
+    }
+)
+REAUTH = frozenset(
+    {
+        "av.delete",
+        "av.restore",
+        "sessions.revoke",
+        "access.save",
+        "access.disable",
+        "settings.save",
+        "holds.place",
+        "holds.release",
+        "models.install",
+        "models.remove",
+        "chat.revoke",
+        "chat.revoke_all",
+        "chat.disable",
+        "chat.enable",
+        "updates.apply",
+        "backups.restore",
+        "engine.set",
+        "sources.remove",
+        "alerts.save",
+        "privacy.erase",
+    }
+)
 SERVICES = ("caddy", "chat-gate", "open-webui", "db", "ollama", "vllm", "docling", "ingest", "admin")
 ENGINES = ("ollama", "vllm", "both")
 EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
@@ -150,6 +214,8 @@ class AdminAgent:
             "holds.place": self.holds_place,
             "holds.release": self.holds_release,
             "evidence.build": self.evidence_build,
+            "privacy.export": self.privacy_export,
+            "privacy.erase": self.privacy_erase,
             "logs.tail": self.logs_tail,
             "auth.login": self.auth_login,
             "auth.logout": self.auth_logout,
@@ -192,6 +258,9 @@ class AdminAgent:
             args = dict(args)
             args["id"] = session or ""
         actor = self._actor(session)
+        self._allow(session, command)
+        if command in REAUTH:
+            self._reauth(args, actor)
         try:
             result = self._commands[command](args, actor)
         except AgentError:
@@ -245,11 +314,35 @@ class AdminAgent:
             raise AgentError("Sign in again. This admin session is missing or expired.")
         if record.get("expires", "") < _now():
             raise AgentError("Sign in again. This admin session has expired.")
-        if ADMIN_GROUP not in set(record.get("groups") or []):
-            raise AgentError("This console is only for the LocalDesk admins group.")
+        if not set(record.get("groups") or []) & set(ROLE_GROUPS):
+            raise AgentError("This console is for LocalDesk admins, auditors, or helpdesk.")
         if not record.get("mfa"):
             raise AgentError("Multi-factor authentication is required.")
         return record["upn"]
+
+    def _allow(self, session: str | None, command: str) -> None:
+        groups = set((self._sessions().get(session or "") or {}).get("groups") or [])
+        if ADMIN_GROUP in groups:
+            return
+        allowed = HELPDESK_COMMANDS if HELPDESK_GROUP in groups else READ_COMMANDS
+        if command not in allowed:
+            raise AgentError("That action is not available for this role.")
+
+    def _reauth(self, args: dict, actor: str) -> None:
+        code = str(args.get("totp") or "").strip()
+        secret = self._totp_secret(actor)
+        if not secret or not code or not hmac.compare_digest(code, totp_code(secret, int(time.time()))):
+            raise AgentError("This action needs a fresh authenticator code.")
+
+    def _totp_secret(self, actor: str) -> str:
+        personal = self.state / "secrets" / "totp" / f"{actor}.totp"
+        if personal.is_file():
+            return personal.read_text().strip()
+        if actor == self._credentials().get("email", "").strip().lower():
+            shared = self.state / "secrets" / "breakglass.totp"
+            if shared.is_file():
+                return shared.read_text().strip()
+        return ""
 
     def _sessions(self) -> dict:
         path = self.state / "admin-sessions.json"
@@ -324,9 +417,9 @@ class AdminAgent:
         groups = [str(item) for item in payload.get("groups") or []]
         amr = [str(item).lower() for item in payload.get("amr") or []]
         upn = str(payload.get("upn", "")).strip().lower()
-        if ADMIN_GROUP not in groups:
+        if not set(groups) & set(ROLE_GROUPS):
             self._audit("auth.fail", {"actor": upn, "outcome": "not-admin"}, upn or "unknown")
-            raise AgentError("This console is only for the LocalDesk admins group.")
+            raise AgentError("This console is for LocalDesk admins, auditors, or helpdesk.")
         if "mfa" not in amr:
             self._audit("auth.fail", {"actor": upn, "outcome": "mfa-required"}, upn or "unknown")
             raise AgentError("Multi-factor authentication is required.")
@@ -379,14 +472,16 @@ class AdminAgent:
         services = self._services()
         failed = len([row for row in self._events() if row.get("event") == "auth.fail"])
         sig = signature_status()
-        alerts = alerts_for(
-            {
-                "sig_level": sig.get("level"),
-                "disk_percent": round(100 * (disk.used / disk.total), 1) if disk.total else 0,
-                "failed_logins": failed,
-                "service_down": any(row.get("state") == "down" for row in services),
-            }
-        )
+        metrics = {
+            "sig_level": sig.get("level"),
+            "disk_percent": round(100 * (disk.used / disk.total), 1) if disk.total else 0,
+            "failed_logins": failed,
+            "service_down": any(row.get("state") == "down" for row in services),
+        }
+        days = cert_days_left(self._cert_expiry(), datetime.now(timezone.utc))
+        if days is not None:
+            metrics["cert_days"] = days
+        alerts = alerts_for(metrics)
         return {
             "services": services,
             "cpu_load": list(os.getloadavg()) if hasattr(os, "getloadavg") else [],
@@ -749,6 +844,61 @@ class AdminAgent:
         reason = str(args.get("reason") or "")
         return self._session_call(lambda: self._book().enable(email, actor=actor, reason=reason, now=datetime.now(timezone.utc)))
 
+    def privacy_export(self, args: dict, actor: str) -> dict:
+        del actor
+        email = str(args.get("email") or args.get("upn") or "").strip().lower()
+        if "@" not in email:
+            raise AgentError("Name the person's email address.")
+        book = self._book()
+        rows = [user for user in book.list_users() if user.get("email") == email]
+        index = self.state / "chat-index.json"
+        chats = []
+        if index.is_file():
+            try:
+                payload = json.loads(index.read_text() or "[]")
+            except json.JSONDecodeError:
+                payload = []
+            chats = [row.get("id") for row in payload if isinstance(row, dict) and str(row.get("user", "")).lower() == email]
+        return {
+            "email": email,
+            "sessions": rows,
+            "chat_ids": chats,
+            "disabled": book.disabled(email),
+            "note": "This is the LocalDesk record. Message text stays in Postgres until a restore-tested database export is run on the office server.",
+        }
+
+    def privacy_erase(self, args: dict, actor: str) -> dict:
+        email = str(args.get("email") or "").strip().lower()
+        self._confirm(args, email)
+        reason = str(args.get("reason") or "")
+        holds = set()
+        hold_path = self.state / "holds.json"
+        if hold_path.is_file():
+            try:
+                holds = set((json.loads(hold_path.read_text()) or {}).get("holds") or {})
+            except json.JSONDecodeError:
+                holds = set()
+        if email in holds:
+            raise AgentError("A legal hold covers this person. Release the hold before erasing.")
+        revoked = self._session_call(lambda: self._book().revoke_user(email, actor=actor, reason=reason, now=datetime.now(timezone.utc)))
+        self._session_call(lambda: self._book().disable(email, actor=actor, reason=reason, now=datetime.now(timezone.utc)))
+        index = self.state / "chat-index.json"
+        removed = []
+        if index.is_file():
+            try:
+                payload = json.loads(index.read_text() or "[]")
+            except json.JSONDecodeError:
+                payload = []
+            if isinstance(payload, list):
+                kept = []
+                for row in payload:
+                    if isinstance(row, dict) and str(row.get("user", "")).lower() == email:
+                        removed.append(row.get("id"))
+                    else:
+                        kept.append(row)
+                index.write_text(json.dumps(kept, indent=2) + "\n")
+        return {"email": email, "revoked": revoked.get("count", 0), "removed": removed, "note": "Postgres message text is not deleted from this console."}
+
     def _sync_session_env(self, saved: dict) -> None:
         path = self.state / "env"
         if not path.exists():
@@ -1062,10 +1212,8 @@ class AdminAgent:
     def alerts_test(self, args: dict, actor: str) -> dict:
         del args
         outbox = self.state / "alert-outbox.jsonl"
-        line = json.dumps({"at": _now(), "actor": actor, "text": "LocalDesk test alert"}) + "\n"
-        with outbox.open("a", encoding="utf-8") as handle:
-            handle.write(line)
-        return {"sent": True, "note": "The test alert is in the local outbox and the audit log."}
+        queue_alerts(outbox, ["test"], actor)
+        return {"sent": True, "note": "The test alert is in the local outbox. No SMTP socket was opened."}
 
     def settings_get(self, args: dict, actor: str) -> dict:
         del args, actor

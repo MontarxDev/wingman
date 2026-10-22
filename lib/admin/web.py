@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from lib.admin.helptext import help_catalog
+from lib.security.controls import client_allowed
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARE = ROOT / "share" / "admin"
@@ -51,6 +52,9 @@ class AdminHandler(BaseHTTPRequestHandler):
     server_version = "LocalDeskAdmin"
 
     def do_GET(self) -> None:  # noqa: N802
+        if not self._allowed():
+            self._json(403, {"ok": False, "error": "This console is not available from this address."})
+            return
         path = urlparse(self.path).path
         if path in FILES:
             name, content_type = FILES[path]
@@ -66,6 +70,9 @@ class AdminHandler(BaseHTTPRequestHandler):
         self._json(404, {"ok": False, "error": "That page is not part of the admin console."})
 
     def do_POST(self) -> None:  # noqa: N802
+        if not self._allowed():
+            self._json(403, {"ok": False, "error": "This console is not available from this address."})
+            return
         path = urlparse(self.path).path
         if not _same_origin(self.headers.get("Origin", ""), self.headers.get("Host", "")):
             self._json(403, {"ok": False, "error": "That request did not come from this console."})
@@ -97,6 +104,10 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._call(command, args)
             return
         self._json(404, {"ok": False, "error": "That page is not part of the admin console."})
+
+    def _allowed(self) -> bool:
+        peer = self.client_address[0] if isinstance(self.client_address, tuple) else ""
+        return client_allowed(peer, self.headers.get("X-Forwarded-For", ""), os.environ.get("LOCALDESK_ADMIN_ALLOWLIST", ""))
 
     def log_message(self, fmt: str, *args) -> None:
         # Paths only. Bodies, including passwords, stay out of this log.

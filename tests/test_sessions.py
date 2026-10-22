@@ -78,10 +78,13 @@ class _Upstream(BaseHTTPRequestHandler):
             self._send(200, {"token": user["token"], "email": email})
             return
         if path in {"/api/chat/completions", "/api/v1/chat/completions"}:
+            content = f"Staff {STAFF}. Finance {FINANCE}."
+            if "dlp-probe" in json.dumps(body):
+                content += " SSN 123-45-6789 card 4111111111111111"
             self._send(
                 200,
                 {
-                    "choices": [{"message": {"content": f"Staff {STAFF}. Finance {FINANCE}."}}],
+                    "choices": [{"message": {"content": content}}],
                     "sources": [
                         {"source": {"name": "staff / note.txt", "id": "file-staff"}, "document": [STAFF], "metadata": [{"knowledge": "staff"}]},
                         {"source": {"name": "finance / note.txt", "id": "file-finance"}, "document": [FINANCE], "metadata": [{"knowledge": "finance"}]},
@@ -530,6 +533,72 @@ class GateRevokeTests(unittest.TestCase):
         self.assertEqual(status, 401, body)
         self.assertIn("workday", body.lower())
 
+    def test_five_bad_sign_ins_lock_the_next_attempt(self) -> None:
+        real = totp_code(self.secret, int(self.moment["now"].timestamp()))
+        bad = "111111" if real != "111111" else "222222"
+        for _ in range(5):
+            status, raw, _headers = _call(
+                self.port,
+                "POST",
+                "/api/v1/auths/signin",
+                {"email": "staff.user@example.edu", "password": "wrong-password-here", "totp": bad},
+            )
+            self.assertEqual(status, 401, raw)
+            self.assertNotIn("locked", raw.lower())
+        status, raw = self._signin("staff.user@example.edu")
+        self.assertEqual(status, 429, raw)
+        self.assertIn("locked", raw.lower())
+        signins = [item for item in self.upstream.seen if item[1] == "/api/v1/auths/signin"]
+        self.assertEqual(signins, [])
+
+    def test_lockdown_stops_ordinary_sign_in_and_keeps_break_glass(self) -> None:
+        runtime = self.root / "runtime"
+        runtime.mkdir(parents=True, exist_ok=True)
+        (runtime / "lockdown").write_text("logins=break-glass\n")
+        status, raw = self._signin("staff.user@example.edu")
+        self.assertEqual(status, 403, raw)
+        self.assertIn("break-glass", raw.lower())
+        self.gate.admin_email = "admin@example.edu"
+        admin_secret = enroll_totp(self.root / "secrets", "admin@example.edu")
+        self.upstream.by_email["admin@example.edu"] = {
+            "email": "admin@example.edu",
+            "role": "admin",
+            "groups": ["LocalDesk-Admins"],
+            "token": "admin-token",
+        }
+        status, raw = self._signin("admin@example.edu", admin_secret)
+        self.assertEqual(status, 200, raw)
+
+    def test_answers_warn_on_ssn_and_card_without_storing_the_match(self) -> None:
+        status, raw = self._signin("staff.user@example.edu")
+        token = json.loads(raw)["token"]
+        status, body, headers = _call(
+            self.port,
+            "POST",
+            "/api/chat/completions",
+            {"model": "qwen", "messages": [{"role": "user", "content": "dlp-probe"}]},
+            token,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertIn("123-45-6789", body)
+        self.assertIn("4111111111111111", body)
+        labels = headers.get("X-LocalDesk-DLP", "")
+        self.assertIn("ssn", labels)
+        self.assertIn("card", labels)
+        audit = "".join(path.read_text() for path in (self.root / "audit").glob("*.jsonl"))
+        self.assertIn("dlp.warning", audit)
+        self.assertNotIn("123-45-6789", audit)
+        self.assertNotIn("4111111111111111", audit)
+
+    def test_retrieved_chunks_are_fenced_and_the_other_group_stays_out(self) -> None:
+        status, raw = self._signin("staff.user@example.edu")
+        token = json.loads(raw)["token"]
+        status, body, _headers = _call(self.port, "POST", "/api/v1/retrieval/query", {"query": "office code"}, token)
+        self.assertEqual(status, 200, body)
+        self.assertIn("[untrusted document]", body)
+        self.assertIn(STAFF, body)
+        self.assertNotIn(FINANCE, body)
+
 
 class AdminAndCliTests(unittest.TestCase):
     def test_admin_actions_require_a_reason_and_record_the_admin(self) -> None:
@@ -556,24 +625,24 @@ class AdminAndCliTests(unittest.TestCase):
             agent.dispatch("chat.revoke_all", {"reason": "End of term"}, session)
         with self.assertRaises(AgentError):
             agent.dispatch("chat.revoke", {"email": "staff.user@example.edu"}, session)
-        agent.dispatch("chat.revoke", {"email": "staff.user@example.edu", "reason": "Lost laptop in the lobby"}, session)
+        agent.dispatch("chat.revoke", {"email": "staff.user@example.edu", "reason": "Lost laptop in the lobby", "totp": totp_code(secret, int(time.time()))}, session)
         self.assertEqual(book.accept("staff-token", datetime.now(timezone.utc), book.settings())[0], "revoked")
         book.record("finance-token", "finance.user@example.edu", device="Edge on Windows", ip="10.4.4.4", now=stamp)
         agent.dispatch(
             "chat.revoke_all",
-            {"confirm": "sign out everyone", "reason": "End of term"},
+            {"confirm": "sign out everyone", "reason": "End of term", "totp": totp_code(secret, int(time.time()))},
             session,
         )
         self.assertEqual(book.accept("finance-token", datetime.now(timezone.utc), book.settings())[0], "revoked")
         agent.dispatch(
             "chat.disable",
-            {"email": "finance.user@example.edu", "confirm": "finance.user@example.edu", "reason": "Left the department"},
+            {"email": "finance.user@example.edu", "confirm": "finance.user@example.edu", "reason": "Left the department", "totp": totp_code(secret, int(time.time()))},
             session,
         )
         self.assertTrue(book.disabled("finance.user@example.edu"))
         agent.dispatch(
             "chat.enable",
-            {"email": "finance.user@example.edu", "reason": "Rejoined the department"},
+            {"email": "finance.user@example.edu", "reason": "Rejoined the department", "totp": totp_code(secret, int(time.time()))},
             session,
         )
         self.assertFalse(book.disabled("finance.user@example.edu"))
@@ -672,7 +741,8 @@ class AdminAndCliTests(unittest.TestCase):
         self.assertIn("runtime", block)
         self.assertIn("/audit", block)
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("localdesk_0.2.5_amd64.deb", readme)
+        self.assertIn("localdesk_0.2.6_amd64.deb", readme)
+        self.assertIn('id="reauth-code"', html)
         self.assertNotIn("denied until they sign in again", readme)
 
 

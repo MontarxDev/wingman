@@ -10,7 +10,7 @@
   <a class="skip" href="#main">Skip to content</a>
   <section id="login">
     <h1>LocalDesk admin</h1>
-    <p class="lede">Sign in with your work email, password, and the code from your authenticator. This console is only for the LocalDesk admins group, and the code is required every time.</p>
+    <p class="lede">Sign in with your work email, password, and the code from your authenticator. This console is for LocalDesk admins, auditors, and helpdesk. The code is required every time.</p>
     <form id="login-form">
       <label for="upn">Work email</label>
       <input id="upn" name="upn" type="email" autocomplete="username" required>
@@ -55,6 +55,8 @@
       </div>
       <div class="who">
         <p id="who" class="note"></p>
+        <label for="reauth-code">Authenticator code for a sensitive action</label>
+        <input id="reauth-code" inputmode="numeric" autocomplete="one-time-code">
         <button type="button" class="secondary" id="logout">Sign out</button>
       </div>
     </header>
@@ -446,6 +448,7 @@
   <dialog id="confirm">
     <h2 id="confirm-title">Confirm</h2>
     <p id="confirm-text"></p>
+    <p>Use the authenticator code in the top bar. A sensitive action is refused without a current code.</p>
     <label for="confirm-input">Type it here</label>
     <input id="confirm-input" type="text" autocomplete="off">
     <div class="actions">
