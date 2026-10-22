@@ -12,7 +12,15 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from lib.models import CONCURRENCY_NOTE, describe, detect_hardware, plan_install, probe_body, run_capability_suite
+from lib.models import (
+    CONCURRENCY_NOTE,
+    catalog_entry,
+    describe,
+    detect_hardware,
+    plan_install,
+    probe_body,
+    run_capability_suite,
+)
 from lib.render_env import build_env, format_env, load_versions, parse_env, render_caddy
 from lib.security.controls import access_policy_text, apply_security_defaults, syslog_snippet
 
@@ -201,6 +209,24 @@ def test_ldap(host: str, port: int, use_tls: bool, bind_dn: str, password: str, 
     return {"ok": True, "message": "Bind succeeded and the search base is visible."}
 
 
+_PROGRESS_BAR = re.compile(r"[▏▎▍▌▋▊▉█━]")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def hide_progress_line(line: str) -> bool:
+    """Drop docker and ollama progress bars. Keep errors and ordinary log lines."""
+    if re.search(r"error|fail|fatal|denied|refused", line, re.IGNORECASE):
+        return False
+    visible = _ANSI.sub("", line).replace("\r", "").strip()
+    if not visible:
+        return True
+    if _PROGRESS_BAR.search(visible):
+        return True
+    if re.search(r"\d+(?:\.\d+)?\s*%", visible) and re.search(r"(?:B/s|pulling\s+\S+\s+\d)", visible, re.IGNORECASE):
+        return True
+    return False
+
+
 def _run(command: list[str], log, *, cwd: Path | None = None, env: dict | None = None, check: bool = True) -> int:
     log("$ " + " ".join(command))
     process = subprocess.Popen(
@@ -213,6 +239,8 @@ def _run(command: list[str], log, *, cwd: Path | None = None, env: dict | None =
     )
     assert process.stdout is not None
     for line in process.stdout:
+        if hide_progress_line(line):
+            continue
         log(line.rstrip())
     code = process.wait()
     if code != 0 and check:
@@ -261,7 +289,7 @@ def _compose(
     extra_files: tuple[str, ...] = (),
     check: bool = True,
 ) -> int:
-    command = ["docker", "compose", "--env-file", str(STATE / "env"), "-f", str(COMPOSE)]
+    command = ["docker", "compose", "--progress", "quiet", "--env-file", str(STATE / "env"), "-f", str(COMPOSE)]
     gpu = STATE / "gpu.yml"
     if gpu.exists():
         command.extend(["-f", str(gpu)])
@@ -277,13 +305,99 @@ def _compose(
     return _run(command, log, cwd=ROOT / "compose", check=check)
 
 
-def _write_gpu_override(info: dict) -> None:
+def _write_gpu_override(info: dict, versions: dict | None = None) -> None:
     path = STATE / "gpu.yml"
     if info["gpu_vram_gb"] > 0 and shutil.which("nvidia-smi"):
-        # GPU devices are reserved for the inference containers only.
-        path.write_text("services:\n  ollama:\n    gpus: all\n  vllm:\n    gpus: all\n")
+        versions = versions or load_versions(VERSIONS)
+        image = versions["DOCLING_GPU_IMAGE"]
+        if "@sha256:" not in image or "latest" in image.lower():
+            raise RuntimeError("DOCLING_GPU_IMAGE must be pinned by digest.")
+        # Ollama, vLLM, and Docling can use the GPU. The CUDA Docling image replaces the CPU one.
+        path.write_text(
+            "services:\n"
+            "  ollama:\n"
+            "    gpus: all\n"
+            "  vllm:\n"
+            "    gpus: all\n"
+            "  docling:\n"
+            f"    image: {image}\n"
+            "    gpus: all\n"
+        )
     elif path.exists():
         path.unlink()
+
+
+# Rounded planning figures, not registry byte counts. A real pull can differ.
+_IMAGE_GB = {
+    "base": 8,
+    "docling-cpu": 4,
+    "docling-gpu": 10,
+    "vllm": 12,
+    "searxng": 1,
+    "n8n": 2,
+    "m365": 1,
+    "laya": 1,
+}
+
+
+def download_plan_lines(env: dict, *, gpu: bool) -> list[str]:
+    parts = [("base container images", _IMAGE_GB["base"])]
+    e2e = env.get("LOCALDESK_E2E") == "1"
+    if env.get("CONTENT_EXTRACTION_ENGINE") == "docling" and not e2e:
+        if gpu:
+            parts.append(("GPU Docling image, which is larger than the CPU image", _IMAGE_GB["docling-gpu"]))
+        else:
+            parts.append(("CPU Docling image", _IMAGE_GB["docling-cpu"]))
+    engine = env.get("LOCALDESK_ENGINE") or "ollama"
+    if not e2e and engine in {"vllm", "both"}:
+        parts.append(("vLLM image", _IMAGE_GB["vllm"]))
+    addons = set(filter(None, (env.get("LOCALDESK_ADDONS") or "").split(",")))
+    for addon, label in (("searxng", "web search image"), ("n8n", "n8n image"), ("m365", "Microsoft 365 image"), ("laya", "Laya image")):
+        if addon in addons:
+            parts.append((label, _IMAGE_GB[addon]))
+    image_total = sum(size for _, size in parts)
+    chat = env.get("LOCALDESK_MODEL") or ""
+    entry = catalog_entry(chat)
+    chat_gb = None
+    vllm_gb = None
+    if entry is not None:
+        chat_gb = entry.ollama_gb
+        vllm_gb = entry.vllm_gb
+    embed = env.get("LOCALDESK_EMBED_MODEL") or ""
+    if embed.startswith("all-minilm"):
+        embed_gb = 0.1
+    elif embed.startswith("nomic-embed-text"):
+        embed_gb = 0.3
+    else:
+        embed_gb = None
+    lines = ["Download plan (approximate; these are rounded planning figures, not measured registry sizes):"]
+    for label, size in parts:
+        lines.append(f"- {label}: about {size:g} GB")
+    lines.append(f"- Container images together: about {image_total:g} GB")
+    known = image_total
+    if engine in {"ollama", "both"}:
+        if chat_gb is None:
+            lines.append(f"- Chat model {chat}: size is not in the catalog, so it is left out of the time estimate")
+        else:
+            lines.append(f"- Chat model {chat}: {chat_gb:g} GB from the model catalog")
+            known += chat_gb
+    if engine in {"vllm", "both"}:
+        if vllm_gb is None:
+            lines.append(f"- vLLM weights for {chat}: size is not in the catalog, so they are left out of the time estimate")
+        else:
+            lines.append(f"- vLLM weights for {chat}: {vllm_gb:g} GB from the model catalog")
+            known += vllm_gb
+    if embed_gb is None:
+        lines.append(f"- Embedding model {embed}: size is not in the catalog")
+    else:
+        lines.append(f"- Embedding model {embed}: about {embed_gb:g} GB")
+        known += embed_gb
+    minutes = max(1, round(known * 1024 * 8 / 50 / 60))
+    lines.append(
+        f"At about 50 megabits per second, the known pieces take roughly {minutes} minutes. A faster link finishes sooner."
+    )
+    lines.append("To download first and finish setup later: sudo localdesk install --config <file> --pull-only")
+    return lines
 
 
 def _write_htpasswd(env: dict) -> None:
@@ -370,6 +484,7 @@ def apply(raw: dict, log=log_print) -> dict:
         answers["webui_url"] = f"http://{lan_ip()}"
     env = build_env(answers, versions, existing)
     assert_groups_private(answers, env)
+    pull_only = bool(answers.pop("pull_only", False))
     saved = {
         key: value
         for key, value in answers.items()
@@ -397,10 +512,18 @@ def apply(raw: dict, log=log_print) -> dict:
         folder = SHARED / name
         folder.mkdir(parents=True, exist_ok=True)
         os.chmod(folder, 0o2770)
-    _write_gpu_override({"gpu_vram_gb": info.vram_gb})
-    if "laya" in answers["addons"]:
+    gpu_present = info.vram_gb > 0 and bool(shutil.which("nvidia-smi"))
+    _write_gpu_override({"gpu_vram_gb": info.vram_gb}, versions)
+    for line in download_plan_lines(env, gpu=gpu_present):
+        log(line)
+    if pull_only:
+        log("This run only downloads images and models. Setup is not finished until you install again without --pull-only.")
+    if "laya" in answers["addons"] and not pull_only:
         _ensure_laya(env, log)
-    log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
+    if pull_only:
+        log("Downloading container images, then the Ollama models. The assistant is not started in this run.")
+    else:
+        log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
     hold_updates = not answers.get("e2e") and not answers.get("skip_firewall")
     online = STATE / "hf-online.yml"
     updates = STATE / "egress-updates-open"
@@ -410,17 +533,23 @@ def apply(raw: dict, log=log_print) -> dict:
         updates.chmod(0o600)
         log("Opening registry and model-host egress for this install.")
         _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
-        _compose(env, log, "up", "-d", "--remove-orphans", extra_files=(str(online),))
     else:
         log("Leaving container egress unchanged for this run.")
+    if pull_only:
+        _compose(env, log, "pull")
+        _compose(env, log, "up", "-d", "ollama")
+    elif hold_updates:
+        _compose(env, log, "up", "-d", "--remove-orphans", extra_files=(str(online),))
+    else:
         _compose(env, log, "up", "-d", "--remove-orphans")
     engine = env.get("LOCALDESK_ENGINE", "ollama")
-    if engine == "ollama":
+    if not pull_only and engine == "ollama":
         # The vLLM container is stopped, not removed, and its weight cache stays.
         log("Stopping vLLM if it was running. Downloaded weights and the database stay on disk.")
         _compose(env, log, "stop", "vllm", extra_profiles=("vllm",), check=False)
-    log("Waiting for the assistant to answer.")
-    _wait_http("http://127.0.0.1/health", log)
+    if not pull_only:
+        log("Waiting for the assistant to answer.")
+        _wait_http("http://127.0.0.1/health", log)
     embed_pull = env["LOCALDESK_EMBED_MODEL"]
     if ":latest" in embed_pull:
         raise RuntimeError(f"Refusing to download a floating tag ({embed_pull}).")
@@ -434,6 +563,29 @@ def apply(raw: dict, log=log_print) -> dict:
         log("Chat is served by vLLM. Ollama is kept for embeddings only.")
     log(f"Downloading the embedding model ({embed_pull}).")
     _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", embed_pull)
+    if pull_only:
+        if hold_updates:
+            if updates.exists():
+                updates.unlink()
+            if online.exists():
+                online.unlink()
+            log("Closing registry egress. Signature and OS security updates stay allowed.")
+            _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
+        message = (
+            "Images and models are on disk. "
+            "Run sudo localdesk install again without --pull-only to finish setup."
+        )
+        log(message)
+        return {
+            "pull_only": True,
+            "message": message,
+            "url": env["WEBUI_URL"],
+            "ip": lan_ip(),
+            "admin_email": env["WEBUI_ADMIN_EMAIL"],
+            "credentials_file": "/etc/localdesk/admin-credentials",
+            "shared_dir": "/srv/localdesk/shared",
+            "domain_help": "",
+        }
     if engine in {"vllm", "both"}:
         log("Waiting for vLLM to load its AWQ or GPTQ weights.")
         _wait_vllm(env, log)
@@ -490,23 +642,32 @@ def _wait_http(url: str, log, attempts: int = 90) -> None:
 _PROBE = """
 import json, os, urllib.request
 body = json.loads(os.environ["LOCALDESK_PROBE"])
-request = urllib.request.Request(
-    os.environ["LOCALDESK_PROBE_URL"],
-    data=json.dumps(body).encode(),
-    headers={
-        "Content-Type": "application/json",
-        "Authorization": "Bearer " + os.environ.get("LOCALDESK_PROBE_KEY", "localdesk"),
-    },
-)
+url = os.environ["LOCALDESK_PROBE_URL"]
+headers = {"Content-Type": "application/json"}
+if os.environ.get("LOCALDESK_PROBE_SIGNIN") == "1":
+    signin = json.dumps({
+        "email": os.environ["WEBUI_ADMIN_EMAIL"],
+        "password": os.environ["WEBUI_ADMIN_PASSWORD"],
+    }).encode()
+    base = url.split("/api/", 1)[0]
+    request = urllib.request.Request(base + "/api/v1/auths/signin", data=signin, headers=headers)
+    with urllib.request.urlopen(request, timeout=60) as response:
+        token = json.loads(response.read().decode())["token"]
+    headers["Authorization"] = "Bearer " + token
+else:
+    headers["Authorization"] = "Bearer " + os.environ.get("LOCALDESK_PROBE_KEY", "localdesk")
+request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
 with urllib.request.urlopen(request, timeout=180) as response:
     print(response.read().decode())
 """
 
 
-def _probe(env: dict, url: str, body: dict) -> dict:
+def _probe(env: dict, url: str, body: dict, *, signin: bool = False) -> dict:
     command = [
         "docker",
         "compose",
+        "--progress",
+        "quiet",
         "--env-file",
         str(STATE / "env"),
         "-f",
@@ -519,6 +680,8 @@ def _probe(env: dict, url: str, body: dict) -> dict:
         "LOCALDESK_PROBE_URL=" + url,
         "-e",
         "LOCALDESK_PROBE_KEY=" + (env.get("VLLM_API_KEY") or "localdesk"),
+        "-e",
+        "LOCALDESK_PROBE_SIGNIN=" + ("1" if signin else "0"),
         "open-webui",
         "python3",
         "-c",
@@ -570,9 +733,17 @@ def _capability_check(env: dict, log) -> None:
     runtime = "vllm" if engine in {"vllm", "both"} else "ollama"
     model = env.get("LOCALDESK_MODEL") or env.get("LOCALDESK_OLLAMA_MODEL")
     url = "http://vllm:8000/v1/chat/completions" if runtime == "vllm" else "http://ollama:11434/api/chat"
-    log("Running a short capability check: tool call, JSON, a markdown report, and a cited answer.")
+    log("Running a short capability check: native tool call, JSON, a markdown report, and a cited answer.")
 
     def chat(kind: str) -> dict:
+        if kind == "tool":
+            # Open WebUI native function-calling mode. The Ollama proxy turns thinking off when tools are present.
+            return _probe(
+                env,
+                "http://127.0.0.1:8080/api/chat/completions",
+                probe_body(kind, model, "webui"),
+                signin=True,
+            )
         return _probe(env, url, probe_body(kind, model, runtime))
 
     try:

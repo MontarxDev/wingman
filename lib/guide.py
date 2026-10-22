@@ -192,12 +192,13 @@ _TOPICS: tuple[Topic, ...] = (
     Topic(
         id="m365",
         title="Microsoft 365",
-        what="This lets a person ask about their own Outlook mail, calendar, and SharePoint or OneDrive files. It is optional and read-only.",
+        what="This lets a person ask about their own work or school Outlook mail, calendar, and SharePoint or OneDrive files. Personal Outlook.com is not supported. It is optional and read-only.",
         when="Turn it on only if staff should query their own mailbox and files from chat. Leave it off if those systems must stay out of the assistant.",
         tip="Each person connects their own account. One user cannot open another person's mail. Leave the group list blank to keep the tool off until you grant it.",
         more=(
             "The permissions asked for are Mail.Read, Calendars.Read, Files.Read, and User.Read. There is no send, delete, or edit scope. "
             "LocalDesk does not keep one shared Microsoft token. The connection uses the signed-in person's own approval. "
+            "Work and school accounts only. There is no personal Outlook.com mode and no device-code sign-in. "
             "You can limit which groups are even offered the tool."
         ),
         aliases=("outlook", "sharepoint", "microsoft-365"),
@@ -211,7 +212,8 @@ _TOPICS: tuple[Topic, ...] = (
         more=(
             "Docling pulls the text, headings, and tables out of a file before the search index stores them. "
             "For a scanned page it runs optical character recognition, which is slower and uses more CPU. "
-            "It does not publish a page on the network. Only the indexer on this server talks to it."
+            "It does not publish a page on the network. Only the indexer on this server talks to it. "
+            "When an NVIDIA graphics card is present, setup uses the larger CUDA image so scans can use the GPU. A machine without one keeps the smaller CPU image."
         ),
         aliases=("documents", "ocr"),
     ),
@@ -843,6 +845,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
                 "Mailbox text can land in the local chat log. Treat that log as sensitive.",
                 "The app registration is another secret to rotate.",
                 "Leave the group list blank or the tool is offered before you have decided who should have it.",
+                "Work and school accounts only. Personal Outlook.com is not supported.",
             ),
         ),
     ),

@@ -79,7 +79,7 @@ The same last-group gap as Entra applies. Use `localdesk sync-groups` when someo
 
 ## Microsoft 365
 
-This add-on is optional. It runs the Softeria MCP server in read-only organization mode. Scopes are `Mail.Read`, `Calendars.Read`, `Files.Read`, and `User.Read`. There is no shared mailbox token. Each request carries the signed-in person's own token, so SharePoint and Outlook apply that person's existing permissions. One person cannot reuse another's token.
+This add-on is optional. It runs the Softeria MCP server in read-only organization mode for work or school accounts. Personal Outlook.com is not supported, and there is no device-code or non-org sign-in. Scopes are `Mail.Read`, `Calendars.Read`, `Files.Read`, and `User.Read`. There is no shared mailbox token. Each request carries the signed-in person's own token, so SharePoint and Outlook apply that person's existing permissions. One person cannot reuse another's token.
 
 Leave the allowed-groups box empty to install the connector without letting anyone use it. Grant a group later with `sudo localdesk grant <group> m365`.
 
@@ -137,11 +137,11 @@ sudo localdesk backup
 sudo localdesk restore /srv/localdesk/backups/manual/postgres.sql
 ```
 
-`localdesk security` writes `/etc/localdesk/security-report.json` (Trivy high and critical findings when Trivy is installed, plus recent GitHub advisories). A weekly timer runs the same scan. `localdesk status` prints the report when it exists. The password for the encrypted restic repository is `RESTIC_PASSWORD` in `/etc/localdesk/env` and is not printed. The repository is `/srv/localdesk/restic`. The backup includes the Postgres dump, `/srv/localdesk/shared`, and `/etc/localdesk`.
+`localdesk security` writes `/etc/localdesk/security-report.json` (Trivy high and critical findings when Trivy is installed, plus recent GitHub advisories). A weekly timer runs the same scan. `localdesk status` prints how many files are indexed in each knowledge base, then prints the report when it exists. The password for the encrypted restic repository is `RESTIC_PASSWORD` in `/etc/localdesk/env` and is not printed. The repository is `/srv/localdesk/restic`. The backup includes the Postgres dump, `/srv/localdesk/shared`, and `/etc/localdesk`.
 
 The package build writes `SHA256SUMS` next to the `.deb`. When `syft` is installed it also writes an SPDX SBOM. When `LOCALDESK_GPG_FINGERPRINT` is set, the build adds a detached signature. Host tools in `supply/binaries.lock` are installed only after a SHA-256 match.
 
-Ollama is not published on the host. Chat reaches it through an internal proxy that blocks model create, push, and delete. The installer still pulls models inside the Ollama container. vLLM stays on the internal network, requires an API key, loads safetensors only, and does not enable remote code. GPU devices are attached only to Ollama and vLLM.
+Ollama is not published on the host. Chat reaches it through an internal proxy that blocks model create, push, and delete, and turns thinking off when a request includes tools so native tool calls are not swallowed. The installer still pulls models inside the Ollama container. vLLM stays on the internal network, requires an API key, loads safetensors only, and does not enable remote code. GPU devices are attached to Ollama, vLLM, and, when a GPU is present, Docling (the larger CUDA image).
 
 The database and the code runner have no path off the machine. Ollama, vLLM, Docling, and ClamAV can reach the internet only through an allowlist (`supply/egress-allowlist.txt`, plus `/etc/localdesk/egress-extra.txt`) enforced on the Docker egress chain. Applying that filter is skipped when `LOCALDESK_SKIP_EGRESS=1` is set. The first document conversion may still download Docling's model from Hugging Face; page count and file size are limited, and the allowlist is the network control.
 

@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.access import group_grants, is_public_grant, public_grants
 from lib.security.malware import IngestBlocked, clam_scan, gate, interpret_clam
-from lib.webui import WebUI, WebUIError
+from lib.webui import WebUI, WebUIError, citation_filename
 
 SHARED = Path(os.environ.get("LOCALDESK_SHARED", "/shared"))
 STATE_PATH = Path(os.environ.get("LOCALDESK_INGEST_STATE", "/state/ingested.json"))
@@ -108,7 +108,8 @@ def ingest_file(client: WebUI, knowledge_id: str, path: Path) -> None:
     verdict = gate(path)
     if verdict == "infected":
         raise RuntimeError(f"{path.name} was blocked by the virus scan and was not sent to Docling.")
-    uploaded = client.upload_file(path)
+    relative = path.relative_to(SHARED) if path.is_relative_to(SHARED) else Path(path.name)
+    uploaded = client.upload_file(path, citation_filename(str(relative)))
     uploaded_id = file_id(uploaded)
     wait_until_processed(client, uploaded_id)
     client.request("POST", f"/api/v1/knowledge/{knowledge_id}/file/add", {"file_id": uploaded_id})

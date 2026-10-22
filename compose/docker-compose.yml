@@ -136,17 +136,20 @@ services:
 
   ollama-proxy:
     <<: *lockdown
-    image: ${CADDY_IMAGE}
+    image: ${PYTHON_IMAGE}
     restart: unless-stopped
+    env_file:
+      - ./telemetry.env
     environment:
-      # Create, push, and delete are answered here and never reach Ollama.
-      XDG_DATA_HOME: /tmp
-      XDG_CONFIG_HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      LOCALDESK_OLLAMA_UPSTREAM: http://ollama:11434
     volumes:
-      - ${LOCALDESK_INSTALL_DIR}/compose/ollama-proxy.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${LOCALDESK_INSTALL_DIR}/compose/ollama_proxy.py:/opt/localdesk/ollama_proxy.py:ro
     tmpfs:
       - /tmp
       - /run
+    command: ["python", "-u", "/opt/localdesk/ollama_proxy.py"]
     mem_limit: 128m
     pids_limit: 64
     networks: [private]
@@ -410,6 +413,7 @@ services:
       MS365_MCP_CLIENT_SECRET: ${MS365_CLIENT_SECRET}
       MS365_MCP_TENANT_ID: ${MS365_TENANT_ID}
       MS365_MCP_ORG_MODE: "true"
+    # Work and school accounts only (--org-mode). Personal Outlook.com is not supported.
     # HTTP mode uses the caller's own bearer token. Do not add a shared token.
     command:
       - --http

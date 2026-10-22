@@ -900,6 +900,17 @@ def probe_body(kind: str, model: str, engine: str) -> dict:
             ],
             "stream": False,
         }
+        if engine == "ollama":
+            # Qwen3 thinking defaults on. With tools, the reply is empty unless thinking is off.
+            body["think"] = False
+        elif engine == "vllm":
+            body["reasoning_effort"] = "none"
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+        elif engine == "webui":
+            body["think"] = False
+            body["reasoning_effort"] = "none"
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+            body["params"] = {"function_calling": "native"}
     elif kind == "json":
         body = {
             "model": model,
@@ -963,7 +974,9 @@ def grade(kind: str, payload: dict) -> tuple[bool, str]:
                 names.append(call["name"])
         if names or "get_weather" in text:
             return True, "tool call present"
-        return False, "the model did not call get_weather"
+        if not text.strip() and not tool_calls:
+            return False, "native tool calling failed: the model returned an empty response"
+        return False, "native tool calling failed: the model did not call get_weather"
     if kind == "json":
         blob = text.strip()
         if not blob.startswith("{"):
@@ -1003,6 +1016,13 @@ def run_capability_suite(chat) -> list[dict]:
         ok, detail = grade(kind, payload)
         results.append({"name": kind, "ok": ok, "detail": detail})
     return results
+
+
+def catalog_entry(tag: str, catalog=CATALOG):
+    for item in catalog:
+        if item.ollama_tag == tag or item.id == tag:
+            return item
+    return None
 
 
 def engine_status_lines(env: dict) -> list[str]:

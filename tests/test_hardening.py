@@ -67,7 +67,12 @@ class HardeningTests(unittest.TestCase):
         self.assertIn("safetensors", text)
         self.assertIn("--api-key", text)
         self.assertIn("NODES_EXCLUDE", text)
-        self.assertIn("/api/create", (ROOT / "compose" / "ollama-proxy.Caddyfile").read_text())
+        proxy = (ROOT / "compose" / "ollama_proxy.py").read_text()
+        self.assertIn("/api/create", proxy)
+        self.assertIn("think", proxy)
+        compose_proxy = text.split("ollama-proxy:", 1)[1].split("open-webui:", 1)[0]
+        self.assertIn("ollama_proxy.py", compose_proxy)
+        self.assertNotIn("docker.sock", compose_proxy)
         self.assertNotIn("8787", text)
         self.assertNotIn("5173", text)
         self.assertNotIn("8790", text)

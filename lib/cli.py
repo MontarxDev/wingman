@@ -79,7 +79,12 @@ def cmd_install(args) -> None:
         raw = json.loads(Path(args.config).read_text())
     else:
         raw = prompt_answers()
+    if getattr(args, "pull_only", False):
+        raw["pull_only"] = True
     result = setup.apply(raw)
+    if result.get("pull_only"):
+        print(result["message"])
+        return
     print(f"\nOpen {result['url']}")
     print(f"Break-glass admin: {result['admin_email']}")
     print(f"Password file (not printed): {result['credentials_file']}")
@@ -102,7 +107,7 @@ def _compose(*args: str) -> None:
     env = setup.STATE / "env"
     if not env.exists():
         raise SystemExit("LocalDesk is not installed yet.")
-    command = ["docker", "compose", "--env-file", str(env), "-f", str(setup.COMPOSE)]
+    command = ["docker", "compose", "--progress", "quiet", "--env-file", str(env), "-f", str(setup.COMPOSE)]
     gpu = setup.STATE / "gpu.yml"
     if gpu.exists():
         command.extend(["-f", str(gpu)])
@@ -114,7 +119,14 @@ def _compose(*args: str) -> None:
 
 
 def cmd_status(_args) -> None:
+    from lib.render_env import parse_env
+    from lib.webui import knowledge_status_lines
+
     _compose("ps")
+    env_path = setup.STATE / "env"
+    env = parse_env(env_path.read_text()) if env_path.exists() else {}
+    for line in knowledge_status_lines(env, setup.STATE):
+        print(line)
     report = setup.STATE / "security-report.json"
     if report.exists():
         print(report.read_text())
@@ -571,6 +583,11 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     install = sub.add_parser("install")
     install.add_argument("--config")
+    install.add_argument(
+        "--pull-only",
+        action="store_true",
+        help="Download container images and Ollama models, then stop so setup can be finished later.",
+    )
     install.set_defaults(func=cmd_install)
     setup_cmd = sub.add_parser("setup")
     setup_cmd.set_defaults(func=cmd_setup)

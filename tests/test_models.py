@@ -21,6 +21,7 @@ from lib.models import (
     find_candidate,
     grade,
     plan_install,
+    probe_body,
     rank,
     refresh_catalog,
     run_capability_suite,
@@ -156,6 +157,15 @@ class RankTests(unittest.TestCase):
 
     def test_capability_grades_and_warns_instead_of_raising(self):
         self.assertTrue(grade("tool", {"message": {"content": "", "tool_calls": [{"function": {"name": "get_weather"}}]}})[0])
+        empty = grade("tool", {"choices": [{"message": {"content": "", "tool_calls": []}}]})
+        self.assertFalse(empty[0])
+        self.assertIn("empty response", empty[1])
+        native = probe_body("tool", "qwen3:8b", "webui")
+        self.assertEqual(native["params"]["function_calling"], "native")
+        self.assertFalse(native["think"])
+        self.assertIn("tools", native)
+        self.assertFalse(probe_body("tool", "qwen2.5:7b", "ollama")["think"])
+        self.assertEqual(probe_body("tool", "qwen2.5:7b", "vllm")["reasoning_effort"], "none")
         self.assertTrue(grade("json", {"choices": [{"message": {"content": '{"ok": true}'}}]})[0])
         self.assertFalse(grade("json", {"message": {"content": "not json"}})[0])
         self.assertTrue(grade("doc", {"message": {"content": "# Weekly report\n\nStaffing is steady."}})[0])
@@ -221,6 +231,7 @@ class InstallPlanTests(unittest.TestCase):
         self.assertEqual(env["ENABLE_OPENAI_API"], "true")
         self.assertEqual(env["RAG_FULL_CONTEXT"], "false")
         self.assertEqual(env["DEFAULT_MODELS"], "vllm-qwen2.5:32b")
+        self.assertEqual(json.loads(env["DEFAULT_MODEL_PARAMS"])["function_calling"], "native")
 
     def test_vllm_addon_is_an_engine_not_a_checkbox(self):
         answers = setup.normalize(

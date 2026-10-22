@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/MontarxDev/localdesk-ai/main/instal
 Or build and install the package (GitHub Releases also attaches `localdesk_<version>_amd64.deb` when a `v*` tag is pushed):
 
 ```bash
-sudo apt install ./localdesk_0.2.1_amd64.deb
+sudo apt install ./localdesk_0.2.2_amd64.deb
 ```
 
 The package prints a one-time setup code and this line:
@@ -56,7 +56,7 @@ Caddy requests a certificate by itself. Leave ports 80 and 443 open.
 - Caddy for HTTP and, once a domain is set, automatic HTTPS
 - Docling for office documents, and a code runner with no outbound network
 - A drop folder per group at `/srv/localdesk/shared/<group>`
-- Optional SearXNG, n8n, Microsoft 365 (read-only, each person's own sign-in), and Laya
+- Optional SearXNG, n8n, Microsoft 365 (read-only, each person's own work or school sign-in; personal Outlook.com is not supported), and Laya
 - ClamAV in front of document conversion, encrypted restic backups, and Uptime Kuma on localhost
 
 n8n and Laya are off unless you enable them. n8n's license is for internal use, not for reselling or hosting it for others. Laya is experimental. It cannot attach a knowledge base outside the signed-in person's groups.
@@ -73,7 +73,7 @@ sudo localdesk models install qwen2.5:7b
 sudo localdesk models test
 ```
 
-`models test` warns if a tool call, JSON reply, markdown report, or cited answer fails. It does not remove the model. The first run installs Docker. An NVIDIA driver is installed when a GPU is present and `nvidia-smi` does not work yet; reboot if it says so, then run setup again.
+`models test` warns if a native tool call, JSON reply, markdown report, or cited answer fails. An empty tool response is a failed check. It does not remove the model. The first run installs Docker and prints an approximate download size before the large pulls. `sudo localdesk install --config answers.json --pull-only` downloads images and Ollama models, then stops so you can finish setup later. An NVIDIA driver is installed when a GPU is present and `nvidia-smi` does not work yet; reboot if it says so, then run setup again. A GPU also selects the larger CUDA Docling image.
 
 Each setup choice has a short explanation in the wizard (What is this?, When to pick it, a tip, and Learn more) and on the command line:
 
@@ -89,7 +89,7 @@ Changes go through the admin page or the `localdesk` command, not the first-run 
 
 ```bash
 sudo localdesk settings          # http://127.0.0.1:8790/settings
-sudo localdesk status
+sudo localdesk status            # containers, indexed files per knowledge base, security report
 sudo localdesk add-user person@example.edu "Ada Lovelace"
 sudo localdesk group Admissions
 sudo localdesk grant Admissions model

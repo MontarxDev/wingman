@@ -58,31 +58,25 @@ class WebUI:
             return {}
         return json.loads(raw)
 
-    def upload_file(self, path: Path) -> dict:
+    def upload_file(self, path: Path, display_name: str | None = None) -> dict:
         if not self.token:
             self.signin()
-        boundary = uuid.uuid4().hex
-        filename = path.name
-        mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-        content = path.read_bytes()
-        chunk = (
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
-            f"Content-Type: {mime}\r\n\r\n"
-        ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+        filename = citation_filename(display_name or path.name)
+        body, content_type = encode_upload(path, filename)
         headers = {
             "Authorization": f"Bearer {self.token}",
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Type": content_type,
             "Accept": "application/json",
         }
+        # Process in this request so Docling stores the citation name, not a later rename.
         request = urllib.request.Request(
-            self.base_url + "/api/v1/files/",
-            data=chunk,
+            self.base_url + "/api/v1/files/?process=true&process_in_background=false",
+            data=body,
             headers=headers,
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=180) as response:
+            with urllib.request.urlopen(request, timeout=600) as response:
                 raw = response.read().decode()
                 status = response.status
         except urllib.error.HTTPError as exc:
@@ -90,4 +84,107 @@ class WebUI:
             status = exc.code
         if status not in (200, 201):
             raise WebUIError(status, raw, "/api/v1/files/")
-        return json.loads(raw)
+        uploaded = json.loads(raw)
+        file_id = _uploaded_id(uploaded)
+        if file_id:
+            self.request("POST", f"/api/v1/files/{file_id}/rename", {"filename": filename})
+        return uploaded
+
+
+def citation_filename(relative: str) -> str:
+    """Group plus file name, with no slash, so Open WebUI keeps the whole label."""
+    parts = [part for part in Path(relative).parts if part not in {"", ".", ".."}]
+    name = " / ".join(parts) if parts else Path(relative).name
+    return name.replace('"', "'").replace("\r", " ").replace("\n", " ").strip()
+
+
+def encode_upload(path: Path, filename: str) -> tuple[bytes, str]:
+    boundary = uuid.uuid4().hex
+    mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    metadata = json.dumps({"name": filename}, separators=(",", ":")).encode()
+    content = path.read_bytes()
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f"Content-Type: {mime}\r\n\r\n"
+    ).encode() + content + (
+        f"\r\n--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="metadata"\r\n'
+        f"Content-Type: application/json\r\n\r\n"
+    ).encode() + metadata + f"\r\n--{boundary}--\r\n".encode()
+    return body, f"multipart/form-data; boundary={boundary}"
+
+
+def _uploaded_id(payload: dict) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    if payload.get("id"):
+        return str(payload["id"])
+    nested = payload.get("file")
+    if isinstance(nested, dict) and nested.get("id"):
+        return str(nested["id"])
+    data = payload.get("data")
+    if isinstance(data, dict) and data.get("id"):
+        return str(data["id"])
+    return ""
+
+
+def knowledge_counts_from_files(files: dict) -> list[dict]:
+    counts: dict[str, int] = {}
+    for key in files:
+        group = str(key).split("/", 1)[0] or "files"
+        counts[group] = counts.get(group, 0) + 1
+    return [{"name": name, "indexed": counts[name]} for name in sorted(counts)]
+
+
+def _webui_port_open(host: str = "127.0.0.1", port: int = 80) -> bool:
+    import socket
+
+    try:
+        with socket.create_connection((host, port), timeout=0.2):
+            return True
+    except OSError:
+        return False
+
+
+def knowledge_status(env: dict, state: Path) -> tuple[list[dict], str]:
+    """Indexed file counts per knowledge base. Open WebUI when it answers, else the drop-folder index."""
+    disk_files: dict = {}
+    index_path = state / "ingest" / "ingested.json"
+    if index_path.exists():
+        try:
+            disk_files = json.loads(index_path.read_text()).get("files") or {}
+        except json.JSONDecodeError:
+            disk_files = {}
+    disk_rows = knowledge_counts_from_files(disk_files)
+    web_rows = None
+    if _webui_port_open() and env.get("WEBUI_ADMIN_EMAIL") and env.get("WEBUI_ADMIN_PASSWORD"):
+        try:
+            client = WebUI("http://127.0.0.1", env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+            listing = client.request("GET", "/api/v1/knowledge/", timeout=8)
+            items = listing.get("items", listing if isinstance(listing, list) else [])
+            rows = []
+            for item in items:
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                detail = client.request("GET", f"/api/v1/knowledge/{item['id']}", timeout=8)
+                files = detail.get("files") or []
+                rows.append({"name": str(item.get("name") or item["id"]), "indexed": len(files)})
+            web_rows = rows
+        except (WebUIError, OSError, KeyError, TypeError, json.JSONDecodeError, TimeoutError):
+            web_rows = None
+    disk_total = sum(row["indexed"] for row in disk_rows)
+    web_total = sum(row["indexed"] for row in web_rows) if web_rows is not None else -1
+    if web_rows is None or (web_total == 0 and disk_total > 0):
+        return disk_rows, "drop-folder index"
+    return web_rows, "Open WebUI"
+
+
+def knowledge_status_lines(env: dict, state: Path) -> list[str]:
+    rows, source = knowledge_status(env, state)
+    if not rows:
+        return ["Knowledge bases: none indexed yet."]
+    lines = [f"Knowledge bases ({source}):"]
+    for row in rows:
+        lines.append(f"  {row['name']}: {row['indexed']} indexed")
+    return lines

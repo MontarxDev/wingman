@@ -1,6 +1,55 @@
 #!/usr/bin/env bash
 # Host packages for LocalDesk. Idempotent. Called only from lib/setup.py.
+# The helpers above the main guard can be sourced by tests.
 set -euo pipefail
+
+# Ubuntu 24.04, or a derivative whose os-release says it is Ubuntu noble.
+localdesk_os_supported() {
+  if [[ "${LOCALDESK_ALLOW_OTHER_OS:-}" == "1" ]]; then
+    return 0
+  fi
+  if [[ "${VERSION_ID:-}" == "24.04" ]]; then
+    return 0
+  fi
+  local word
+  for word in ${ID_LIKE:-}; do
+    if [[ "${word}" == "ubuntu" && "${UBUNTU_CODENAME:-}" == "noble" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Docker and NVIDIA apt lines follow the Ubuntu codename, not a derivative's own.
+localdesk_repo_codename() {
+  printf '%s\n' "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}"
+}
+
+localdesk_docker_repo_line() {
+  local arch="${1:-amd64}"
+  local repo_codename
+  repo_codename="$(localdesk_repo_codename)"
+  printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu %s stable\n' \
+    "${arch}" "${repo_codename}"
+}
+
+# The published NVIDIA list uses $(ARCH). A list that still names VERSION_CODENAME,
+# or the derivative codename, is rewritten to the Ubuntu codename.
+localdesk_nvidia_list() {
+  local repo_codename expression
+  repo_codename="$(localdesk_repo_codename)"
+  expression='s#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g'
+  expression+="; s|\\\$VERSION_CODENAME|${repo_codename}|g"
+  expression+="; s|\\\${VERSION_CODENAME}|${repo_codename}|g"
+  if [[ -n "${VERSION_CODENAME:-}" && "${VERSION_CODENAME}" != "${repo_codename}" ]]; then
+    expression+="; s|${VERSION_CODENAME}|${repo_codename}|g"
+  fi
+  sed -e "${expression}"
+}
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "LocalDesk setup must run as root." >&2
@@ -12,8 +61,8 @@ export DEBIAN_FRONTEND=noninteractive
 if [[ -r /etc/os-release ]]; then
   # shellcheck disable=SC1091
   . /etc/os-release
-  if [[ "${VERSION_ID:-}" != "24.04" && "${LOCALDESK_ALLOW_OTHER_OS:-}" != "1" ]]; then
-    echo "LocalDesk supports Ubuntu 24.04. This system is ${PRETTY_NAME:-unknown}." >&2
+  if ! localdesk_os_supported; then
+    echo "LocalDesk supports Ubuntu 24.04 and Ubuntu noble derivatives. This system is ${PRETTY_NAME:-unknown}." >&2
     echo "Set LOCALDESK_ALLOW_OTHER_OS=1 to continue anyway." >&2
     exit 1
   fi
@@ -63,8 +112,7 @@ install_docker() {
   # shellcheck disable=SC1091
   . /etc/os-release
   arch="$(dpkg --print-architecture)"
-  echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
-    > /etc/apt/sources.list.d/docker.list
+  localdesk_docker_repo_line "${arch}" > /etc/apt/sources.list.d/docker.list
   apt-get update
   apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
@@ -107,8 +155,10 @@ if [[ "${LOCALDESK_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>
     rm -f /tmp/nvidia-container-toolkit.asc
     chmod a+r /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
     require_fingerprint /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg "${NVIDIA_KEY_FINGERPRINT}"
+    # shellcheck disable=SC1091
+    . /etc/os-release
     curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-      | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+      | localdesk_nvidia_list \
       > /etc/apt/sources.list.d/nvidia-container-toolkit.list
     apt-get update
     apt-get install -y nvidia-container-toolkit

@@ -731,8 +731,28 @@ class AdminAgent:
                     folders.append({"name": path.name, "files": files[:50], "count": len(files)})
         state_path = self.state / "ingest" / "ingested.json"
         indexed = json.loads(state_path.read_text()) if state_path.exists() else {"files": {}}
+        indexed_files = indexed.get("files", {})
+        from lib.webui import knowledge_counts_from_files, knowledge_status
+
+        env_path = self.state / "env"
+        env = {}
+        if env_path.exists():
+            from lib.render_env import parse_env
+
+            env = parse_env(env_path.read_text())
+        knowledge, source = knowledge_status(env, self.state)
+        disk_counts = {row["name"]: row["indexed"] for row in knowledge_counts_from_files(indexed_files)}
+        live_counts = {row["name"]: row["indexed"] for row in knowledge}
+        for folder in folders:
+            folder["indexed"] = live_counts.get(folder["name"], disk_counts.get(folder["name"], 0))
         failures = [row for row in self._events() if str(row.get("event", "")).endswith("failed") or row.get("outcome") == "failed"]
-        return {"folders": folders, "indexed": indexed.get("files", {}), "failures": failures[-50:]}
+        return {
+            "folders": folders,
+            "indexed": indexed_files,
+            "knowledge": knowledge,
+            "knowledge_source": source,
+            "failures": failures[-50:],
+        }
 
     def docs_reindex(self, args: dict, actor: str) -> dict:
         del actor

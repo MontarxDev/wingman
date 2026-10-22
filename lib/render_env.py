@@ -274,6 +274,8 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "WEB_SEARCH_ENGINE": "",
             "SEARXNG_QUERY_URL": "",
             "DEFAULT_MODELS": model,
+            # Native function calling. The Ollama proxy also turns thinking off when a request includes tools.
+            "DEFAULT_MODEL_PARAMS": json.dumps({"function_calling": "native"}, separators=(",", ":")),
         }
     )
     password = env["POSTGRES_PASSWORD"]
@@ -355,7 +357,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
                 "info": {
                     "id": "ms365",
                     "name": "Microsoft 365",
-                    "description": "Read-only Outlook, calendar, and files for the signed-in user",
+                    "description": "Read-only Outlook, calendar, and files for the signed-in work or school account. Personal Outlook.com is not supported.",
                     "oauth_client_id": env["MS365_CLIENT_ID"],
                     "oauth_client_secret": env["MS365_CLIENT_SECRET"],
                     "oauth_server_url": env["MS365_PUBLIC_URL"],

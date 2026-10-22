@@ -120,7 +120,11 @@ class RenderEnvTests(unittest.TestCase):
         self.assertEqual(tool["auth_type"], "oauth_2.1_static")
         self.assertEqual(tool["key"], "")
         self.assertEqual(tool["config"]["access_grants"], [])
+        self.assertIn("work or school", tool["info"]["description"])
+        self.assertIn("Personal Outlook.com is not supported", tool["info"]["description"])
+        self.assertEqual(json.loads(env["DEFAULT_MODEL_PARAMS"])["function_calling"], "native")
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+        self.assertIn("Personal Outlook.com is not supported", compose)
         self.assertIn("--read-only", compose)
         self.assertNotIn("MS365_MCP_OAUTH_TOKEN", compose)
 

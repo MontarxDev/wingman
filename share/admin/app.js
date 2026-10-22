@@ -365,13 +365,23 @@ function loadDocs() {
   return call("docs.list").then(function (result) {
     const folders = document.getElementById("folders");
     clear(folders);
+    const knowledge = result.knowledge || [];
+    if (knowledge.length) {
+      knowledge.forEach(function (row) {
+        const card = el("div", null, "card");
+        card.appendChild(el("p", row.name + " — " + row.indexed + " indexed"));
+        folders.appendChild(card);
+      });
+      folders.appendChild(el("p", "Counts from " + (result.knowledge_source || "the index") + ".", "note"));
+    }
     (result.folders || []).forEach(function (folder) {
       const card = el("div", null, "card");
-      card.appendChild(el("p", folder.name + " — " + folder.count + " files"));
+      const indexed = folder.indexed || 0;
+      card.appendChild(el("p", folder.name + " — " + folder.count + " files on disk, " + indexed + " indexed"));
       card.appendChild(el("p", (folder.files || []).join(", ") || "Empty folder.", "note"));
       folders.appendChild(card);
     });
-    if (!(result.folders || []).length) folders.appendChild(el("p", "No drop folders yet.", "note"));
+    if (!(result.folders || []).length && !knowledge.length) folders.appendChild(el("p", "No drop folders yet.", "note"));
     const failures = document.getElementById("doc-failures");
     clear(failures);
     failures.appendChild(eventTable(result.failures || []));
