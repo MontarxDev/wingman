@@ -187,6 +187,7 @@ function showPage(name) {
     settings: loadSettings,
     skills: loadSkills,
     connections: loadConnections,
+    copilot: loadCopilot,
   };
   const title = name.charAt(0).toUpperCase() + name.slice(1);
   setPageState("Loading " + title + "…", "loading");
@@ -1227,6 +1228,76 @@ document.getElementById("connection-save").addEventListener("click", function ()
     if (!ok) return null;
     return save(write ? "ALLOW WRITE" : "SAVE");
   }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+function loadCopilot() {
+  return call("copilot.policy").then(function (result) {
+    const policy = result.policy || {};
+    const group = document.getElementById("copilot-group").value.trim();
+    const flags = (policy.groups || {})[group] || {};
+    document.getElementById("copilot-office").checked = !!flags.office;
+    document.getElementById("copilot-meetings").checked = !!flags.meetings;
+    document.getElementById("copilot-mail").checked = !!flags.mail;
+    document.getElementById("copilot-analysis").checked = !!flags.analysis;
+    document.getElementById("copilot-drafts").checked = !!policy.m365_drafts;
+    const state = document.getElementById("copilot-state");
+    const names = Object.keys(policy.groups || {});
+    state.textContent = names.length ? "Groups with a saved choice: " + names.join(", ") : "No group is enabled yet.";
+  });
+}
+
+document.getElementById("copilot-group").addEventListener("change", loadCopilot);
+
+document.getElementById("copilot-save").addEventListener("click", function () {
+  const group = document.getElementById("copilot-group").value.trim();
+  if (!group) {
+    showStatus("Name the directory group first.", "bad");
+    return;
+  }
+  askConfirm("SAVE", "Save office, meeting, mail, and spreadsheet access for " + group + ". Drafts are never sent.").then(function (ok) {
+    if (!ok) return;
+    const previous = call("copilot.policy");
+    previous.then(function (result) {
+      const groups = (result.policy && result.policy.groups) || {};
+      groups[group] = {
+        office: document.getElementById("copilot-office").checked,
+        meetings: document.getElementById("copilot-meetings").checked,
+        mail: document.getElementById("copilot-mail").checked,
+        analysis: document.getElementById("copilot-analysis").checked,
+      };
+      return call("copilot.save", {
+        groups: groups,
+        m365_drafts: document.getElementById("copilot-drafts").checked,
+        confirm: "SAVE",
+      });
+    }).then(loadCopilot).catch(function (error) { showStatus(error.message, "bad"); });
+  });
+});
+
+document.getElementById("copilot-template-save").addEventListener("click", function () {
+  const file = document.getElementById("copilot-template-file").files[0];
+  const group = document.getElementById("copilot-group").value.trim();
+  if (!file || !group) {
+    showStatus("Choose a group and a template file.", "bad");
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = function () {
+    const text = String(reader.result || "");
+    const content = text.indexOf(",") >= 0 ? text.split(",").slice(1).join(",") : "";
+    askConfirm("SAVE", "Upload this template for " + group + ". It is scanned before it is kept.").then(function (ok) {
+      if (!ok) return;
+      call("copilot.template", {
+        group: group,
+        kind: document.getElementById("copilot-template-kind").value,
+        content_b64: content,
+        confirm: "SAVE",
+      }).then(function () {
+        showStatus("Template uploaded and scanned.", "ok");
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+  };
+  reader.readAsDataURL(file);
 });
 
 fetch("/admin/api/help").then(function (response) { return response.json(); }).then(function (payload) {

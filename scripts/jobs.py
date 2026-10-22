@@ -70,7 +70,10 @@ def retention() -> int:
             if line.startswith("LOCALDESK_CHAT_RETENTION_DAYS="):
                 days = line.split("=", 1)[1].strip().strip('"')
     plan = purge_plan(records, datetime.now(timezone.utc), days, holds)
-    _note("retention.purge", {"count": plan["count"]})
+    from lib.copilot import purge_expired
+
+    removed = purge_expired(STATE / "runtime", datetime.now(timezone.utc), days, holds)
+    _note("retention.purge", {"count": plan["count"], "copilot": removed})
     return 0
 
 

@@ -32,6 +32,7 @@ REQUIRED = (
     "sessions",
     "groups",
     "m365",
+    "copilot",
     "docling",
     "code-runner",
     "laya",

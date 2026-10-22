@@ -95,9 +95,10 @@ READ_COMMANDS = frozenset(
         "skills.history",
         "skills.notices",
         "skills.approvers.get",
-        "connections.catalog",
-        "connections.list",
-    }
+            "connections.catalog",
+            "connections.list",
+            "copilot.policy",
+        }
 )
 HELPDESK_COMMANDS = READ_COMMANDS | frozenset(
     {
@@ -135,6 +136,8 @@ REAUTH = frozenset(
         "skills.approvers.save",
         "connections.save",
         "connections.disconnect",
+        "copilot.save",
+        "copilot.template",
     }
 )
 SERVICES = ("caddy", "chat-gate", "open-webui", "db", "ollama", "vllm", "docling", "ingest", "admin")
@@ -266,6 +269,9 @@ class AdminAgent:
             "connections.save": self.connections_save,
             "connections.disconnect": self.connections_disconnect,
             "connections.plan": self.connections_plan,
+            "copilot.policy": self.copilot_policy,
+            "copilot.save": self.copilot_save,
+            "copilot.template": self.copilot_template,
             "logs.tail": self.logs_tail,
             "auth.login": self.auth_login,
             "auth.logout": self.auth_logout,
@@ -586,6 +592,8 @@ class AdminAgent:
         gpu = self.state / "gpu.yml"
         if gpu.is_file():
             command.extend(["-f", str(gpu)])
+        if str(self._env().get("MS365_DRAFTS", "")).lower() == "true":
+            command.extend(["-f", str(self.install / "compose" / "ms365-drafts.yml")])
         command.extend(args)
         return command
 
@@ -1641,6 +1649,55 @@ class AdminAgent:
                 text=str(args.get("text") or ""),
             )
         )
+
+    def copilot_policy(self, args: dict, actor: str) -> dict:
+        del args, actor
+        from lib.copilot import load_policy
+
+        return {"policy": load_policy(self.state / "runtime")}
+
+    def copilot_save(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.copilot import CopilotError, save_policy
+        from lib.render_env import MS365_DRAFT_SCOPES, MS365_DRAFT_TOOLS, MS365_SCOPES
+
+        self._confirm(args, "SAVE")
+        try:
+            policy = save_policy(
+                self.state / "runtime",
+                {"groups": args.get("groups") or {}, "m365_drafts": bool(args.get("m365_drafts"))},
+            )
+        except CopilotError as exc:
+            raise AgentError(str(exc)) from exc
+        drafts = bool(policy.get("m365_drafts"))
+        self._update_env(
+            {
+                "MS365_DRAFTS": "true" if drafts else "false",
+                "MS365_SCOPES": MS365_DRAFT_SCOPES if drafts else MS365_SCOPES,
+                "MS365_ENABLED_TOOLS": MS365_DRAFT_TOOLS if drafts else "",
+            }
+        )
+        return {
+            "policy": policy,
+            "sent": False,
+            "note": "Draft saving is opt-in and never sends mail. The Microsoft 365 container uses it the next time the stack starts.",
+        }
+
+    def copilot_template(self, args: dict, actor: str) -> dict:
+        from lib.copilot import CopilotError, save_template
+
+        self._confirm(args, "SAVE")
+        content = str(args.pop("content_b64", "") or "")
+        try:
+            return save_template(
+                self.state / "runtime",
+                str(args.get("group") or ""),
+                str(args.get("kind") or ""),
+                content,
+                actor,
+            )
+        except CopilotError as exc:
+            raise AgentError(str(exc)) from exc
 
 
 def verify_assertion(token: str, key: bytes) -> dict:

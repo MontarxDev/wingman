@@ -19,6 +19,7 @@ PINS = {
     "matplotlib": "3.11.2",
     "openpyxl": "3.1.5",
     "python-docx": "1.2.0",
+    "python-pptx": "1.0.2",
     "defusedxml": "0.7.1",
 }
 

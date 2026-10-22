@@ -394,6 +394,8 @@ def _compose(
     gpu = STATE / "gpu.yml"
     if gpu.exists():
         command.extend(["-f", str(gpu)])
+    if str(env.get("MS365_DRAFTS", "")).lower() == "true":
+        command.extend(["-f", str(ROOT / "compose" / "ms365-drafts.yml")])
     for extra in extra_files:
         command.extend(["-f", extra])
     profiles = profiles_for(env)

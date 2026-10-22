@@ -104,7 +104,7 @@ class ReuseGlueTests(unittest.TestCase):
 
     def test_sandbox_pins_the_analysis_packages(self) -> None:
         text = (ROOT / "sandbox" / "Dockerfile").read_text()
-        for pin in ("pandas==3.0.6", "matplotlib==3.11.2", "openpyxl==3.1.5", "python-docx==1.2.0", "defusedxml==0.7.1"):
+        for pin in ("pandas==3.0.6", "matplotlib==3.11.2", "openpyxl==3.1.5", "python-docx==1.2.0", "python-pptx==1.0.2", "defusedxml==0.7.1"):
             self.assertIn(pin, text)
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
         block = compose.split("\n  admin:\n", 1)[1].split("\n  db:\n", 1)[0]

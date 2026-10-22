@@ -28,6 +28,9 @@ from lib.retrieval import (
 )
 from lib.security.controls import totp_code
 from lib.reuse import dlp_labels
+from lib.copilot import CopilotError
+from lib.copilot import analyze as analyze_sheet
+from lib.copilot import create_meeting, create_office, mail_help, open_download, status_for
 from lib.skills import SkillError, create as create_skill
 from lib.skills import list_visible, submit as submit_skill, update as update_skill, use as use_skill, write_notice
 from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
@@ -59,6 +62,12 @@ _SKILL_PAGES = {
     "/localdesk/skills/": ("index.html", "text/html; charset=utf-8"),
     "/localdesk/skills/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/localdesk/skills/app.css": ("app.css", "text/css; charset=utf-8"),
+}
+_COPILOT_PAGES = {
+    "/localdesk/copilot": ("index.html", "text/html; charset=utf-8"),
+    "/localdesk/copilot/": ("index.html", "text/html; charset=utf-8"),
+    "/localdesk/copilot/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/localdesk/copilot/app.css": ("app.css", "text/css; charset=utf-8"),
 }
 LOCKDOWN = "Ordinary sign-in is stopped. The break-glass account on this server is still accepted."
 
@@ -247,6 +256,8 @@ class Gate:
         target = path.split("?", 1)[0]
         if method == "GET" and target in _SKILL_PAGES:
             return self._skill_file(target)
+        if method == "GET" and target in _COPILOT_PAGES:
+            return self._static_page("copilot", _COPILOT_PAGES[target])
         if target not in {"/health", "/healthz"} and client and not self.rates.allow(client, self.clock()):
             self._note("refused: rate limit")
             return self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."})
@@ -270,6 +281,8 @@ class Gate:
             return self._json(403, {"detail": LOCKDOWN})
         if target.startswith("/api/localdesk/skills"):
             return self._skill_api(method, user, body)
+        if target.startswith("/api/localdesk/copilot"):
+            return self._copilot_api(method, path, user, body)
         if action == "pause" and (self._content_path(target) or self._upgrade(headers)):
             self._note(f"paused {method} {target}: directory unreachable")
             return self._pause()
@@ -607,11 +620,100 @@ class Gate:
             self._note(f"audit skipped for {event}")
 
     def _skill_file(self, target: str):
-        name, content_type = _SKILL_PAGES[target]
-        path = Path(__file__).resolve().parents[1] / "share" / "skills" / name
+        return self._static_page("skills", _SKILL_PAGES[target])
+
+    def _static_page(self, folder: str, item: tuple[str, str]):
+        name, content_type = item
+        path = Path(__file__).resolve().parents[1] / "share" / folder / name
         if not path.is_file():
             return self._json(404, {"detail": "That page is not on this server."})
         return 200, [("Content-Type", content_type)], path.read_bytes()
+
+    def _copilot_api(self, method: str, path: str, user: dict, body: bytes):
+        email = str(user.get("email") or "")
+        runtime = self.sessions_path.parent
+        target = path.split("?", 1)[0]
+        if method == "GET" and target.startswith("/api/localdesk/copilot/file/"):
+            ident = target.removeprefix("/api/localdesk/copilot/file/")
+            part = "chart" if "part=chart" in path else ""
+            try:
+                raw, name, content_type = open_download(runtime, ident, email, part)
+            except CopilotError as exc:
+                return self._json(403, {"detail": str(exc)})
+            disposition = 'attachment; filename="' + Path(name).name.replace('"', "") + '"'
+            return 200, [("Content-Type", content_type), ("Content-Disposition", disposition)], raw
+        if method == "GET":
+            return self._json(200, status_for(runtime, user))
+        if method != "POST":
+            return self._json(405, {"detail": "That action is not available."})
+        try:
+            payload = json.loads(body.decode() or "{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"detail": "That request was not understood."})
+        if not isinstance(payload, dict):
+            return self._json(400, {"detail": "That request was not understood."})
+        action = str(payload.get("action") or "")
+        try:
+            if action == "office":
+                result = create_office(
+                    runtime,
+                    self._catalog(),
+                    self._policy(),
+                    user,
+                    str(payload.get("kind") or ""),
+                    str(payload.get("title") or ""),
+                    str(payload.get("body") or ""),
+                    list(payload.get("source_ids") or []),
+                    self.clock(),
+                )
+                self._audit(
+                    "copilot.office",
+                    {"user": email, "kind": result["kind"], "file_id": result["id"], "skipped": len(result["skipped"]), "outcome": "ok"},
+                )
+            elif action == "meeting":
+                result = create_meeting(
+                    runtime,
+                    user,
+                    str(payload.get("name") or ""),
+                    str(payload.get("content_b64") or ""),
+                    str(payload.get("transcript") or ""),
+                    self.clock(),
+                )
+                self._audit("copilot.meeting", {"user": email, "file_id": result["id"], "outcome": "ok", "diarization": result["diarization"]})
+            elif action == "mail":
+                result = mail_help(
+                    runtime,
+                    user,
+                    str(payload.get("mail_action") or ""),
+                    str(payload.get("mailbox") or email),
+                    payload.get("messages") if isinstance(payload.get("messages"), list) else [],
+                    payload.get("draft") if isinstance(payload.get("draft"), dict) else {},
+                    payload.get("events") if isinstance(payload.get("events"), list) else [],
+                    self.clock(),
+                    int(payload.get("duration_minutes") or 30),
+                )
+                self._audit(
+                    "copilot.mail",
+                    {"user": email, "mail_action": result.get("action"), "sent": False, "outlook_draft": result.get("outlook_draft", False), "outcome": "ok"},
+                )
+            elif action == "analysis":
+                result = analyze_sheet(
+                    runtime,
+                    user,
+                    str(payload.get("name") or ""),
+                    str(payload.get("content_b64") or ""),
+                    str(payload.get("question") or ""),
+                    bool(payload.get("show_code")),
+                    self.clock(),
+                )
+                self._audit("copilot.analysis", {"user": email, "file_id": result["id"], "outcome": "ok", "network": False})
+            else:
+                return self._json(400, {"detail": "That action is not available."})
+        except CopilotError as exc:
+            return self._json(400, {"detail": str(exc)})
+        except (TypeError, ValueError):
+            return self._json(400, {"detail": "That request was not understood."})
+        return self._json(200, result)
 
     def _skill_api(self, method: str, user: dict, body: bytes):
         email = str(user.get("email") or "")

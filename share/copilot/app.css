@@ -1,0 +1,38 @@
+body {
+  font-family: "Source Sans 3", "Segoe UI", sans-serif;
+  margin: 0;
+  background: #f4f7fb;
+  color: #142033;
+}
+main {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+label, textarea, input, select, button {
+  display: block;
+  width: 100%;
+  margin: 0.4rem 0 0.8rem;
+}
+textarea { min-height: 6rem; }
+button, .file-link {
+  width: auto;
+  background: #1f4b99;
+  color: #fff;
+  border: 0;
+  border-radius: 0.4rem;
+  padding: 0.5rem 0.8rem;
+  text-decoration: none;
+}
+.note { color: #445068; }
+section { margin: 1.5rem 0; }
+.check input { width: auto; display: inline-block; }
+pre {
+  white-space: pre-wrap;
+  background: #fff;
+  border: 1px solid #d5deea;
+  padding: 0.8rem;
+}
+@media (max-width: 640px) {
+  main { padding: 1rem; }
+}

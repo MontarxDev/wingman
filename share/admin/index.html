@@ -36,6 +36,7 @@
         <button type="button" data-page="access">Users and access</button>
         <button type="button" data-page="skills">Skills</button>
         <button type="button" data-page="connections">Connections</button>
+        <button type="button" data-page="copilot">Office and meetings</button>
         <button type="button" data-page="models">Models and engine</button>
         <button type="button" data-page="sources">Knowledge sources</button>
         <button type="button" data-page="documents">Documents</button>
@@ -232,6 +233,29 @@
         <button type="button" id="connection-save">Save connection</button>
         <h3 data-help="connections-disconnect">Connected accounts</h3>
         <div id="connections-list"></div>
+      </section>
+      <section id="page-copilot" data-page-panel="copilot" hidden>
+        <h2 data-help="copilot-save">Office, meetings, mail, and spreadsheets</h2>
+        <p class="note">These stay off until you enable them for a directory group. Files stay on this server. Mail is never sent.</p>
+        <p id="copilot-state" class="note"></p>
+        <label for="copilot-group">Directory group</label>
+        <input id="copilot-group" type="text" value="staff">
+        <label class="check" data-help="copilot-office"><input id="copilot-office" type="checkbox"> Office files (Word, Excel, PowerPoint, PDF)</label>
+        <label class="check" data-help="copilot-meetings"><input id="copilot-meetings" type="checkbox"> Meeting notes</label>
+        <label class="check" data-help="copilot-mail"><input id="copilot-mail" type="checkbox"> Mailbox help for each person's own account</label>
+        <label class="check" data-help="copilot-drafts"><input id="copilot-drafts" type="checkbox"> Save Outlook drafts. Mail.ReadWrite is only for drafts. Mail is never sent.</label>
+        <label class="check" data-help="copilot-analysis"><input id="copilot-analysis" type="checkbox"> Spreadsheet questions</label>
+        <button type="button" id="copilot-save">Save for this group</button>
+        <h3 data-help="copilot-template">Company template</h3>
+        <label for="copilot-template-kind">Template type</label>
+        <select id="copilot-template-kind">
+          <option value="docx">Word</option>
+          <option value="xlsx">Excel</option>
+          <option value="pptx">PowerPoint</option>
+        </select>
+        <label for="copilot-template-file">Template file</label>
+        <input id="copilot-template-file" type="file">
+        <button type="button" id="copilot-template-save">Upload template</button>
       </section>
       <section id="page-models" data-page-panel="models" hidden>
         <h2>Models and engine</h2>

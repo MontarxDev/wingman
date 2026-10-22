@@ -220,6 +220,20 @@ _TOPICS: tuple[Topic, ...] = (
         aliases=("outlook", "sharepoint", "microsoft-365"),
     ),
     Topic(
+        id="copilot",
+        title="Office files, meetings, mail, and spreadsheets",
+        what="People can ask for a Word, Excel, PowerPoint, or PDF file, a meeting transcript, help with their own mailbox, or an answer from a spreadsheet. The work stays on this server.",
+        when="Turn a feature on for one directory group after you have read the tradeoff. Leave it off when that work should stay in the original application.",
+        tip="Files are scanned before they are kept. Meeting audio is not sent away. Mail is never sent, and a draft is saved only when you opt in.",
+        more=(
+            "Office files use pinned python-docx, openpyxl, and python-pptx when those libraries are installed. A small local writer covers the slim chat image. "
+            "Meeting notes use the bundled faster-whisper engine. The base weights are not in this package and are not downloaded. Speaker labels are not available. "
+            "Mailbox help uses each person's own Microsoft 365 token. The default scopes stay read-only. Mail.ReadWrite is a separate opt-in and does not include send. "
+            "Spreadsheet questions run from a fixed script in the sandboxed code runner, which has no network. The script is shown when someone asks to see it."
+        ),
+        aliases=("office", "meetings", "spreadsheet"),
+    ),
+    Topic(
         id="docling",
         title="Docling",
         what="Docling reads office files so they can be searched: Word, PowerPoint, Excel, PDF, and many scans.",
@@ -863,6 +877,93 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
                 "The app registration is another secret to rotate.",
                 "Leave the group list blank or the tool is offered before you have decided who should have it.",
                 "Work and school accounts only. Personal Outlook.com is not supported.",
+            ),
+        ),
+        _opt(
+            "m365-drafts",
+            "Also save Outlook drafts",
+            (
+                "A reply can be saved as a draft in the signed-in person's own mailbox.",
+                "Mail.ReadWrite is requested only for that draft opt-in.",
+                "The draft is saved. LocalDesk never sends the message.",
+            ),
+            (
+                "The extra scope can create and edit drafts, so turn it on only for groups that asked.",
+                "A draft still sits in Outlook until the person sends it themselves.",
+                "Personal Outlook.com is not supported. This stays a work or school account.",
+            ),
+        ),
+    ),
+    "copilot": (
+        _opt(
+            "copilot-off",
+            "Leave office files, meetings, and spreadsheets off",
+            (
+                "Chat stays a conversation until you decide people should create files.",
+                "No meeting audio is stored until a group is allowed to upload it.",
+                "Mailbox text is not copied into a generated document by this feature.",
+            ),
+            (
+                "People will make the same files by hand in Word, Excel, or PowerPoint.",
+                "Meeting notes stay in whatever tool the office already uses.",
+                "A spreadsheet question means leaving the assistant and opening the file.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "copilot-office",
+            "Let a group create office files",
+            (
+                "A person can download a Word, Excel, PowerPoint, or PDF file from chat.",
+                "Text taken from the library is limited to documents that person's groups may see.",
+                "The file is virus-scanned and kept with that person's own files.",
+            ),
+            (
+                "A generated file can still contain sensitive text the person chose to include.",
+                "Company templates are optional and have to be uploaded by an administrator.",
+                "The slim chat image uses a small local writer until the pinned libraries are installed there.",
+            ),
+        ),
+        _opt(
+            "copilot-meetings",
+            "Let a group upload meeting recordings",
+            (
+                "Audio and video stay on this server and follow the chat retention window.",
+                "Speech to text is the local faster-whisper engine, with a GPU when one is present.",
+                "The page says the CPU is slower, and that figure is a planning estimate.",
+            ),
+            (
+                "The base model weights are not in the package and are not downloaded for you.",
+                "Speaker names are not labeled, because no trusted local diarization option is enabled.",
+                "A long recording on CPU can take several times the length of the meeting.",
+            ),
+        ),
+        _opt(
+            "copilot-mail",
+            "Let a group ask about their own mail",
+            (
+                "Inbox summaries and meeting times use the signed-in person's own mailbox.",
+                "One person cannot open another person's mail with this feature.",
+                "Nothing is sent. A draft stays a draft unless that person sends it in Outlook.",
+            ),
+            (
+                "Mailbox text can be copied into the local chat, so treat that log as sensitive.",
+                "Outlook drafts need a separate Mail.ReadWrite opt-in and still never send.",
+                "This process does not call Microsoft. The existing connector does, with that person's token.",
+            ),
+        ),
+        _opt(
+            "copilot-analysis",
+            "Let a group ask questions about a spreadsheet",
+            (
+                "A CSV or Excel file can be scanned, charted, and downloaded as a result.",
+                "The fixed script is what the sandboxed runner would run, and it has no network.",
+                "The person can ask to see the code before trusting the answer.",
+            ),
+            (
+                "This page answers from the file directly and does not start the container in a test.",
+                "Charts on this page are a simple local picture. The runner script draws the full chart.",
+                "A spreadsheet can hold private numbers, and the result file is kept for that person.",
             ),
         ),
     ),

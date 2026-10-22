@@ -28,6 +28,9 @@ SECRET_KEYS = (
 )
 
 MS365_SCOPES = "Mail.Read Calendars.Read Files.Read User.Read"
+MS365_DRAFT_SCOPES = "Mail.ReadWrite Calendars.Read Files.Read User.Read"
+# Exact tool names. send-mail and send-draft-message are intentionally absent.
+MS365_DRAFT_TOOLS = "^(list-mail-messages|get-mail-message|create-draft-email|list-calendar-events|find-meeting-times)$"
 
 
 def load_versions(path: Path) -> dict[str, str]:
@@ -366,7 +369,10 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     ms365_client = answers.get("ms365_client_id") or (answers.get("entra_client_id") if ms365_on else "")
     env["MS365_CLIENT_ID"] = ms365_client or ""
     env["MS365_TENANT_ID"] = answers.get("ms365_tenant_id") or (answers.get("entra_tenant_id") if ms365_on else "") or ""
-    env["MS365_SCOPES"] = versions.get("MS365_SCOPES", MS365_SCOPES)
+    drafts = bool(answers.get("m365_drafts")) and ms365_on
+    env["MS365_DRAFTS"] = "true" if drafts else "false"
+    env["MS365_SCOPES"] = MS365_DRAFT_SCOPES if drafts else versions.get("MS365_SCOPES", MS365_SCOPES)
+    env["MS365_ENABLED_TOOLS"] = MS365_DRAFT_TOOLS if drafts else ""
     env["MS365_PUBLIC_URL"] = f"{webui_url}/m365" if ms365_on else ""
     mcp_grants: list[dict] = []
     mcp = []
@@ -381,7 +387,11 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
                 "info": {
                     "id": "ms365",
                     "name": "Microsoft 365",
-                    "description": "Read-only Outlook, calendar, and files for the signed-in work or school account. Personal Outlook.com is not supported.",
+                    "description": (
+                        "Saves Outlook drafts for the signed-in work or school account and never sends them. Mail.ReadWrite is only the draft opt-in. Personal Outlook.com is not supported."
+                        if drafts
+                        else "Read-only Outlook, calendar, and files for the signed-in work or school account. Personal Outlook.com is not supported."
+                    ),
                     "oauth_client_id": env["MS365_CLIENT_ID"],
                     "oauth_client_secret": env["MS365_CLIENT_SECRET"],
                     "oauth_server_url": env["MS365_PUBLIC_URL"],

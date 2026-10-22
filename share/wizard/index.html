@@ -254,6 +254,7 @@
       <label class="check"><input id="m365-enabled" type="checkbox"> Let people read their own Outlook, calendar, and files</label>
       <p class="note">Work or school accounts only. Personal Outlook.com is not supported, and there is no device-code sign-in.</p>
       <p class="note">Read-only scopes: Mail.Read, Calendars.Read, Files.Read, User.Read. Each person approves their own account. One user cannot use another user's token. Leave the groups blank to keep the tool off until you grant it.</p>
+      <label class="check"><input id="m365-drafts" type="checkbox"> Also allow Outlook drafts for groups you enable later. Mail.ReadWrite is only for saving drafts. Mail is never sent.</label>
       <div class="row">
         <div><label for="m365-client">App client ID</label><input id="m365-client" spellcheck="false"></div>
         <div><label for="m365-tenant">Tenant ID</label><input id="m365-tenant" spellcheck="false"></div>
@@ -275,6 +276,8 @@
       <div class="guide" data-guide="n8n"></div>
       <label class="check"><input id="addon-laya" type="checkbox"> Laya (experimental). Off by default. It may only pick a knowledge base the person's groups already allow.</label>
       <div class="guide" data-guide="laya"></div>
+      <div class="guide" data-guide="copilot"></div>
+      <p class="note">Office files, meeting notes, mailbox help, and spreadsheet answers stay off until an administrator enables them for a group. Mail is never sent.</p>
       <div class="guide" data-guide="clamav"></div>
       <div class="guide" data-guide="restic"></div>
       <div class="guide" data-guide="kuma"></div>
@@ -615,6 +618,7 @@
         groups,
         model_groups: groups,
         m365: $("m365-enabled").checked,
+        m365_drafts: $("m365-drafts").checked,
         ms365_client_id: $("m365-client").value.trim(),
         ms365_tenant_id: $("m365-tenant").value.trim(),
         ms365_client_secret: $("m365-secret").value,
@@ -655,7 +659,7 @@
         ["Model", data.model],
         ["People at once", String(data.concurrent_users)],
         ["Groups", data.groups.join(", ")],
-        ["Microsoft 365", data.m365 ? "Read-only, per user" : "Off"],
+        ["Microsoft 365", data.m365 ? (data.m365_drafts ? "Read plus Outlook drafts, never sent" : "Read-only, per user") : "Off"],
         ["Add-ons", data.addons.length ? data.addons.join(", ") : "None"],
         ["Disk unlock", data.luks_unlock],
         ["Off-box logs", data.offbox],

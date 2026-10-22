@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LocalDesk office tools</title>
+  <link rel="stylesheet" href="/localdesk/copilot/app.css">
+</head>
+<body>
+  <main>
+    <h1>Office tools</h1>
+    <p>These tools stay on this server. A feature appears only when an administrator has enabled it for one of your groups. Mail is never sent.</p>
+    <p id="copilot-status" role="status"></p>
+    <section id="office-section">
+      <h2>Create a file</h2>
+      <form id="office-form">
+        <label for="office-kind">File type</label>
+        <select id="office-kind">
+          <option value="docx">Word</option>
+          <option value="xlsx">Excel</option>
+          <option value="pptx">PowerPoint</option>
+          <option value="pdf">PDF</option>
+        </select>
+        <label for="office-title">Title</label>
+        <input id="office-title" type="text" required>
+        <label for="office-body">What to put in the file</label>
+        <textarea id="office-body" required></textarea>
+        <label for="office-sources">Document ids you are allowed to include, one per line</label>
+        <textarea id="office-sources"></textarea>
+        <button type="submit">Create the file</button>
+      </form>
+    </section>
+    <section id="meeting-section">
+      <h2>Meeting notes</h2>
+      <p id="meeting-estimate" class="note"></p>
+      <p class="note">The recording stays here. Speaker names are not added. Transcription uses the local speech engine and does not download a model.</p>
+      <form id="meeting-form">
+        <label for="meeting-file">Audio or video file</label>
+        <input id="meeting-file" type="file" accept="audio/*,video/*">
+        <button type="button" id="meeting-record">Record in the browser</button>
+        <button type="button" id="meeting-stop" hidden>Stop recording</button>
+        <label for="meeting-transcript">Transcript, if you already have one</label>
+        <textarea id="meeting-transcript"></textarea>
+        <button type="submit">Save the recording</button>
+      </form>
+      <div id="meeting-result"></div>
+    </section>
+    <section id="mail-section">
+      <h2>Mailbox help</h2>
+      <form id="mail-form">
+        <label for="mail-action">What you need</label>
+        <select id="mail-action">
+          <option value="summarize">Summarize messages</option>
+          <option value="draft">Save a draft</option>
+          <option value="times">Find meeting times</option>
+        </select>
+        <label for="mail-subject">Subject</label>
+        <input id="mail-subject" type="text">
+        <label for="mail-body">Draft or message subjects, one per line</label>
+        <textarea id="mail-body"></textarea>
+        <button type="submit">Prepare it</button>
+      </form>
+      <p id="mail-result" class="note"></p>
+    </section>
+    <section id="analysis-section">
+      <h2>Spreadsheet question</h2>
+      <form id="analysis-form">
+        <label for="analysis-file">CSV or Excel file</label>
+        <input id="analysis-file" type="file" accept=".csv,.xlsx" required>
+        <label for="analysis-question">Question</label>
+        <input id="analysis-question" type="text" required>
+        <label class="check"><input id="analysis-code" type="checkbox"> Show the code</label>
+        <button type="submit">Answer</button>
+      </form>
+      <p id="analysis-answer"></p>
+      <pre id="analysis-code-view" hidden></pre>
+    </section>
+    <h2>Your files</h2>
+    <div id="copilot-files"></div>
+  </main>
+  <script src="/localdesk/copilot/app.js"></script>
+</body>
+</html>

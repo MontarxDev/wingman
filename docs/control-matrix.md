@@ -96,6 +96,19 @@ The 0.2.4 package was installed on Linux Mint 22.3 with an RTX 3080 (10 GB). The
 | Installer end to end in CI | built | GitHub Actions runs the unit tests, builds the `.deb`, and runs the installer with the small E2E model. | `.github/workflows/ci.yml`, `tests/e2e_deb.sh` |
 | Outside app connections | built | A person stores their own token for a catalog MCP server. The token is encrypted. The default is read only. A write needs the words ALLOW WRITE. The module does not open a socket and does not add the server to the chat tool list. | `tests/test_connections.py` |
 
+## Copilot-style tools 0.2.10
+
+Office files, meeting notes, mailbox help, and spreadsheet questions. No new container. The chat image does not gain a network client for these features. Microsoft 365 traffic stays on the existing connector and only with the signed-in person's token.
+
+| Control | Status | What it does | Test |
+| --- | --- | --- | --- |
+| Office files | built | Word, Excel, PowerPoint, and PDF are written on the server, scanned, and downloaded by the owner. Library text is included only when that person may see the document. | `tests/test_copilot.py` |
+| Company templates | built | An administrator can upload one template per group and file type. It is scanned. Saving needs a fresh authenticator code and the word SAVE. | `tests/test_copilot.py` |
+| Meeting notes | built | Audio and video stay local. The plan names faster-whisper, a planning estimate for GPU or CPU, and no speaker labels. Weights are not downloaded. | `tests/test_copilot.py` |
+| Mailbox help | built | Summaries, drafts, and meeting times use the signed-in mailbox only. Send is refused. Drafts are local until the admin opts in, and even then this process does not call Graph and does not send. | `tests/test_copilot.py` |
+| Spreadsheet questions | built | A fixed script uses the pinned analysis imports and no network. The code is returned when asked. The container is not started here. | `tests/test_copilot.py` |
+| Group toggles | built | Office, meetings, mail, and analysis default off. The group name is case sensitive. Auditors can read the policy. Helpdesk cannot save it. | `tests/test_copilot.py` |
+
 ## Still true after 0.2.6
 
 - LDAP, Microsoft Graph, a live WebSocket, restic, LUKS, and OpenSCAP are not executed on the machine that runs the unit tests.

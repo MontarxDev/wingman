@@ -850,6 +850,112 @@ ADMIN_HELP: tuple[Help, ...] = (
             "An auditor can see that a connection existed but cannot remove it.",
         ),
     ),
+    _help(
+        "copilot-office",
+        "Office files for one group",
+        "Lets that group create a Word, Excel, PowerPoint, or PDF file from chat. The file is scanned and kept for that person.",
+        (
+            "The file is built on this server and downloaded from chat.",
+            "Text from the library is included only when that person may already see it.",
+            "A company template can be used when you have uploaded one for the group.",
+        ),
+        (
+            "A generated file can still contain private text the person typed.",
+            "The slim chat image uses a small local writer until the pinned libraries are installed.",
+            "Leave this off for groups that should not create files.",
+        ),
+    ),
+    _help(
+        "copilot-meetings",
+        "Meeting notes for one group",
+        "Lets that group upload audio or video. Transcription uses the local faster-whisper engine and stays on this server.",
+        (
+            "The recording follows the same retention window as chat.",
+            "A GPU is used when the server has one. CPU is the fallback.",
+            "The speed line is a planning estimate, not a measured benchmark.",
+        ),
+        (
+            "The base weights are not in the package and are not downloaded.",
+            "Speaker labels are not added. No trusted local diarization option is enabled.",
+            "A long recording on CPU can take several times the meeting length.",
+        ),
+    ),
+    _help(
+        "copilot-mail",
+        "Mailbox help for one group",
+        "Lets that group summarize mail they already have, find meeting times, and prepare a reply. Each person uses their own mailbox.",
+        (
+            "One person cannot open another person's mailbox.",
+            "Summaries and times are calculated here from data already supplied.",
+            "This page does not send mail and does not call Microsoft by itself.",
+        ),
+        (
+            "Mailbox text can land in the local chat log.",
+            "The real mailbox read still depends on the Microsoft 365 connector and that person's token.",
+            "Leave this off when inboxes must stay out of the assistant.",
+        ),
+    ),
+    _help(
+        "copilot-drafts",
+        "Outlook drafts",
+        "Opts the server into Mail.ReadWrite so a reply can be saved as an Outlook draft. Mail is never sent.",
+        (
+            "The draft is saved. LocalDesk does not send, reply-send, or forward.",
+            "Mail.ReadWrite is explained as the draft opt-in and is not the default.",
+            "The container allow-list can include create-draft-email and excludes send.",
+        ),
+        (
+            "The scope can create and edit drafts, so turn it on only when a group asked.",
+            "The scope change applies the next time the Microsoft 365 container starts.",
+            "Personal Outlook.com is not supported. This stays a work or school account.",
+        ),
+    ),
+    _help(
+        "copilot-analysis",
+        "Spreadsheet questions for one group",
+        "Lets that group upload a CSV or Excel file, ask a question, and download a result and a chart.",
+        (
+            "The fixed script has no network and uses the pinned analysis libraries.",
+            "The code is shown when the person asks to see it.",
+            "The upload is virus-scanned before the answer is kept.",
+        ),
+        (
+            "This console does not start the code-runner container.",
+            "The chart on the page is a simple local picture of the numbers.",
+            "A spreadsheet can hold private numbers, so keep the group list small.",
+        ),
+    ),
+    _help(
+        "copilot-save",
+        "Save the group choice",
+        "Stores which features that directory group may use. You type SAVE and enter a current authenticator code.",
+        (
+            "Features stay off until you enable them for a named group.",
+            "The group name is matched exactly, including capital letters.",
+            "An auditor can read the choice and cannot change it.",
+        ),
+        (
+            "Helpdesk cannot turn these features on.",
+            "A wrong group name enables nobody, because matching is case sensitive.",
+            "You must type SAVE.",
+        ),
+        recommended=True,
+    ),
+    _help(
+        "copilot-template",
+        "Upload a company template",
+        "Stores a Word, Excel, or PowerPoint template for one group. It is scanned before it is kept.",
+        (
+            "Generated files of that type can start from the company layout.",
+            "The template is kept for that group only.",
+            "The virus scan runs before the file is accepted.",
+        ),
+        (
+            "A template can contain company text, so upload only a file you trust.",
+            "Opening a template needs the pinned office library in the chat process.",
+            "You must type SAVE and enter a current authenticator code.",
+        ),
+    ),
 )
 
 
