@@ -6,25 +6,39 @@ if [[ "${1:-}" != "purge" ]]; then
   exit 0
 fi
 
+units=(
+  wingman-security.service
+  wingman-security.timer
+  wingman-egress.service
+  wingman-egress.timer
+  wingman-job@.service
+  wingman-admin-agent.service
+  wingman-sources.service
+  wingman-sources.timer
+  wingman-freshness.timer
+  wingman-identity.timer
+  wingman-retention.timer
+  wingman-restore.timer
+  wingman-advisory.timer
+  wingman-backup.timer
+  wingman-reboot.timer
+  localdesk-job@.service
+  wingman-setup.service
+  wingman-admin-agent.service
+  localdesk-setup.service
+  localdesk-admin-agent.service
+)
+
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl disable --now \
-    wingman-setup.service \
-    wingman-admin-agent.service \
-    wingman-security.timer \
-    wingman-security.service \
-    wingman-egress.timer \
-    wingman-egress.service \
-    wingman-sources.timer \
-    wingman-sources.service \
-    wingman-freshness.timer \
-    wingman-identity.timer \
-    wingman-retention.timer \
-    wingman-restore.timer \
-    wingman-advisory.timer \
-    wingman-backup.timer \
-    wingman-reboot.timer \
-    localdesk-setup.service \
-    localdesk-admin-agent.service \
-    || true
+  systemctl disable --now "${units[@]}" || true
+fi
+
+for unit in "${units[@]}"; do
+  rm -f "/etc/systemd/system/${unit}"
+done
+
+rm -rf /opt/localdesk /opt/wingman /srv/localdesk /srv/wingman /etc/localdesk /etc/wingman
+
+if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
 fi

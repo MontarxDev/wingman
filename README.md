@@ -10,14 +10,14 @@ Two installers share one setup program (`lib/setup.py`):
 
 ## Quick start
 
-Download `wingman_1.0.0-rc3_amd64.deb` and `SHA256SUMS` from the GitHub Release, check the hash, and install:
+Download `wingman_1.0.0-rc4_amd64.deb` and `SHA256SUMS` from the GitHub Release, check the hash, and install:
 
 ```bash
 sha256sum -c SHA256SUMS
-sudo apt install ./wingman_1.0.0-rc3_amd64.deb
+sudo apt install ./wingman_1.0.0-rc4_amd64.deb
 ```
 
-A token that can read release assets can download the same file. See `docs/QUICKSTART.md`. After this branch is merged, `https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh` is the script on `main`. That address returns 404 while the repository is private. The Release asset stays the install to use. GitHub Releases attaches `wingman_<version>_amd64.deb` when a `v*` tag is pushed. You can also build that file with `bash packaging/build-deb.sh` and install `wingman_1.0.0-rc3_amd64.deb`.
+A token that can read release assets can download the same file. See `docs/QUICKSTART.md`. After this branch is merged, `https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh` is the script on `main`. That address returns 404 while the repository is private. The Release asset stays the install to use. GitHub Releases attaches `wingman_<version>_amd64.deb` when a `v*` tag is pushed. You can also build that file with `bash packaging/build-deb.sh` and install `wingman_1.0.0-rc4_amd64.deb`.
 
 The package prints a one-time setup code and this line:
 

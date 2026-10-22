@@ -109,6 +109,8 @@ def cmd_install(args) -> None:
         raw = prompt_answers()
     if getattr(args, "pull_only", False):
         raw["pull_only"] = True
+    if getattr(args, "reset_volumes", False):
+        raw["reset_volumes"] = True
     from lib.progress import InstallLog
 
     tracker = InstallLog(path=setup.STATE / "install.log", echo=print, tty=sys.stderr)
@@ -764,13 +766,16 @@ def cmd_uninstall(args) -> None:
     except SystemExit:
         pass
     if args.purge:
-        subprocess.run(["docker", "volume", "ls", "-q", "--filter", "name=localdesk_"], check=False)
-        print("Volumes were not deleted automatically. Remove localdesk_* volumes with docker volume rm if you are sure.")
-        for place in (Path("/etc/wingman"), Path("/etc/localdesk")):
-            if place.is_symlink():
-                place.unlink()
-            elif place.exists():
-                shutil.rmtree(place)
+        from lib.units import remove_purge_files
+        from lib.volumes import kept_volume_message, list_kept_volumes
+
+        try:
+            names = list_kept_volumes()
+        except OSError:
+            names = []
+        print(kept_volume_message(names))
+        remove_purge_files("/")
+        subprocess.run(["systemctl", "daemon-reload"], check=False)
     print("Wingman services stopped.")
 
 
@@ -783,6 +788,11 @@ def main() -> None:
         "--pull-only",
         action="store_true",
         help="Download container images and Ollama models, then stop so setup can be finished later.",
+    )
+    install.add_argument(
+        "--reset-volumes",
+        action="store_true",
+        help="Delete leftover localdesk_* and wingman_* Docker volumes and start with an empty database.",
     )
     install.set_defaults(func=cmd_install)
     mfa = sub.add_parser("mfa")

@@ -1,0 +1,11 @@
+#!/bin/sh
+# gVisor does not provide nftables. The image "iptables" command is the nft
+# frontend and exits with "Failed to initialize nft", which stops the
+# entrypoint before it can deny outbound traffic. This file is mounted over
+# that command and calls the legacy binary already in the image.
+# OPEN_TERMINAL_ALLOWED_DOMAINS remains set, including when it is empty.
+if [ -x /usr/sbin/iptables-legacy ]; then
+  exec /usr/sbin/iptables-legacy "$@"
+fi
+echo "iptables-legacy is not in this image" >&2
+exit 1

@@ -2,8 +2,9 @@
 
 Environment reads prefer WINGMAN_*. LOCALDESK_* still works and warns once.
 migrate() moves the on-disk trees, keeps every byte, and rewrites path strings
-and environment keys in configuration. It does not rename the Postgres role,
-the Docker Compose project, or stored organization names.
+and environment keys in configuration and env files. It does not rewrite
+program files, and it does not rename the Postgres role, the Docker Compose
+project, or stored organization names.
 """
 
 from __future__ import annotations
@@ -75,6 +76,12 @@ _SKIP_SUFFIXES = {
     ".so",
     ".pyc",
 }
+
+# migrate() used to rewrite every text file under the destination, including
+# Wingman's own Python. That rewrote the legacy-key detectors, and the alias
+# reader then skipped the real WINGMAN_* keys. Only these files are configuration.
+_CONFIG_NAMES = {"env", ".env", "caddyfile", "environment"}
+_CONFIG_SUFFIXES = {".service", ".timer", ".socket", ".mount", ".conf", ".env"}
 
 _warned: set[str] = set()
 
@@ -340,12 +347,22 @@ def _rewrite_tree(root: Path) -> None:
             _rewrite_file(current / name)
 
 
+def _is_config_file(path: Path) -> bool:
+    """Env files and systemd units. Program files (.py, .sh, .js, .html) are not."""
+    name = path.name.lower()
+    if name in _CONFIG_NAMES or name.startswith(".env"):
+        return True
+    return path.suffix.lower() in _CONFIG_SUFFIXES
+
+
 def _rewritable(path: Path) -> bool:
     if path.is_symlink() or not path.is_file():
         return False
     if ".localdesk-migrated" in path.name:
         return False
-    return path.suffix.lower() not in _SKIP_SUFFIXES
+    if path.suffix.lower() in _SKIP_SUFFIXES:
+        return False
+    return _is_config_file(path)
 
 
 def _rewrite_file(path: Path) -> None:

@@ -431,6 +431,8 @@
       <h2>Review</h2>
       <div class="guide" data-guide="review"></div>
       <dl id="review"></dl>
+      <label class="check"><input type="checkbox" id="reset-volumes"> Delete existing localdesk_* and wingman_* Docker volumes and start empty. This removes the previous database and chats.</label>
+      <p class="note" id="volume-note">If Docker volumes from an earlier install are still present, they keep the previous database password. Leave this unchecked to reuse a saved password. Install stops if that password is gone, instead of inventing a new one. Checking reset deletes localdesk_* and wingman_* volumes.</p>
       <h3 class="quiet">Security checks</h3>
       <p class="note" id="security-note">Image scans and advisory notes appear here after the first weekly check.</p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button id="install" type="button">Install</button></div>
@@ -736,7 +738,8 @@
         session_hours: picked("session-hours") || "8",
         idle_minutes: picked("idle-minutes") || "60",
         grace_minutes: picked("grace-minutes") || "15",
-        branding: collectBrand()
+        branding: collectBrand(),
+        reset_volumes: $("reset-volumes").checked
       };
     }
 
@@ -874,7 +877,8 @@
         ["Audit retention", data.audit_retention_years + " years"],
         ["Alerts", data.alert_channel === "smtp" ? "Email via " + (data.smtp_host || "a relay") : data.alert_channel],
         ["Auto reboot", data.auto_reboot],
-        ["Certificate", data.tls_source]
+        ["Certificate", data.tls_source],
+        ["Existing volumes", data.reset_volumes ? "Delete localdesk_* and wingman_* volumes and start empty" : "Keep volumes and reuse the saved database password"]
       ];
       const root = $("review");
       root.replaceChildren();
@@ -887,12 +891,23 @@
       });
     }
 
+    function loadVolumeNote() {
+      api("/api/volumes").then((payload) => {
+        if (payload.volumes && payload.volumes.length && payload.message) {
+          $("volume-note").textContent = payload.message;
+        }
+      }).catch(() => {});
+    }
+
     function go(next) {
       if (next > index && !validate(steps[index])) return;
       index = next;
       paintSteps();
       if (steps[index] === "branding") paintBrand();
-      if (steps[index] === "review") review();
+      if (steps[index] === "review") {
+        review();
+        loadVolumeNote();
+      }
       show("step-" + steps[index]);
       const heading = document.querySelector("#step-" + steps[index] + " h2");
       if (heading) {

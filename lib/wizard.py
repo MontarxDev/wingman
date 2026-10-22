@@ -24,9 +24,14 @@ STATE_DIR = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
 
 
 def stop_setup_listener(server=None, run=None, leave=None) -> None:
-    """Stop the setup service and leave the process. Tests pass leave so this does not exit the suite."""
+    """Disable the setup unit and leave the process. Tests pass leave so this does not exit the suite.
+
+    ``systemctl disable --now`` from inside this service waits for the process
+    to exit, and the process would wait for systemctl, so port 8790 stayed
+    open. Disable the unit for the next start, then close the socket and exit.
+    """
     runner = run or subprocess.run
-    runner(["systemctl", "disable", "--now", "wingman-setup.service"], check=False, capture_output=True)
+    runner(["systemctl", "disable", "wingman-setup.service"], check=False, capture_output=True)
     if leave is None:
         try:
             delay = float(env_get("WINGMAN_SETUP_EXIT_DELAY", "2"))
@@ -143,6 +148,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/progress":
             with self.server.state.lock:
                 self._json(200, self.server.state.progress)
+            return
+        if path == "/api/volumes":
+            from lib.volumes import list_kept_volumes, volume_reset_message
+
+            try:
+                names = list_kept_volumes()
+            except OSError:
+                names = []
+            self._json(
+                200,
+                {
+                    "volumes": names,
+                    "message": volume_reset_message(names) if names else "",
+                },
+            )
             return
         self._json(404, {"error": "not found"})
 

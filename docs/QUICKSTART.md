@@ -1,6 +1,6 @@
 # Wingman quick start
 
-One page for the IT administrator installing release candidate **1.0.0-rc3** on the office server. Staff instructions are in `docs/USER.md`. Limits, hardware, and the directory work your Microsoft 365 or Active Directory admin must do are in `docs/HANDOFF.md`.
+One page for the IT administrator installing release candidate **1.0.0-rc4** on the office server. Staff instructions are in `docs/USER.md`. Limits, hardware, and the directory work your Microsoft 365 or Active Directory admin must do are in `docs/HANDOFF.md`.
 
 ## What you need
 
@@ -8,13 +8,13 @@ An Ubuntu 24.04 server, or a derivative whose `ID_LIKE` contains `ubuntu` and wh
 
 ## Install this candidate
 
-The GitHub repository is private. `curl` of `install.sh` from `main` returns 404 until you are signed in, and that script is not the supported install. Download `wingman_1.0.0-rc3_amd64.deb` and `SHA256SUMS` from the GitHub Release for this version. Release assets are the download. Actions artifacts are not, and that storage quota is already exhausted.
+The GitHub repository is private. `curl` of `install.sh` from `main` returns 404 until you are signed in, and that script is not the supported install. Download `wingman_1.0.0-rc4_amd64.deb` and `SHA256SUMS` from the GitHub Release for this version. Release assets are the download. Actions artifacts are not, and that storage quota is already exhausted.
 
 On the Release page, while signed in to GitHub, save both files. Then:
 
 ```bash
 sha256sum -c SHA256SUMS
-sudo apt install ./wingman_1.0.0-rc3_amd64.deb
+sudo apt install ./wingman_1.0.0-rc4_amd64.deb
 ```
 
 A fine-grained token that can read this repository's releases can download the same asset without a browser. Use the asset API URL from the Release (it looks like `https://api.github.com/repos/MontarxDev/wingman/releases/assets/<id>`):
@@ -23,11 +23,11 @@ A fine-grained token that can read this repository's releases can download the s
 curl -L \
   -H "Authorization: Bearer $GITHUB_TOKEN" \
   -H "Accept: application/octet-stream" \
-  -o wingman_1.0.0-rc3_amd64.deb \
+  -o wingman_1.0.0-rc4_amd64.deb \
   "https://api.github.com/repos/MontarxDev/wingman/releases/assets/ASSET_ID"
 ```
 
-If you already have the `.deb` on disk, `sudo bash install.sh --deb ./wingman_1.0.0-rc3_amd64.deb` installs that file and does not clone the repository.
+If you already have the `.deb` on disk, `sudo bash install.sh --deb ./wingman_1.0.0-rc4_amd64.deb` installs that file and does not clone the repository.
 
 The one-liner on `main` learns `--version` only after this candidate is merged. Until then, this branch's script is only a fallback for someone who already has a clone:
 
@@ -52,6 +52,8 @@ Then open `http://127.0.0.1:8790/setup` in the browser on your laptop and enter 
 5. Install. The page shows the current step and download progress. The log file does not contain the progress bars.
 
 When install finishes, the wizard leaves port 8790. It does not keep listening. Chat is at `http://<server-ip>` (or `https://<your-domain>`). The sign-in page asks for email, password, and the 6-digit authenticator code.
+
+If this machine already has `localdesk_*` or `wingman_*` Docker volumes from an earlier install, the review step lists them. Leave the reset box unchecked to reuse the saved database password. Check it only when you mean to delete those volumes and start empty. If the password file is already gone, install stops until you make that choice.
 
 The break-glass password is in `/etc/wingman/admin-credentials`. The break-glass authenticator secret is in `/etc/wingman/secrets/breakglass.totp`. Read either file on the server with `sudo` and do not paste it into chat, email, or a log. Everyday staff should use the directory.
 

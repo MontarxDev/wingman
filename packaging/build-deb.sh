@@ -65,11 +65,61 @@ Description: Private local AI server
  Docker is installed on first setup. Knowledge bases stay on this machine.
 EOF
 
+# Checkout and tar both apply umask, so 022 and 0002 used to hash differently.
+# Force directories to 0755, scripts to 0755, and every other file to 0644.
+normalize_modes() {
+  local root="$1"
+  local path meta rel mode target script
+  while IFS= read -r -d '' path; do
+    if [[ -L "${path}" ]]; then
+      continue
+    fi
+    if [[ -d "${path}" ]]; then
+      chmod 0755 "${path}"
+      continue
+    fi
+    if [[ -f "${path}" ]]; then
+      chmod 0644 "${path}"
+      if [[ "$(head -c 2 "${path}")" == "#!" ]]; then
+        chmod 0755 "${path}"
+      fi
+    fi
+  done < <(find "${root}" -print0 | LC_ALL=C sort -z)
+  if command -v git >/dev/null 2>&1 && git -C "${ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    while IFS=$'\t' read -r meta rel || [[ -n "${meta}" ]]; do
+      [[ -z "${rel}" ]] && continue
+      mode="${meta%% *}"
+      if [[ "${mode}" != "100755" ]]; then
+        continue
+      fi
+      target="${root}/opt/wingman/${rel}"
+      if [[ -f "${target}" && ! -L "${target}" ]]; then
+        chmod 0755 "${target}"
+      fi
+    done < <(git -C "${ROOT}" ls-files -s)
+  fi
+  for script in \
+    "${root}/DEBIAN/postinst" \
+    "${root}/DEBIAN/prerm" \
+    "${root}/DEBIAN/postrm" \
+    "${root}/usr/bin/wingman" \
+    "${root}/usr/bin/localdesk"
+  do
+    if [[ -f "${script}" ]]; then
+      chmod 0755 "${script}"
+    fi
+  done
+  if [[ -f "${root}/DEBIAN/control" ]]; then
+    chmod 0644 "${root}/DEBIAN/control"
+  fi
+}
+
 clamp_mtime() {
   find "$1" -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' path; do
     touch -h -d "@${SOURCE_DATE_EPOCH}" "${path}" 2>/dev/null || touch -d "@${SOURCE_DATE_EPOCH}" "${path}"
   done
 }
+normalize_modes "${PKG}"
 clamp_mtime "${PKG}"
 
 mkdir -p "${ROOT}/dist"

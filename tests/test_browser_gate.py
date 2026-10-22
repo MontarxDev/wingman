@@ -113,6 +113,10 @@ class BrowserGateTests(unittest.TestCase):
                 page.locator('input[name="alerts"][value="smtp"]').check()
                 page.locator("#smtp-security").select_option("none")
                 self.assertEqual(page.locator("#smtp-security").input_value(), "none")
+                page.evaluate("document.getElementById('step-review').hidden = false")
+                page.locator("#reset-volumes").check()
+                self.assertTrue(page.locator("#reset-volumes").is_checked())
+                self.assertIn("wingman_*", page.locator("#volume-note").inner_text())
                 browser.close()
         finally:
             front.shutdown()

@@ -526,7 +526,10 @@ def _write_htpasswd(env: dict) -> None:
         raise RuntimeError("Could not hash the admin password for the local admin gate.")
     path = STATE / "oauth2.htpasswd"
     path.write_text(f"{email}:{completed.stdout.decode().strip()}\n")
-    path.chmod(0o600)
+    # oauth2-proxy runs as a non-root user and reads this mount. Mode 0644 is
+    # required inside the container. /etc/wingman stays mode 0750, so other
+    # accounts on the host still cannot open the file.
+    path.chmod(0o644)
 
 
 def _write_secrets(env: dict) -> None:
@@ -659,6 +662,13 @@ def _apply(raw: dict, log=log_print) -> dict:
         cert.write_text("")
     cert.chmod(0o600)
     existing = parse_env((STATE / "env").read_text()) if (STATE / "env").exists() else {}
+    from lib.volumes import list_kept_volumes, reconcile_database
+
+    try:
+        volumes = list_kept_volumes()
+    except OSError:
+        volumes = []
+    existing = reconcile_database(existing, volumes, answers.get("reset_volumes"))
     versions = load_versions(VERSIONS)
     if not answers.get("domain") and not answers.get("webui_url"):
         answers["webui_url"] = f"http://{lan_ip()}"
