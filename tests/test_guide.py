@@ -10,7 +10,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.cli import cmd_help
-from lib.guide import TOPICS, find_topic, render_index, render_topic
+from lib.guide import TOPICS, all_options, find_topic, render_index, render_topic
+from lib.models import CATALOG
 
 ROOT = Path(__file__).resolve().parents[1]
 WIZARD = ROOT / "share" / "wizard" / "index.html"
@@ -112,6 +113,16 @@ class GuideTests(unittest.TestCase):
         self.assertIn("When to pick it", text)
         self.assertIn("Tip", text)
         self.assertIn("Learn more", text)
+        self.assertIn("Pros", text)
+        self.assertIn("Cons", text)
+        engine = render_topic("engine")
+        self.assertIn("Recommended for most", engine)
+        self.assertIn("Ollama", engine)
+        self.assertIn("vLLM", engine)
+        model = render_topic("qwen2.5:7b")
+        self.assertIn("Pros", model)
+        self.assertIn("Cons", model)
+        self.assertIn("Recommended for most", model)
         index = render_index()
         self.assertIn("localdesk help <topic>", index)
         self.assertIn("docling", index)
@@ -140,3 +151,28 @@ class GuideTests(unittest.TestCase):
         self.assertIn("fillGuides", html)
         self.assertIn("paintRejected", html)
         self.assertNotIn("innerHTML", html)
+        self.assertIn('id="model-tradeoff"', html)
+        self.assertIn("tradeoffCard", html)
+
+    def test_every_option_has_pros_and_cons(self):
+        options = all_options()
+        self.assertGreater(len(options), 20)
+        ids = [option.id for option in options]
+        self.assertEqual(len(ids), len(set(ids)))
+        for option in options:
+            self.assertGreaterEqual(len(option.pros), 2, option.id)
+            self.assertLessEqual(len(option.pros), 4, option.id)
+            self.assertGreaterEqual(len(option.cons), 2, option.id)
+            self.assertLessEqual(len(option.cons), 4, option.id)
+            for line in option.pros + option.cons:
+                self.assertTrue(line.strip(), option.id)
+                self.assertGreater(len(line.split()), 3, option.id)
+        catalog_ids = {candidate.id for candidate in CATALOG}
+        self.assertTrue(catalog_ids <= set(ids))
+        for topic in TOPICS:
+            if topic.id == "model-picker":
+                continue
+            self.assertTrue(topic.options, topic.id)
+        self.assertIn("Recommended for most", render_topic("entra"))
+        self.assertIn("Pros", render_topic("clamav"))
+        self.assertIn("Cons", render_topic("restic"))

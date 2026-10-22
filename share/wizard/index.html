@@ -85,8 +85,18 @@
     .guide strong { font-weight: 700; }
     .guide details summary { cursor: pointer; color: var(--accent-2); font-weight: 650; margin-top: 0.35rem; }
     .guide details p { margin-top: 0.35rem; }
+    .option-card { margin-top: 0.75rem; padding-top: 0.45rem; border-top: 1px solid var(--line); }
+    .option-card > p { margin-bottom: 0.35rem; }
+    .badge {
+      display: inline-block; margin-left: 0.45rem; padding: 0.05rem 0.5rem;
+      border-radius: 999px; background: var(--ok); color: white;
+      font-size: 0.75rem; font-weight: 700; vertical-align: middle;
+    }
+    .tradeoffs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+    .tradeoffs h4 { margin: 0 0 0.2rem; font-size: 0.92rem; }
+    .tradeoffs ul { margin: 0; padding-left: 1.1rem; }
     h3.quiet { font-size: 1rem; margin: 0.8rem 0 0.2rem; }
-    @media (max-width: 700px) { .row, dl, .stat { grid-template-columns: 1fr; } }
+    @media (max-width: 700px) { .row, dl, .stat, .tradeoffs { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -143,6 +153,7 @@
         <option value="qwen2.5:0.5b">qwen2.5:0.5b — small, for CPU or a test</option>
       </select>
       <p class="note" id="model-note"></p>
+      <div id="model-tradeoff" class="guide" hidden></div>
       <div class="guide" data-guide="model-picker"></div>
       <div class="guide" data-guide="reranker"></div>
       <ul id="alternatives" class="alts"></ul>
@@ -328,6 +339,7 @@
       if (!rows.length) {
         $("model-note").textContent = note || "No model fits this choice.";
         $("alternatives").replaceChildren();
+        paintModelTradeoff();
         return;
       }
       rows.forEach((choice) => {
@@ -343,9 +355,58 @@
       list.replaceChildren();
       (alternatives || []).forEach((item) => {
         const li = document.createElement("li");
-        li.textContent = (item.label || item.id) + " — " + (item.why || "");
+        li.append(document.createTextNode((item.label || item.id) + " — " + (item.why || "")));
+        if (item.pros && item.pros.length) li.append(tradeoffCard(item));
         list.append(li);
       });
+      paintModelTradeoff();
+    }
+
+    function bulletColumn(label, items) {
+      const wrap = document.createElement("div");
+      const heading = document.createElement("h4");
+      heading.textContent = label;
+      const list = document.createElement("ul");
+      (items || []).forEach((item) => {
+        const li = document.createElement("li");
+        li.textContent = item;
+        list.append(li);
+      });
+      wrap.append(heading, list);
+      return wrap;
+    }
+
+    function tradeoffCard(option) {
+      const card = document.createElement("div");
+      card.className = "option-card";
+      const heading = document.createElement("p");
+      const strong = document.createElement("strong");
+      strong.textContent = option.title || option.label || option.id || "";
+      heading.append(strong);
+      if (option.recommended || option.recommended_for_most) {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = "Recommended for most";
+        heading.append(badge);
+      }
+      const grid = document.createElement("div");
+      grid.className = "tradeoffs";
+      grid.append(bulletColumn("Pros", option.pros), bulletColumn("Cons", option.cons));
+      card.append(heading, grid);
+      return card;
+    }
+
+    function paintModelTradeoff() {
+      const box = $("model-tradeoff");
+      if (!box) return;
+      const selected = modelChoices.find((item) => item.id === $("model").value);
+      box.replaceChildren();
+      if (!selected || !selected.pros || !selected.pros.length) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
+      box.append(tradeoffCard(selected));
     }
 
     function applyHardware(hardware) {
@@ -384,14 +445,16 @@
         box.append(labeledLine("What is this?", topic.what));
         box.append(labeledLine("When to pick it", topic.when));
         box.append(labeledLine("Tip", topic.tip));
-        if (!topic.more) return;
-        const details = document.createElement("details");
-        const summary = document.createElement("summary");
-        summary.textContent = "Learn more";
-        const more = document.createElement("p");
-        more.textContent = topic.more;
-        details.append(summary, more);
-        box.append(details);
+        if (topic.more) {
+          const details = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent = "Learn more";
+          const more = document.createElement("p");
+          more.textContent = topic.more;
+          details.append(summary, more);
+          box.append(details);
+        }
+        (topic.options || []).forEach((option) => box.append(tradeoffCard(option)));
       });
     }
 
@@ -522,6 +585,7 @@
     document.querySelectorAll('input[name="auth"]').forEach((input) => input.addEventListener("change", syncAuth));
     document.querySelectorAll('input[name="engine"]').forEach((input) => input.addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; })));
     $("users").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
+    $("model").addEventListener("change", paintModelTradeoff);
     $("vision").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
     $("ldap-port").value = "636";
 

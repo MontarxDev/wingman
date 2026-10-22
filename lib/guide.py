@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+
+@dataclass(frozen=True)
+class Option:
+    """One choice a person can make, with an honest tradeoff."""
+
+    id: str
+    title: str
+    pros: tuple[str, ...]
+    cons: tuple[str, ...]
+    recommended: bool = False
 
 
 @dataclass(frozen=True)
@@ -14,9 +25,10 @@ class Topic:
     tip: str
     more: str
     aliases: tuple[str, ...] = ()
+    options: tuple[Option, ...] = ()
 
 
-TOPICS: tuple[Topic, ...] = (
+_TOPICS: tuple[Topic, ...] = (
     Topic(
         id="welcome",
         title="Welcome",
@@ -348,6 +360,967 @@ TOPICS: tuple[Topic, ...] = (
 )
 
 
+def _opt(id_: str, title: str, pros: tuple[str, ...], cons: tuple[str, ...], recommended: bool = False) -> Option:
+    if not 2 <= len(pros) <= 4 or not 2 <= len(cons) <= 4:
+        raise ValueError(f"{id_} needs 2 to 4 pros and 2 to 4 cons")
+    for line in pros + cons:
+        if len(line.split()) < 4:
+            raise ValueError(f"{id_} has a tradeoff that is too short: {line}")
+    return Option(id=id_, title=title, pros=pros, cons=cons, recommended=recommended)
+
+
+OPTIONS: dict[str, tuple[Option, ...]] = {
+    "welcome": (
+        _opt(
+            "private-server",
+            "Keep the assistant on this server",
+            (
+                "Chats and staff files stay on this machine instead of a public chatbot.",
+                "There is no per-person fee to a model company.",
+                "You choose who can sign in, and optional tools stay off until you enable them.",
+            ),
+            (
+                "You patch the server, the disks, and any graphics card.",
+                "Answer quality depends on the hardware you bought, not on a vendor's largest model.",
+                "Power, backups, and disk space are your ongoing cost.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "public-chatbot",
+            "Use a public chatbot instead",
+            (
+                "No server to host, and someone else pays the power bill.",
+                "The model is often stronger than a small office graphics card.",
+                "It is faster to try on a laptop.",
+            ),
+            (
+                "Prompts and files leave the building.",
+                "A vendor outage or policy change takes the tool away.",
+                "Per-person fees add up, and private records do not belong there.",
+            ),
+        ),
+    ),
+    "hardware": (
+        _opt(
+            "trust-suggestion",
+            "Accept the model that fits",
+            (
+                "The list only includes models that fit memory, disk, and the number of people.",
+                "A model that does not fit is slow or will not start.",
+                "The same check is available from the command line later.",
+            ),
+            (
+                "The guess about how many people chat at once changes the result.",
+                "Unusual hardware can be misread, so glance at the memory and graphics lines.",
+                "You still need a backup. A good fit does not protect the disk.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "pick-another",
+            "Pick another model in the list",
+            (
+                "Every name in the list passed the same fit, tool, and document-length checks.",
+                "Choose smaller when you need speed, or larger when the writing must be stronger.",
+                "Switching later does not erase chats.",
+            ),
+            (
+                "A larger model leaves less room for people chatting at the same time.",
+                "A smaller model is weaker on long reports and tool use.",
+                "Names that were turned away were turned away for a reason. Do not force them.",
+            ),
+        ),
+    ),
+    "engine": (
+        _opt(
+            "ollama",
+            "Ollama",
+            (
+                "Simpler to run, and the right start when only a few people chat at once.",
+                "Uses less disk than keeping a second engine, and it also builds the search index.",
+                "The model API is not published on the office network, and create, push, and delete are blocked.",
+            ),
+            (
+                "Replies queue when several people send messages in the same minute.",
+                "You maintain the GGUF downloads. A pinned digest avoids a floating tag, but a large file still takes time.",
+                "It is not the fast path for a busy department.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "vllm",
+            "vLLM",
+            (
+                "Keeps up better when many people chat at the same time.",
+                "Weights are pinned to a known publisher and a revision, remote code is off, and an API key stays inside the network.",
+                "No per-message fee. The cost is the graphics card you already have.",
+            ),
+            (
+                "Needs a recent NVIDIA card. A CPU-only machine cannot use it.",
+                "Uses more graphics memory, so a larger model leaves less room for extra people.",
+                "More to update and scan than Ollama alone.",
+            ),
+        ),
+        _opt(
+            "both",
+            "Both Ollama and vLLM",
+            (
+                "You can switch the chat engine later without reinstalling or deleting chats.",
+                "Ollama stays available for the search index even when chat uses vLLM.",
+                "A failed vLLM start does not remove the Ollama copy.",
+            ),
+            (
+                "Downloads two copies of the weights, so the first setup costs more disk and time.",
+                "Two engines mean two things to patch, scan, and back up.",
+                "The graphics card is shared, so running both at once can make each one slower.",
+            ),
+        ),
+    ),
+    "quantization": (
+        _opt(
+            "q4-gguf",
+            "4-bit GGUF (Q4_K_M)",
+            (
+                "About a quarter of the memory of the full model, so a normal server can run it.",
+                "This is the Ollama format, and it is fast enough for office writing.",
+                "The file stays on this machine. You are not paying a per-token fee.",
+            ),
+            (
+                "Answers are a little less exact than a full-size model.",
+                "A very small 4-bit model is cheap and weak at long reports.",
+                "You still download and store the file, and a larger one needs more disk.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "awq",
+            "4-bit AWQ",
+            (
+                "The 4-bit format vLLM is set up to serve, with good speed for several users.",
+                "Loaded as safetensors from a pinned revision. Remote code stays off.",
+                "Fits a serious graphics card that cannot hold the full model.",
+            ),
+            (
+                "Needs vLLM and an NVIDIA card. Ollama does not use this file.",
+                "Still less exact than an uncompressed model, especially on fiddly facts.",
+                "The download is another supply-chain item you keep pinned and scan.",
+            ),
+        ),
+        _opt(
+            "gptq",
+            "4-bit GPTQ",
+            (
+                "Another 4-bit package some publishers ship when an AWQ file is missing.",
+                "Similar memory savings, so the same card can hold it.",
+                "Still local, with no token bill.",
+            ),
+            (
+                "This installer prefers AWQ. A GPTQ-only repository is not in the default list.",
+                "Quality and speed vary more between publishers than Q4_K_M does.",
+                "Keeping both GGUF and GPTQ means two large files to store and verify.",
+            ),
+        ),
+        _opt(
+            "full-weights",
+            "8-bit or full weights",
+            (
+                "The most exact copy, with no 4-bit rounding.",
+                "Better when a wrong word would be costly and the graphics card is huge.",
+                "No quantizer-specific bugs to track.",
+            ),
+            (
+                "Often about four times the memory and disk, so most office servers cannot hold it.",
+                "Slower to download and more power to keep loaded.",
+                "LocalDesk does not offer this size. The catalog stays on 4-bit so the server can actually run.",
+            ),
+        ),
+    ),
+    "users": (
+        _opt(
+            "pilot",
+            "A pilot, one or two people",
+            (
+                "Less memory is reserved per person, so a larger model may fit.",
+                "A mistake affects fewer staff, and power use stays low.",
+                "A good way to learn the tool before a department depends on it.",
+            ),
+            (
+                "This number is not a security limit. Extra people can still sign in and wait.",
+                "The model that fit for one person may be tight when you raise the number later.",
+                "It understates an office that already shares the assistant through the day.",
+            ),
+        ),
+        _opt(
+            "department",
+            "A department, about four people at once",
+            (
+                "Matches a normal office, where a handful of people type at once, not all fifty accounts.",
+                "Leaves a practical model size on one graphics card.",
+                "The picker reserves room for that many long documents.",
+            ),
+            (
+                "If the real rush is bigger, replies slow down or the model fails to load.",
+                "You maintain the guess. The software does not count live users and resize itself.",
+                "Raising it later can push you onto a smaller, weaker model.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "busy",
+            "A busy hour, eight or more",
+            (
+                "Honest if a whole team chats together. Models that cannot hold them are turned away.",
+                "Pushes the suggestion toward vLLM, which is built for a queue.",
+                "Avoids a surprise failure on the first busy morning.",
+            ),
+            (
+                "The suggested model gets smaller, or you need a bigger graphics card.",
+                "More reserved memory means more hardware cost and power for the same writing quality.",
+                "A high number on a small machine can leave no model that fits.",
+            ),
+        ),
+    ),
+    "vision": (
+        _opt(
+            "vision-off",
+            "Text documents only",
+            (
+                "The chat model stays smaller and faster.",
+                "Ordinary Word files and text PDFs do not need a picture model.",
+                "Fewer weights to download, store, and scan.",
+            ),
+            (
+                "Photos of paper and scanned packets are not read by the chat model.",
+                "Someone may paste an image and get a weak answer.",
+                "You turn it on later if the office lives on scans, and that is a larger download.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "vision-on",
+            "Scans and photos of pages",
+            (
+                "The assistant can look at a picture of a page while answering.",
+                "Pairs with Docling, which recognizes letters in a scan.",
+                "The image stays on this server. It is not sent to a cloud vision service.",
+            ),
+            (
+                "Vision models are larger, slower, and use more graphics memory.",
+                "A machine that cannot hold one will say so, and you may lose the text model you wanted.",
+                "Pictures of private records sit in memory while they are processed.",
+            ),
+        ),
+    ),
+    "organization": (
+        _opt(
+            "office-name",
+            "Use the name staff already say",
+            (
+                "People see a label they recognize on the chat page.",
+                "Changing it later does not move files or permissions.",
+                "It is not sent to a model vendor.",
+            ),
+            (
+                "A joke name becomes the product name people see every day.",
+                "The name does not grant or deny access. Groups do that.",
+                "Do not put a secret in it. It is a label, and it is stored with the settings.",
+            ),
+            recommended=True,
+        ),
+    ),
+    "break-glass": (
+        _opt(
+            "keep-admin",
+            "Keep one emergency admin",
+            (
+                "You can still sign in when the directory is down.",
+                "The password is stored root-only and is not shown on this page.",
+                "Local signup stays off, so strangers cannot create accounts.",
+            ),
+            (
+                "Anyone with that password is an administrator. Do not use it as a daily login.",
+                "Root on the server can still read the database. The account does not hide the disk.",
+                "Losing the password file is a recovery chore. Keep a sealed copy with your other secrets.",
+            ),
+            recommended=True,
+        ),
+    ),
+    "sign-in": (
+        _opt(
+            "entra",
+            "Microsoft Entra ID",
+            (
+                "Staff use the Microsoft button they already know, including accounts synced from on-premises AD.",
+                "This server does not store their passwords.",
+                "Group names in the sign-in token can match folder names.",
+            ),
+            (
+                "Sign-in stops when Microsoft cannot be reached.",
+                "The client secret on this server must stay root-only, and you rotate it when staff leave the app.",
+                "A wrong group claim maps people to the wrong folder. Test the names before go-live.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "ldap",
+            "On-premises Active Directory (LDAPS)",
+            (
+                "Passwords stay on your domain controllers.",
+                "Works when Entra is not the front door.",
+                "LDAPS on port 636 encrypts the lookup, and the bind account only needs to read users and groups.",
+            ),
+            (
+                "You run and patch the domain controllers yourselves.",
+                "The bind account is a standing key. Keep it read-only and rotate the password.",
+                "Plain LDAP on port 389 is not offered, so a controller without TLS cannot be used.",
+            ),
+        ),
+        _opt(
+            "later",
+            "Not yet, emergency admin only",
+            (
+                "Finish setup before the directory ticket is done.",
+                "Only the emergency admin can sign in, which is a small door.",
+                "You can attach Entra or LDAPS later without reinstalling.",
+            ),
+            (
+                "Staff cannot use their work accounts yet.",
+                "Sharing the emergency password would undo the point of it.",
+                "Folders exist, but nobody is in the groups until the directory is connected.",
+            ),
+        ),
+    ),
+    "groups": (
+        _opt(
+            "per-group",
+            "One folder per real directory group",
+            (
+                "A file is searchable only by people in that group.",
+                "Matches how the office already grants access.",
+                "Deny is the default. There is no everyone folder unless you opt in later.",
+            ),
+            (
+                "The folder name must match the Entra display name or the Active Directory CN.",
+                "Someone who leaves their last group can keep old access until you run sync-groups.",
+                "More folders to watch than one shared pile, which is the point and also the maintenance.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "everyone",
+            "One folder the whole office can read",
+            (
+                "Simple if every staff member may truly see every file.",
+                "One drop location to explain.",
+                "Less group setup on the first day.",
+            ),
+            (
+                "LocalDesk does not create that folder unless you set allow_public on purpose.",
+                "One over-broad group leaks every file dropped there later.",
+                "It fights deny-by-default. Use it only when the whole office is one audience.",
+            ),
+        ),
+    ),
+    "m365": (
+        _opt(
+            "m365-off",
+            "Leave Microsoft 365 disconnected",
+            (
+                "Mail and files stay in Microsoft until you mean to connect them.",
+                "No Graph secret to store on day one, and one less app to patch.",
+                "A smaller path from the assistant into people's inboxes.",
+            ),
+            (
+                "People cannot ask about their own inbox from chat.",
+                "Some will paste mail into the chat instead, which is easy to do too broadly.",
+                "Adding it later is another change window.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "m365-on",
+            "Let people read their own mail and files",
+            (
+                "A person can ask about their own Outlook, calendar, and SharePoint or OneDrive files.",
+                "Scopes are read-only. There is no send, delete, or edit.",
+                "Each person approves their own account. One user does not get another's token.",
+            ),
+            (
+                "Mailbox text can land in the local chat log. Treat that log as sensitive.",
+                "The app registration is another secret to rotate.",
+                "Leave the group list blank or the tool is offered before you have decided who should have it.",
+            ),
+        ),
+    ),
+    "docling": (
+        _opt(
+            "docling-on",
+            "Read office files with Docling",
+            (
+                "Word, PowerPoint, Excel, PDF, and many scans become searchable, including headings and tables.",
+                "Conversion stays on this server. The file is not sent to a conversion website.",
+                "This is the normal office install.",
+            ),
+            (
+                "Scans are slow because optical character recognition reads letters out of pictures.",
+                "It uses CPU and several gigabytes of memory, and the first document may download a model.",
+                "Files over 20 MB or 100 pages are refused, so huge packets need to be split.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "docling-off",
+            "Skip Docling and index plain text only",
+            (
+                "A smaller, faster install with less CPU reserved.",
+                "Fine for a tiny test that only has plain text.",
+                "One less container to patch, and fewer outbound downloads.",
+            ),
+            (
+                "Office files are poorly searched or skipped, and tables and scans are lost.",
+                "Staff will think the shared folder is broken.",
+                "This is how the automated test stays small, not how an office should run.",
+            ),
+        ),
+    ),
+    "code-runner": (
+        _opt(
+            "code-on",
+            "Keep the locked code runner",
+            (
+                "Small calculations and spreadsheets run in a box with no internet.",
+                "gVisor, a read-only disk, and a memory cap limit the blast radius.",
+                "It stays admin-only until you grant a group, so the default is closed.",
+            ),
+            (
+                "Code can still be wrong and mislead a report. The sandbox does not make the math true.",
+                "It is another container to update.",
+                "A brand-new container for every run would need the Docker socket, which this server does not hand out.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "code-off",
+            "Do not run code on the server",
+            (
+                "No code executes here at all.",
+                "Less CPU reserved, and one less sandbox to explain.",
+                "A smaller install for a test machine.",
+            ),
+            (
+                "The assistant cannot check arithmetic or build a table in a locked box.",
+                "People paste numbers into chat and hope.",
+                "Turning the runner off does not stop the model from writing code. It only stops that code from running.",
+            ),
+        ),
+    ),
+    "laya": (
+        _opt(
+            "laya-off",
+            "Leave Laya off",
+            (
+                "No experimental router sits in front of the folders.",
+                "Less memory, and no extra pinned download to maintain.",
+                "Folder choice stays with the groups you already set.",
+            ),
+            (
+                "The assistant is more likely to search the wrong folder among the ones a person may see.",
+                "A multi-folder office feels less automatic.",
+                "You can enable it later if that pain is real. Until then, leave the experiment out.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "laya-on",
+            "Enable Laya (experimental)",
+            (
+                "It tries to pick which allowed folder a question is about.",
+                "If it is unsure, or names a folder outside the person's groups, nothing is attached.",
+                "It does not grant new access.",
+            ),
+            (
+                "Experimental. Expect rough edges and another service to update.",
+                "It costs memory and a pinned code download, and it writes its own cache.",
+                "A confident wrong pick still searches inside the allowed folders and can waste the answer.",
+            ),
+        ),
+    ),
+    "searxng": (
+        _opt(
+            "search-off",
+            "Leave web search off",
+            (
+                "Questions stay inside your documents. Search words do not leave the building.",
+                "Nothing extra to allow through the firewall.",
+                "Less for staff to misuse on a private folder.",
+            ),
+            (
+                "The assistant cannot look up a public fact.",
+                "People will use a personal browser instead, outside this server.",
+                "Some answers will be stale until you enable search on purpose.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "search-on",
+            "Enable SearXNG",
+            (
+                "Public web pages can support an answer.",
+                "The search box itself stays on this server and does not build an advertising profile.",
+                "You can limit it to one group after install.",
+            ),
+            (
+                "The words in the question are sent to public search engines.",
+                "Do not enable it beside private records if the question would include those records.",
+                "Search hosts are not on the default allowlist, and the feature stays off for users until you grant a group.",
+            ),
+        ),
+    ),
+    "n8n": (
+        _opt(
+            "n8n-off",
+            "Leave n8n off",
+            (
+                "No automation engine with a history of serious security bugs.",
+                "No extra license question for a tool you are not using.",
+                "Chat and folders cover the usual office tasks with less to back up.",
+            ),
+            (
+                "Scheduled jobs and multi-step workflows stay manual.",
+                "An admin who later wants n8n has another change to plan.",
+                "Some integrations will be missing until then.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "n8n-on",
+            "Enable n8n for internal workflows",
+            (
+                "An administrator can build scheduled tasks on this server.",
+                "It is not on the public chat address. Code, Git, SSH, and shell nodes are disabled.",
+                "Internal business use fits the license.",
+            ),
+            (
+                "The Sustainable Use License is not standard open source. You cannot resell n8n or host it for other organizations.",
+                "Workflows move data, and n8n needs prompt patching when advisories appear.",
+                "Only an admin who can sign in on the server should open it. It listens on 127.0.0.1 port 5678.",
+            ),
+        ),
+    ),
+    "domain": (
+        _opt(
+            "ip-only",
+            "Open the server by its address",
+            (
+                "Works the moment setup finishes. No DNS ticket.",
+                "Fine for a short pilot on a trusted local network.",
+                "There is no certificate to renew while you stay on the raw address.",
+            ),
+            (
+                "No lock icon. The address is easy to mistype and hard to remember.",
+                "Browsers warn once you care about HTTPS, and the Entra redirect should not stay on a raw address.",
+                "A poor long-term name to put on a poster or in a bookmark.",
+            ),
+        ),
+        _opt(
+            "https",
+            "Add a hostname and HTTPS",
+            (
+                "Staff get a name they remember and a normal lock icon.",
+                "Caddy requests the certificate once DNS points here.",
+                "The Entra redirect can be the real hostname.",
+            ),
+            (
+                "Needs a DNS record, and ports 80 and 443 must stay open. Port 80 is only for the certificate challenge and the redirect.",
+                "You update the Microsoft redirect when the name changes.",
+                "A wrong DNS record means a failed certificate, not a silent success.",
+            ),
+            recommended=True,
+        ),
+    ),
+    "review": (
+        _opt(
+            "install-now",
+            "Install when the review matches the office",
+            (
+                "The settings on this page are the ones that will be written.",
+                "Secrets are not printed. The same installer covers the wizard and a config file.",
+                "You can change the engine later without deleting chats.",
+            ),
+            (
+                "The first model download is slow and uses a lot of disk.",
+                "A wrong group name decides who sees which files. Fix that before you install.",
+                "Undoing a bad install is a restore from backup, not an undo button.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "go-back",
+            "Go back and fix a choice",
+            (
+                "Group names and the sign-in method are cheaper to fix now than after people use the folders.",
+                "Nothing is downloaded until you install.",
+                "You keep the emergency admin and the model suggestion while you correct the rest.",
+            ),
+            (
+                "Setup is not finished, so staff cannot sign in yet.",
+                "Waiting does not patch the server. The machine stays as it is.",
+                "If the only issue is a hostname, you can add HTTPS after install instead of blocking on it.",
+            ),
+        ),
+    ),
+    "clamav": (
+        _opt(
+            "clamav-on",
+            "Scan every dropped file first",
+            (
+                "A file is scanned before Docling or the search index reads it.",
+                "Infected files are skipped and are not sent to an outside scanner.",
+                "This is the control a shared drop folder needs.",
+            ),
+            (
+                "Signature updates need a path to the ClamAV mirrors, which is one of the few allowed outbound connections.",
+                "Scans add delay and CPU, and a brand-new virus can pass until signatures update.",
+                "If the scanner is required and it is down, ingest stops. That is the safe failure, and the folder goes quiet.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "clamav-off",
+            "Skip the virus scan",
+            (
+                "Ingest would be faster and use less CPU.",
+                "No signature download to allow.",
+                "One less container to run.",
+            ),
+            (
+                "Malware in a drop folder would be parsed by the document tools.",
+                "That is a direct path from a shared folder into the indexer.",
+                "LocalDesk does not offer this switch. The speed is not worth the file.",
+            ),
+        ),
+    ),
+    "restic": (
+        _opt(
+            "backup-on",
+            "Encrypted restic backups",
+            (
+                "The database and shared folders are encrypted in the backup.",
+                "An update refuses to continue until a backup has been made.",
+                "Older snapshots can roll back a bad day, and the password is not printed.",
+            ),
+            (
+                "The default repository is on this same server. Copy it off the machine or a dead disk takes the backup too.",
+                "A restore needs the password you stored in the root-only environment file.",
+                "Backups use disk space and a short database dump. Schedule them. They are not instant.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "backup-off",
+            "No backup",
+            (
+                "No backup password to manage.",
+                "The disk is not spent on snapshot copies.",
+                "Updates would be shorter if the prompt were ignored.",
+            ),
+            (
+                "A bad update or a dead disk deletes chats and files.",
+                "localdesk update stops until a backup runs. There is no skip.",
+                "There is no second copy. This path is described so the cost is clear, and it is not offered.",
+            ),
+        ),
+    ),
+    "kuma": (
+        _opt(
+            "kuma-on",
+            "Watch services with Uptime Kuma",
+            (
+                "An admin can see whether chat, the database, or search is down.",
+                "It does not receive the chats. It only checks health.",
+                "It listens on 127.0.0.1 port 3001 and asks for the admin password.",
+            ),
+            (
+                "Another service to patch, even though staff never see it.",
+                "It is not a security monitor and will not catch a bad prompt or a leaked file.",
+                "You open it from the server or an SSH tunnel. It is not on the office network.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "kuma-off",
+            "No status page",
+            (
+                "One less web app, even on localhost.",
+                "Less memory, and one less password prompt.",
+                "Fine for a short automated test.",
+            ),
+            (
+                "Outages show up as staff complaints instead of a status line.",
+                "A quiet database failure takes longer to notice.",
+                "A normal install starts Kuma for that reason. Skipping it is for the test, not the office.",
+            ),
+        ),
+    ),
+    "reranker": (
+        _opt(
+            "rerank-on",
+            "Re-rank search hits when the computer has room",
+            (
+                "A second small model puts the best paragraph first, which helps long folders.",
+                "The weights are pinned to one Hugging Face revision.",
+                "It does not open folders the person is not allowed to see.",
+            ),
+            (
+                "Extra memory next to the chat model. Small machines skip it on purpose.",
+                "Another download to verify and another model to keep patched.",
+                "Little gain when every folder is already short.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "rerank-off",
+            "Skip the reranker",
+            (
+                "More memory left for the chat model.",
+                "A faster, smaller install.",
+                "Fine when the computer is tight or the folders are short.",
+            ),
+            (
+                "The first search hits are more often the wrong paragraph.",
+                "Answers then cite a weaker passage from a long policy.",
+                "You notice the gap only after people rely on the folder.",
+            ),
+        ),
+    ),
+    "updates": (
+        _opt(
+            "pinned-update",
+            "Pinned update, backup, then yes",
+            (
+                "You see the changelog and advisory links before anything moves.",
+                "A backup runs first, and you type yes. Digests are refused if a tag has moved.",
+                "Ubuntu security patches can still install themselves. Container images never do.",
+            ),
+            (
+                "You have to schedule the update. A new image does not arrive on its own.",
+                "The digest check needs the registry to be reachable.",
+                "A missed month leaves known bugs in place until you run localdesk update.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "floating-update",
+            "Automatic container updates",
+            (
+                "Sounds easier, because containers would track whatever was published today.",
+                "No digest to read and no prompt to answer.",
+                "No one has to remember a monthly command.",
+            ),
+            (
+                "A bad or compromised publish becomes the running image.",
+                "Watchtower is not installed, on purpose. It would skip the backup and the advisory list.",
+                "LocalDesk refuses this path. Operating-system patches stay on. Container tags do not float.",
+            ),
+        ),
+    ),
+}
+
+
+MODEL_OPTIONS: tuple[Option, ...] = (
+    _opt(
+        "qwen2.5:0.5b",
+        "Qwen 2.5 0.5B",
+        (
+            "Runs on a small CPU, with fast replies and very little disk.",
+            "Cheap in power. Useful as a setup test.",
+            "Stays on this machine, like every model in the list.",
+        ),
+        (
+            "Weak writing and fragile tool use.",
+            "A poor fit for long documents and office reports.",
+            "Not enough assistant for a department. Treat it as a test, not the daily model.",
+        ),
+    ),
+    _opt(
+        "qwen2.5:1.5b",
+        "Qwen 2.5 1.5B",
+        (
+            "Still small and quick, and a bit clearer than the 0.5B test model.",
+            "Low power and disk. Can run without a graphics card if memory is decent.",
+            "There is no per-message fee to a model company.",
+        ),
+        (
+            "Still poor at long reports and citations.",
+            "Tool calls are less reliable than the 7B.",
+            "You will outgrow it, and it is not the model a department should share.",
+        ),
+    ),
+    _opt(
+        "qwen2.5:3b",
+        "Qwen 2.5 3B",
+        (
+            "A usable pilot model on CPU or a small graphics card.",
+            "Noticeably better instruction following than the tiny sizes.",
+            "A modest download, fast enough for one or two people.",
+        ),
+        (
+            "Behind the 7B on tools, tables, and careful writing.",
+            "Slower than the tiny models once the prompt is long.",
+            "Easy to overload if several people chat. It is a compromise, not the office default.",
+        ),
+    ),
+    _opt(
+        "qwen2.5:7b",
+        "Qwen 2.5 7B",
+        (
+            "The best balance for most offices: useful writing and tool use without a giant graphics card.",
+            "One modest NVIDIA card, or a large CPU box, can hold the 4-bit file.",
+            "Well-known weights, pinned in this installer, with no per-message fee.",
+        ),
+        (
+            "Several gigabytes of disk and memory, and slower than the tiny models.",
+            "A busy minute needs vLLM, or people wait in a queue.",
+            "Not as careful as the 14B and larger models when the writing is hard.",
+        ),
+        recommended=True,
+    ),
+    _opt(
+        "qwen2.5:14b",
+        "Qwen 2.5 14B",
+        (
+            "Clearer writing and better instruction following than the 7B.",
+            "Still one graphics card for many offices that have the memory.",
+            "Same local setup, with no token bill.",
+        ),
+        (
+            "Roughly twice the disk and memory of the 7B.",
+            "Fewer people can chat at once on the same card.",
+            "A longer download to verify, and slower replies when the 7B would have been enough.",
+        ),
+    ),
+    _opt(
+        "qwen2.5:32b",
+        "Qwen 2.5 32B",
+        (
+            "Much stronger drafts than the mid-size models.",
+            "Worth it when the writing has to be right and the graphics card is large.",
+            "Still on your machine, so a long private prompt is not billed.",
+        ),
+        (
+            "Needs a big graphics card or it will not load.",
+            "Power and hardware cost jump, and fewer people fit in memory at once.",
+            "Updates are large files to pull and scan. Maintenance is heavier than the 7B.",
+        ),
+    ),
+    _opt(
+        "qwen2.5:72b",
+        "Qwen 2.5 72B",
+        (
+            "The strongest Qwen in this list for hard writing and long instructions.",
+            "Best when quality matters more than speed and the graphics cards are already bought.",
+            "One local deployment, with no per-seat model fee.",
+        ),
+        (
+            "Very expensive hardware, power, and download time.",
+            "Slow to start and slow per reply. A tight disk makes rollback painful.",
+            "A large prompt sits in graphics memory while it runs. Protect that machine like a file server.",
+        ),
+    ),
+    _opt(
+        "llama3.1:8b",
+        "Llama 3.1 8B",
+        (
+            "A similar size to Qwen 7B, with solid general writing.",
+            "A useful alternative if your office already knows Llama.",
+            "Local and 4-bit, so the cost is hardware, not tokens.",
+        ),
+        (
+            "Not a clear gain over Qwen 7B, which is the default in this installer.",
+            "A second model family means another file to trust, pin, and update.",
+            "The license is not the same as Qwen. Read it before you standardize on Llama.",
+        ),
+    ),
+    _opt(
+        "llama3.1:70b",
+        "Llama 3.1 70B",
+        (
+            "A very strong general model if you already run Llama and have the cards.",
+            "Local, so large private prompts are not sent out to be billed.",
+            "High quality on long instructions when the hardware is there.",
+        ),
+        (
+            "Huge download, power, and graphics cost. Fewer people chat at once.",
+            "A different license to track, and a heavier update than the 8B.",
+            "Many offices will not feel the gain over a 14B or 32B Qwen that actually fits.",
+        ),
+    ),
+    _opt(
+        "qwen2.5vl:7b",
+        "Qwen 2.5 VL 7B",
+        (
+            "Reads pictures of pages, not only text files.",
+            "A practical size when one graphics card must also do vision.",
+            "The image stays here. It is not sent to a cloud vision API.",
+        ),
+        (
+            "Larger and slower than the text-only 7B.",
+            "Turn it on only when people drop scans. Otherwise it is wasted memory.",
+            "Pictures of private records are processed in graphics memory. The card is a sensitive place.",
+        ),
+    ),
+)
+
+
+def _checked(options: tuple[Option, ...]) -> tuple[Option, ...]:
+    seen: set[str] = set()
+    for option in options:
+        if option.id in seen:
+            raise ValueError(f"Duplicate option {option.id}")
+        seen.add(option.id)
+    return options
+
+
+def _options_for(topic_id: str) -> tuple[Option, ...]:
+    if topic_id == "entra":
+        return tuple(option for option in OPTIONS["sign-in"] if option.id == "entra")
+    if topic_id == "ldap":
+        return tuple(option for option in OPTIONS["sign-in"] if option.id == "ldap")
+    return OPTIONS.get(topic_id, ())
+
+
+TOPICS: tuple[Topic, ...] = tuple(
+    replace(topic, options=_checked(_options_for(topic.id))) for topic in _TOPICS
+)
+MODEL_OPTIONS = _checked(MODEL_OPTIONS)
+
+
+def all_options() -> tuple[Option, ...]:
+    rows: list[Option] = []
+    seen: set[str] = set()
+    for topic in TOPICS:
+        for option in topic.options:
+            if option.id in seen:
+                continue
+            seen.add(option.id)
+            rows.append(option)
+    for option in MODEL_OPTIONS:
+        if option.id in seen:
+            continue
+        seen.add(option.id)
+        rows.append(option)
+    return tuple(rows)
+
+
+def find_option(name: str) -> Option | None:
+    key = (name or "").strip().lower()
+    for option in all_options():
+        if option.id.lower() == key:
+            return option
+    return None
+
+
 def _index() -> dict[str, Topic]:
     found: dict[str, Topic] = {}
     for topic in TOPICS:
@@ -365,7 +1338,17 @@ def find_topic(name: str) -> Topic | None:
     return _BY_NAME.get(key)
 
 
-def as_dicts() -> list[dict[str, str]]:
+def option_dict(option: Option) -> dict[str, object]:
+    return {
+        "id": option.id,
+        "title": option.title,
+        "pros": list(option.pros),
+        "cons": list(option.cons),
+        "recommended": option.recommended,
+    }
+
+
+def as_dicts() -> list[dict[str, object]]:
     rows = []
     for topic in TOPICS:
         rows.append(
@@ -376,6 +1359,7 @@ def as_dicts() -> list[dict[str, str]]:
                 "when": topic.when,
                 "tip": topic.tip,
                 "more": topic.more,
+                "options": [option_dict(option) for option in topic.options],
             }
         )
     return rows
@@ -394,14 +1378,44 @@ def render_index() -> str:
     return "\n".join(lines) + "\n"
 
 
+def _format_option(option: Option) -> str:
+    lines = [option.title]
+    if option.recommended:
+        lines.append("Recommended for most")
+    lines.append("Pros")
+    lines.extend(f"- {item}" for item in option.pros)
+    lines.append("Cons")
+    lines.extend(f"- {item}" for item in option.cons)
+    return "\n".join(lines)
+
+
 def render_topic(name: str) -> str | None:
     topic = find_topic(name)
-    if topic is None:
+    if topic is not None:
+        parts = [
+            topic.title,
+            "",
+            "What is this?",
+            topic.what,
+            "",
+            "When to pick it",
+            topic.when,
+            "",
+            "Tip",
+            topic.tip,
+            "",
+            "Learn more",
+            topic.more,
+        ]
+        options = list(topic.options)
+        if topic.id == "model-picker":
+            options.extend(MODEL_OPTIONS)
+        if options:
+            parts.extend(["", "Choices"])
+            for option in options:
+                parts.extend(["", _format_option(option)])
+        return "\n".join(parts) + "\n"
+    option = find_option(name)
+    if option is None:
         return None
-    return (
-        f"{topic.title}\n\n"
-        f"What is this?\n{topic.what}\n\n"
-        f"When to pick it\n{topic.when}\n\n"
-        f"Tip\n{topic.tip}\n\n"
-        f"Learn more\n{topic.more}\n"
-    )
+    return _format_option(option) + "\n"

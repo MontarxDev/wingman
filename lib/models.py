@@ -300,6 +300,18 @@ def kv_gib(candidate: Candidate, context: int, users: int) -> float:
     return nbytes / (1024**3)
 
 
+def _attach_tradeoff(row: dict) -> None:
+    from lib.guide import find_option
+
+    option = find_option(str(row.get("id") or ""))
+    if option is None:
+        return
+    row["title"] = option.title
+    row["pros"] = list(option.pros)
+    row["cons"] = list(option.cons)
+    row["recommended_for_most"] = option.recommended
+
+
 def find_candidate(model_id: str, catalog: tuple[Candidate, ...] | list[Candidate] = CATALOG) -> Candidate | None:
     key = (model_id or "").strip()
     if key.startswith("vllm-"):
@@ -433,6 +445,7 @@ def rank(
             rejected.append(row)
             return
         row["why"] = _why(candidate, runtime, users, total, vision)
+        _attach_tradeoff(row)
         runtime_label = {"ollama": "Ollama", "vllm": "vLLM", "both": "Ollama and vLLM"}[runtime]
         row["label"] = f"{candidate.id} on {runtime_label} — {candidate.params_b:g}B, about {total:.1f} GB"
         fits.append(row)
@@ -469,6 +482,7 @@ def rank(
                 rejected.append(row)
             else:
                 row["why"] = _why(candidate, "both", users, max(total, weight + kv), vision)
+                _attach_tradeoff(row)
                 row["label"] = f"{candidate.id} on Ollama and vLLM — {candidate.params_b:g}B"
                 fits.append(row)
             continue
