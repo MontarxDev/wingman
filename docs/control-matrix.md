@@ -109,6 +109,20 @@ Office files, meeting notes, mailbox help, and spreadsheet questions. No new con
 | Spreadsheet questions | built | A fixed script uses the pinned analysis imports and no network. The code is returned when asked. The container is not started here. | `tests/test_copilot.py` |
 | Group toggles | built | Office, meetings, mail, and analysis default off. The group name is case sensitive. Auditors can read the policy. Helpdesk cannot save it. | `tests/test_copilot.py` |
 
+## Institution branding 0.2.11
+
+LocalDesk pages, alerts, and generated documents take the institution record. The Open WebUI chat name, logo, and favicon stay as shipped unless an administrator records one of the three LICENSE exceptions. This is not a legal opinion. See `docs/reuse-decisions.md`.
+
+| Control | Status | What it does | Test |
+| --- | --- | --- | --- |
+| Branding record | built | Organization name, assistant name, colors, sign-in message, welcome, support contact, and footer. Skipped setup keeps a plain wordmark and a dark blue that passes contrast on white. | `tests/test_branding.py` |
+| Logos and favicon | built | PNG or SVG, 120 KB limit, ClamAV, SVG script and outside addresses refused. Fail closed when the scanner is unavailable. | `tests/test_branding.py` |
+| Contrast | built | Accent and primary must be at least 4.5 to 1 against white. | `tests/test_branding.py` |
+| Open WebUI name | built | `WEBUI_NAME` is `Open WebUI` and `EXTERNAL_PWA_MANIFEST_URL` is unset unless `under_50`, `written_permission`, or `enterprise` is recorded. The image still appends ` (Open WebUI)` when the name changes. The favicon URL is not a setting. | `tests/test_branding.py` |
+| Subordinate banner | built | One text banner, `Managed by {organization}`, with no logo. | `tests/test_branding.py` |
+| Where it shows | built | Admin console, browser title, LocalDesk PWA manifest, `/localdesk` pages, alert text, and default Word, PowerPoint, and PDF output. The Open WebUI sign-in page is not replaced. | `tests/test_branding.py` |
+| Who can edit | built | Admins save with a fresh authenticator code and the word SAVE. Auditors can read. Helpdesk cannot save. Image bytes and the license reference are not written to the audit log. | `tests/test_branding.py` |
+
 ## Still true after 0.2.6
 
 - LDAP, Microsoft Graph, a live WebSocket, restic, LUKS, and OpenSCAP are not executed on the machine that runs the unit tests.

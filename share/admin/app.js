@@ -188,6 +188,7 @@ function showPage(name) {
     skills: loadSkills,
     connections: loadConnections,
     copilot: loadCopilot,
+    branding: loadBranding,
   };
   const title = name.charAt(0).toUpperCase() + name.slice(1);
   setPageState("Loading " + title + "…", "loading");
@@ -762,12 +763,55 @@ document.getElementById("logout").addEventListener("click", function () {
   api("/admin/api/logout", {}).then(function () { showLogin(); }).catch(function () { showLogin(); });
 });
 
+let brandView = null;
+
+function applyBrand(view) {
+  if (!view) return;
+  brandView = view;
+  const name = view.assistant_name || "LocalDesk";
+  document.title = name + " admin";
+  const loginTitle = document.getElementById("login-title");
+  if (loginTitle) loginTitle.textContent = name + " admin";
+  const appTitle = document.getElementById("app-title");
+  if (appTitle) appTitle.textContent = name + " admin";
+  const nav = document.getElementById("nav-brand");
+  if (nav) nav.textContent = view.organization_name || name;
+  const message = document.getElementById("login-message");
+  if (message) {
+    message.hidden = !view.sign_in_message;
+    message.textContent = view.sign_in_message || "";
+  }
+  const footer = [view.footer || "", view.support_contact ? "Support: " + view.support_contact : ""].filter(Boolean).join(" ");
+  const loginFooter = document.getElementById("login-footer");
+  if (loginFooter) loginFooter.textContent = footer;
+  const live = document.getElementById("brand-footer-live");
+  if (live) live.textContent = footer;
+  const theme = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+  const assets = view.assets || {};
+  const logoUrl = theme === "dark" && assets.logo_dark ? assets.logo_dark : assets.logo_light;
+  ["login-logo", "nav-logo"].forEach(function (id) {
+    const img = document.getElementById(id);
+    if (!img) return;
+    if (!logoUrl) {
+      img.hidden = true;
+      img.removeAttribute("src");
+      return;
+    }
+    img.hidden = false;
+    img.alt = view.organization_name || name;
+    img.src = logoUrl;
+  });
+  const css = document.getElementById("brand-css");
+  if (css) css.href = "/admin/brand.css?v=" + Date.now();
+}
+
 function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme);
   const button = document.getElementById("theme-toggle");
   if (button) button.setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
   if (button) button.textContent = theme === "dark" ? "Light theme" : "Dark theme";
   try { localStorage.setItem("localdesk-theme", theme); } catch (err) { /* the page still switches */ }
+  if (brandView) applyBrand(brandView);
 }
 
 try {
@@ -1230,6 +1274,73 @@ document.getElementById("connection-save").addEventListener("click", function ()
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 
+function loadBranding() {
+  return call("branding.get").then(function (result) {
+    const row = result.branding || {};
+    document.getElementById("brand-org").value = row.organization_name || "";
+    document.getElementById("brand-assistant").value = row.assistant_name || "LocalDesk";
+    document.getElementById("brand-accent").value = row.accent || "#1d4ed8";
+    document.getElementById("brand-primary").value = row.primary || "#1e3a8a";
+    document.getElementById("brand-signin").value = row.sign_in_message || "";
+    document.getElementById("brand-welcome").value = row.welcome || "";
+    document.getElementById("brand-support").value = row.support_contact || "";
+    document.getElementById("brand-footer").value = row.footer || "";
+    document.getElementById("brand-reference").value = "";
+    document.querySelectorAll('input[name="brand-exception"]').forEach(function (node) {
+      node.checked = node.value === (row.license_exception || "");
+    });
+    document.getElementById("branding-state").textContent = row.chat && row.chat.note ? row.chat.note : "";
+    applyBrand(row);
+  });
+}
+
+function readAdminFile(input) {
+  const file = input.files && input.files[0];
+  if (!file) return Promise.resolve("");
+  if (file.size > 120000) return Promise.reject(new Error("That image is too large."));
+  return new Promise(function (resolve, reject) {
+    const reader = new FileReader();
+    reader.onload = function () {
+      const text = String(reader.result || "");
+      resolve(text.indexOf(",") >= 0 ? text.split(",").slice(1).join(",") : "");
+    };
+    reader.onerror = function () { reject(new Error("That image could not be read.")); };
+    reader.readAsDataURL(file);
+  });
+}
+
+document.getElementById("branding-save").addEventListener("click", function () {
+  const kind = (document.querySelector('input[name="brand-exception"]:checked') || {}).value || "";
+  askConfirm("SAVE", "Save branding. The chat name changes only when a license exception is recorded.").then(function (ok) {
+    if (!ok) return;
+    Promise.all([
+      readAdminFile(document.getElementById("brand-logo-light")),
+      readAdminFile(document.getElementById("brand-logo-dark")),
+      readAdminFile(document.getElementById("brand-favicon")),
+    ]).then(function (files) {
+      return call("branding.save", {
+        organization_name: document.getElementById("brand-org").value,
+        assistant_name: document.getElementById("brand-assistant").value,
+        accent: document.getElementById("brand-accent").value,
+        primary: document.getElementById("brand-primary").value,
+        sign_in_message: document.getElementById("brand-signin").value,
+        welcome: document.getElementById("brand-welcome").value,
+        support_contact: document.getElementById("brand-support").value,
+        footer: document.getElementById("brand-footer").value,
+        license_exception: kind,
+        exception_reference: document.getElementById("brand-reference").value,
+        logo_light_b64: files[0],
+        logo_dark_b64: files[1],
+        favicon_b64: files[2],
+        confirm: "SAVE",
+      });
+    }).then(function () {
+      showStatus("Branding saved.", "ok");
+      return loadBranding();
+    }).catch(function (error) { showStatus(error.message, "bad"); });
+  });
+});
+
 function loadCopilot() {
   return call("copilot.policy").then(function (result) {
     const policy = result.policy || {};
@@ -1299,6 +1410,10 @@ document.getElementById("copilot-template-save").addEventListener("click", funct
   };
   reader.readAsDataURL(file);
 });
+
+fetch("/admin/api/branding").then(function (response) { return response.json(); }).then(function (payload) {
+  if (payload && payload.result) applyBrand(payload.result);
+}).catch(function () {});
 
 fetch("/admin/api/help").then(function (response) { return response.json(); }).then(function (payload) {
   (payload.result || []).forEach(function (row) { HELP.set(row.id, row); });

@@ -4,12 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LocalDesk admin</title>
+  <link rel="icon" href="/admin/favicon">
+  <link rel="manifest" href="/admin/manifest.webmanifest">
   <link rel="stylesheet" href="/admin/app.css">
+  <link rel="stylesheet" id="brand-css" href="/admin/brand.css">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <section id="login">
-    <h1>LocalDesk admin</h1>
+    <img id="login-logo" alt="" hidden>
+    <h1 id="login-title">LocalDesk admin</h1>
+    <p id="login-message" class="lede" hidden></p>
     <p class="lede">Sign in with your work email, password, and the code from your authenticator. This console is for LocalDesk admins, auditors, and helpdesk. The code is required every time.</p>
     <form id="login-form">
       <label for="upn">Work email</label>
@@ -23,12 +28,13 @@
       </div>
     </form>
     <p id="login-error" class="banner bad" role="alert" hidden></p>
+    <p id="login-footer" class="note"></p>
   </section>
 
   <div id="app" hidden>
     <div class="frame">
     <aside class="sidebar">
-      <p class="brand">LocalDesk <span>Admin</span></p>
+      <p class="brand"><img id="nav-logo" alt="" hidden> <span id="nav-brand">LocalDesk</span> <span>Admin</span></p>
       <nav aria-label="Admin pages">
         <button type="button" data-page="overview">Overview</button>
         <button type="button" data-page="antivirus">Antivirus</button>
@@ -37,6 +43,7 @@
         <button type="button" data-page="skills">Skills</button>
         <button type="button" data-page="connections">Connections</button>
         <button type="button" data-page="copilot">Office and meetings</button>
+        <button type="button" data-page="branding">Branding</button>
         <button type="button" data-page="models">Models and engine</button>
         <button type="button" data-page="sources">Knowledge sources</button>
         <button type="button" data-page="documents">Documents</button>
@@ -53,7 +60,7 @@
     <div class="main-col">
     <header class="topbar">
       <div>
-        <h1>LocalDesk admin</h1>
+        <h1 id="app-title">LocalDesk admin</h1>
         <p class="lede">Health, documents, and the settings that keep this server private.</p>
       </div>
       <div class="who">
@@ -256,6 +263,43 @@
         <label for="copilot-template-file">Template file</label>
         <input id="copilot-template-file" type="file">
         <button type="button" id="copilot-template-save">Upload template</button>
+      </section>
+      <section id="page-branding" data-page-panel="branding" hidden>
+        <h2 data-help="branding-save">Branding</h2>
+        <p id="branding-state" class="note"></p>
+        <label for="brand-org">Organization name</label>
+        <input id="brand-org" type="text" autocomplete="organization">
+        <label for="brand-assistant">Assistant name</label>
+        <input id="brand-assistant" type="text" value="LocalDesk">
+        <label for="brand-accent" data-help="branding-colors">Accent color</label>
+        <input id="brand-accent" type="text" value="#1d4ed8" spellcheck="false">
+        <label for="brand-primary">Primary color</label>
+        <input id="brand-primary" type="text" value="#1e3a8a" spellcheck="false">
+        <label for="brand-signin" data-help="branding-message">Sign-in message</label>
+        <textarea id="brand-signin" rows="2"></textarea>
+        <label for="brand-welcome">Welcome text</label>
+        <textarea id="brand-welcome" rows="2"></textarea>
+        <label for="brand-support" data-help="branding-footer">Support contact</label>
+        <input id="brand-support" type="text" autocomplete="off">
+        <label for="brand-footer">Footer and legal text</label>
+        <textarea id="brand-footer" rows="2"></textarea>
+        <label for="brand-logo-light" data-help="branding-logo">Light logo (PNG or SVG)</label>
+        <input id="brand-logo-light" type="file" accept=".png,.svg,image/png,image/svg+xml">
+        <label for="brand-logo-dark">Dark logo (PNG or SVG)</label>
+        <input id="brand-logo-dark" type="file" accept=".png,.svg,image/png,image/svg+xml">
+        <label for="brand-favicon">Favicon (PNG or SVG)</label>
+        <input id="brand-favicon" type="file" accept=".png,.svg,image/png,image/svg+xml">
+        <fieldset data-help="branding-exception">
+          <legend>Chat product name</legend>
+          <label class="check"><input type="radio" name="brand-exception" value="" checked> Keep the Open WebUI name and logo</label>
+          <label class="check"><input type="radio" name="brand-exception" value="under_50"> Attest that end users will not exceed 50 in any 30 days</label>
+          <label class="check"><input type="radio" name="brand-exception" value="written_permission"> Prior written permission from the copyright holder</label>
+          <label class="check"><input type="radio" name="brand-exception" value="enterprise"> Enterprise license that allows this change</label>
+        </fieldset>
+        <label for="brand-reference">Attestation or license reference</label>
+        <textarea id="brand-reference" rows="2"></textarea>
+        <button type="button" id="branding-save">Save branding</button>
+        <p id="brand-footer-live" class="note"></p>
       </section>
       <section id="page-models" data-page-panel="models" hidden>
         <h2>Models and engine</h2>

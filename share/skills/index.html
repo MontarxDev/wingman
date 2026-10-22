@@ -4,11 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LocalDesk skills</title>
+  <link rel="icon" href="/localdesk/favicon">
+  <link rel="manifest" href="/localdesk/manifest.webmanifest">
+  <link rel="stylesheet" href="/localdesk/brand.css">
   <link rel="stylesheet" href="/localdesk/skills/app.css">
+  <script src="/localdesk/brand.js" defer></script>
 </head>
-<body>
+<body data-page="Skills">
   <main>
+    <img data-brand-logo alt="" hidden>
+    <p data-brand-name></p>
     <h1>Your skills</h1>
+    <p data-brand-message></p>
+    <p data-brand-welcome></p>
     <p>A skill is an instruction for the assistant. It stays private until you submit it. Sharing it does not open any file or group you cannot already use.</p>
     <p id="skill-status" role="status"></p>
     <form id="skill-form">
@@ -40,6 +48,7 @@
     </form>
     <h2>Skills you can use</h2>
     <div id="skill-list"></div>
+    <p data-brand-footer class="note"></p>
   </main>
   <script src="/localdesk/skills/app.js"></script>
 </body>

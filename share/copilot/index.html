@@ -4,11 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LocalDesk office tools</title>
+  <link rel="icon" href="/localdesk/favicon">
+  <link rel="manifest" href="/localdesk/manifest.webmanifest">
+  <link rel="stylesheet" href="/localdesk/brand.css">
   <link rel="stylesheet" href="/localdesk/copilot/app.css">
+  <script src="/localdesk/brand.js" defer></script>
 </head>
-<body>
+<body data-page="Office tools">
   <main>
+    <img data-brand-logo alt="" hidden>
+    <p data-brand-name></p>
     <h1>Office tools</h1>
+    <p data-brand-message></p>
+    <p data-brand-welcome></p>
     <p>These tools stay on this server. A feature appears only when an administrator has enabled it for one of your groups. Mail is never sent.</p>
     <p id="copilot-status" role="status"></p>
     <section id="office-section">
@@ -77,6 +85,7 @@
     </section>
     <h2>Your files</h2>
     <div id="copilot-files"></div>
+    <p data-brand-footer class="note"></p>
   </main>
   <script src="/localdesk/copilot/app.js"></script>
 </body>

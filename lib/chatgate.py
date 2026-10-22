@@ -258,6 +258,12 @@ class Gate:
             return self._skill_file(target)
         if method == "GET" and target in _COPILOT_PAGES:
             return self._static_page("copilot", _COPILOT_PAGES[target])
+        if method == "GET" and (
+            target.startswith("/localdesk/brand") or target in {"/localdesk/manifest.webmanifest", "/localdesk/favicon"}
+        ):
+            branded = self._brand_asset(target)
+            if branded is not None:
+                return branded
         if target not in {"/health", "/healthz"} and client and not self.rates.allow(client, self.clock()):
             self._note("refused: rate limit")
             return self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."})
@@ -621,6 +627,37 @@ class Gate:
 
     def _skill_file(self, target: str):
         return self._static_page("skills", _SKILL_PAGES[target])
+
+    def _brand_asset(self, target: str):
+        from lib.branding import describe, load, manifest, read_asset, stylesheet
+
+        runtime = self.sessions_path.parent
+        record = load(runtime)
+        if target == "/localdesk/brand.js":
+            path = Path(__file__).resolve().parents[1] / "share" / "brand.js"
+            if not path.is_file():
+                return self._json(404, {"detail": "That page is not on this server."})
+            return 200, [("Content-Type", "text/javascript; charset=utf-8")], path.read_bytes()
+        if target == "/localdesk/brand.css":
+            return 200, [("Content-Type", "text/css; charset=utf-8")], stylesheet(record).encode()
+        if target == "/localdesk/branding.json":
+            return self._json(200, describe(record, "/localdesk"))
+        if target == "/localdesk/manifest.webmanifest":
+            icon = "/localdesk/branding/favicon" if record.get("favicon") else ""
+            body = json.dumps(manifest(record, icon, "/")).encode()
+            return 200, [("Content-Type", "application/manifest+json")], body
+        key = {
+            "/localdesk/branding/logo-light": "logo_light",
+            "/localdesk/branding/logo-dark": "logo_dark",
+            "/localdesk/branding/favicon": "favicon",
+            "/localdesk/favicon": "favicon",
+        }.get(target)
+        if key is None:
+            return None
+        raw, content_type = read_asset(runtime, key)
+        if not raw:
+            return self._json(404, {"detail": "That image is not on this server."})
+        return 200, [("Content-Type", content_type), ("X-Content-Type-Options", "nosniff")], raw
 
     def _static_page(self, folder: str, item: tuple[str, str]):
         name, content_type = item

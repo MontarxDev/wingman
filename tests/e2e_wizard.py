@@ -58,6 +58,8 @@ def main() -> None:
         page.fill("#org-name", "Example University")
         page.fill("#admin-email", "admin@example.edu")
         page.click("#step-org [data-next]")
+        page.wait_for_selector("#step-branding", state="visible")
+        page.click("#step-branding [data-next]")
         page.wait_for_selector("#step-auth", state="visible")
         page.fill("#entra-tenant", ENTRA_TENANT)
         page.fill("#entra-client", ENTRA_CLIENT)

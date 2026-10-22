@@ -121,10 +121,26 @@ _TOPICS: tuple[Topic, ...] = (
     Topic(
         id="organization",
         title="Organization name",
-        what="This is the name staff see on the chat page, such as the university or department.",
+        what="This is the name of the office. It is used on LocalDesk pages, alerts, and generated documents.",
         when="Use the name people already use for the office. It does not have to be a legal name.",
         tip="You can change it later. It is a label, not a security setting.",
-        more="The name is stored with the rest of the settings. It is not sent anywhere.",
+        more=(
+            "The chat product name stays Open WebUI unless the branding step records a license exception. "
+            "The organization name is stored with the settings and is not sent anywhere."
+        ),
+    ),
+    Topic(
+        id="branding",
+        title="Branding",
+        what="This step sets the organization name, assistant name, logo, colors, and the words on LocalDesk pages. Skipping it keeps a plain wordmark.",
+        when="Fill it in when staff should see the office name on the admin console, alerts, and generated documents. Leave the chat product as Open WebUI unless a license exception applies.",
+        tip="Logos are PNG or SVG, size limited, scanned, and an SVG is cleaned of scripts. Colors must stay readable on a white page.",
+        more=(
+            "Open WebUI's license forbids removing its name and logo except for 50 or fewer end users in any 30 days, prior written permission, or an enterprise license. "
+            "LocalDesk does not check that claim with the copyright holder. The pinned chat program still adds (Open WebUI) to a changed name, and its favicon is not a setting. "
+            "A short Managed by line is the banner on the chat page. The institution logo is not placed beside the Open WebUI logo. "
+            "This explanation is not legal advice. The LICENSE file is the binding text."
+        ),
     ),
     Topic(
         id="break-glass",
@@ -742,7 +758,7 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
             "office-name",
             "Use the name staff already say",
             (
-                "People see a label they recognize on the chat page.",
+                "People see a label they recognize on LocalDesk pages and documents.",
                 "Changing it later does not move files or permissions.",
                 "It is not sent to a model vendor.",
             ),
@@ -752,6 +768,51 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
                 "Do not put a secret in it. It is a label, and it is stored with the settings.",
             ),
             recommended=True,
+        ),
+    ),
+    "branding": (
+        _opt(
+            "brand-plain",
+            "Keep the plain wordmark",
+            (
+                "Nothing is uploaded, and the pages still name the office.",
+                "The chat product keeps the Open WebUI name and logo.",
+                "You can add a logo later from the admin console.",
+            ),
+            (
+                "Staff see LocalDesk until you set the office name.",
+                "There is no custom icon in the browser tab yet.",
+                "Generated documents use the plain name and a dark blue.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "brand-custom",
+            "Add the office logo and colors",
+            (
+                "The admin console, alerts, and documents use the office name.",
+                "Light and dark logos are checked, size limited, and scanned.",
+                "Colors that are too light on white are refused.",
+            ),
+            (
+                "An SVG with a script or an outside address is refused.",
+                "The chat page still shows Open WebUI unless an exception is recorded.",
+                "A large image is refused before it is stored.",
+            ),
+        ),
+        _opt(
+            "brand-exception",
+            "Record a license exception",
+            (
+                "A deployment of 50 or fewer end users may change the chat name.",
+                "Written permission or an enterprise license is the other path.",
+                "LocalDesk stores the reference you type and does not send it.",
+            ),
+            (
+                "The pinned chat program still appends (Open WebUI) to the name.",
+                "The chat favicon and logo files in that image are not replaced.",
+                "The institution logo is not placed beside the Open WebUI logo.",
+            ),
         ),
     ),
     "break-glass": (

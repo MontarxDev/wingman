@@ -19,7 +19,7 @@ textarea {
 }
 button {
   width: auto;
-  background: #1f4b99;
+  background: var(--accent, #1e3a8a);
   color: #fff;
   border: 0;
   border-radius: 0.4rem;

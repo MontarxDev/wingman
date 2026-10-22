@@ -95,6 +95,14 @@ def normalize(raw: dict) -> dict:
         if engine not in {"ollama", "vllm", "both"}:
             raise ValueError("engine must be ollama, vllm, or both")
         answers["engine"] = engine
+    from lib.branding import BrandingError, accept_answers
+
+    try:
+        record, assets = accept_answers(answers.get("branding"), answers.get("org_name") or "LocalDesk")
+    except BrandingError as exc:
+        raise ValueError(str(exc)) from exc
+    answers["branding"] = record
+    answers["_brand_assets"] = assets
     return apply_security_defaults(answers)
 
 
@@ -640,6 +648,7 @@ def _apply(raw: dict, log=log_print) -> dict:
     versions = load_versions(VERSIONS)
     if not answers.get("domain") and not answers.get("webui_url"):
         answers["webui_url"] = f"http://{lan_ip()}"
+    brand_assets = answers.pop("_brand_assets", None) or {}
     env = build_env(answers, versions, existing)
     assert_groups_private(answers, env)
     pull_only = bool(answers.pop("pull_only", False))
@@ -650,6 +659,10 @@ def _apply(raw: dict, log=log_print) -> dict:
         for key, value in answers.items()
         if "secret" not in key and "password" not in key and key not in {"allow_unfit", "model_warning"}
     }
+    from lib.branding import commit as commit_brand
+
+    if answers.get("branding") or brand_assets:
+        commit_brand(STATE / "runtime", dict(answers.get("branding") or {}), brand_assets)
     (STATE / "answers.json").write_text(json.dumps(saved, indent=2) + "\n")
     (STATE / "answers.json").chmod(0o600)
     if hasattr(log, "answers_saved"):

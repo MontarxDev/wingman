@@ -191,7 +191,6 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "LOCALDESK_E2E": "1" if answers.get("e2e") else "0",
             "LOCALDESK_INGEST_INTERVAL": "5" if answers.get("e2e") else "15",
             "WEBUI_URL": webui_url,
-            "WEBUI_NAME": f"{answers.get('org_name') or 'LocalDesk'}",
             "WEBUI_ADMIN_EMAIL": answers["admin_email"],
             "WEBUI_ADMIN_NAME": answers.get("admin_name") or "Break-glass admin",
             "ENABLE_SIGNUP": "false",
@@ -404,6 +403,17 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     if env["LOCALDESK_MFA"] == "entra":
         env["ENABLE_OAUTH_ID_TOKEN_COOKIE"] = "true"
     env["LOCALDESK_SSO"] = _flag(sso)
+    from lib.branding import BrandingError, apply_webui_env, normalize_record
+
+    try:
+        brand = normalize_record(
+            answers.get("branding") if isinstance(answers.get("branding"), dict) else {},
+            org_name=answers.get("org_name") or "LocalDesk",
+        )
+    except BrandingError:
+        brand = normalize_record({}, org_name=answers.get("org_name") or "LocalDesk")
+    env["LOCALDESK_ORG_NAME"] = brand["organization_name"]
+    apply_webui_env(env, brand)
     return env
 
 
@@ -417,7 +427,7 @@ def render_caddy(env: dict[str, str]) -> str:
 		reverse_proxy ms365:3000
 	}
 """
-    admin_proxy = """	@localdesk_admin path /admin /admin/ /admin/app.js /admin/app.css /admin/api /admin/api/*
+    admin_proxy = """	@localdesk_admin path /admin /admin/ /admin/app.js /admin/app.css /admin/brand.css /admin/favicon /admin/manifest.webmanifest /admin/branding/* /admin/api /admin/api/*
 	handle @localdesk_admin {
 		reverse_proxy admin:8080
 	}

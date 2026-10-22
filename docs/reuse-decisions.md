@@ -26,6 +26,30 @@ The chat image is the slim Python image and does not import those libraries. Off
 
 `HF_HUB_OFFLINE=1` is already set. The Whisper weights will not download. Transcription is configured and stays unusable until an administrator places the `base` model in the cache.
 
+## Open WebUI branding
+
+No white-label package was added. The pinned image is `ghcr.io/open-webui/open-webui:v0.12.3-slim`. This is not a legal opinion. The binding text is the LICENSE file at tag v0.12.3. The project page at `https://docs.openwebui.com/license` explains the same clause and is not itself the license.
+
+Clause 4 is a material condition. Licensees may not alter, remove, obscure, or replace any "Open WebUI" branding, including the name, logo, or any visual, textual, or symbolic identifiers that distinguish the software and its interfaces, except:
+
+1. deployments where the total number of end users (individual natural persons with direct access) does not exceed 50 in any rolling 30-day period;
+2. specific prior written permission from the copyright holder;
+3. a duly executed enterprise license that expressly permits the modification.
+
+The docs page says the clause applies from v0.6.6 (2025-04-19). v0.6.5 and earlier stay BSD-3-Clause. v0.12.3 is covered. The same page says co-branding is not permitted under any license tier except enterprise, and it says not to place another logo next to the Open WebUI logo. LocalDesk follows that stricter reading for every tier: the institution logo is never placed beside the Open WebUI logo.
+
+What can change without an exception: use the image as shipped; add LocalDesk features while the Open WebUI name and logo stay; any internal user count while those marks stay; directory sign-in; one subordinate text banner such as "Managed by Example"; an extra legal or contact line on LocalDesk's own pages. What cannot change without an exception: removing the Open WebUI name or logo, recoloring Open WebUI, renaming the product, moving or hiding its logo, white-label, or leaving only a "Powered by Open WebUI" credit. BSD-3 clause 3 still forbids implying that the copyright holder endorses the deployment.
+
+What this pin actually allows us to set, read from v0.12.3 `env.py` and `config.py`:
+
+- `WEBUI_NAME` defaults to `Open WebUI`. If it is any other value, the process appends ` (Open WebUI)`. LocalDesk leaves it as `Open WebUI` unless an administrator records one of the three exceptions. It never strips the suffix and never rebuilds the image.
+- `WEBUI_FAVICON_URL` is the constant `https://openwebui.com/favicon.png`. There is no environment variable for it. Startup also copies `favicon.png`, `splash.png`, and `loader.js` into the static directory. Those files are not overlaid.
+- `EXTERNAL_PWA_MANIFEST_URL` replaces the Open WebUI install manifest. LocalDesk sets it only when an exception is recorded, and only to `/localdesk/manifest.webmanifest`.
+- `WEBUI_BANNERS` accepts a JSON list of banners (`id`, `type`, `content`, `dismissible`, `timestamp`). The banner LocalDesk writes is text only: `Managed by {organization}`. It has no logo and no image address.
+- `ENABLE_PERSISTENT_CONFIG` stays `false`, so the Open WebUI admin screen cannot override these values.
+
+LocalDesk's own wizard, admin console, `/localdesk` pages, alert text, and default Word, PowerPoint, and PDF files use the institution name, colors, optional logos, favicon, welcome, support contact, and footer even when the chat product is unchanged. The Open WebUI sign-in page is not replaced. A sign-in message is shown on LocalDesk pages and, as plain text, in the subordinate banner.
+
 ## Rejected
 
 | Candidate | Maintainer and pin that was reviewed | Why it was not added |

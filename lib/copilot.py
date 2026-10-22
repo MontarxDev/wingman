@@ -240,12 +240,19 @@ def _template(runtime: Path, groups: list[str], kind: str) -> Path | None:
     return None
 
 
-def _library_office(path: Path, kind: str, title: str, lines: list[str], template: Path | None) -> str:
+def _library_office(path: Path, kind: str, title: str, lines: list[str], template: Path | None, accent: str = "") -> str:
     if kind == "docx":
         from docx import Document
 
         document = Document(str(template)) if template else Document()
-        document.add_heading(title or "LocalDesk", level=1)
+        heading = document.add_heading(title or "LocalDesk", level=1)
+        if accent and heading.runs:
+            try:
+                from docx.shared import RGBColor
+
+                heading.runs[0].font.color.rgb = RGBColor.from_string(accent.lstrip("#"))
+            except (ValueError, AttributeError):
+                pass
         for line in lines:
             document.add_paragraph(line)
         document.save(path)
@@ -289,14 +296,19 @@ def _xml(text: str) -> str:
     return escape(text or "")
 
 
-def _fallback_office(path: Path, kind: str, title: str, lines: list[str]) -> str:
+def _fallback_office(path: Path, kind: str, title: str, lines: list[str], accent: str = "") -> str:
     """Stdlib Open XML used when the slim chat image does not have the pinned libraries."""
     rows = [title or "LocalDesk", *lines]
+    color = accent.lstrip("#") if len(accent) == 7 and accent.startswith("#") else ""
     if kind == "docx":
+        paragraphs = []
+        for index, line in enumerate(rows):
+            paint = f'<w:rPr><w:color w:val="{color}"/></w:rPr>' if color and index == 0 else ""
+            paragraphs.append(f"<w:p><w:r>{paint}<w:t>{_xml(line)}</w:t></w:r></w:p>")
         document = (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
-            + "".join(f"<w:p><w:r><w:t>{_xml(line)}</w:t></w:r></w:p>" for line in rows)
+            + "".join(paragraphs)
             + "</w:body></w:document>"
         )
         parts = {
@@ -401,7 +413,7 @@ def _fallback_office(path: Path, kind: str, title: str, lines: list[str]) -> str
     return "localdesk-ooxml"
 
 
-def write_pdf(path: Path, title: str, lines: list[str]) -> None:
+def write_pdf(path: Path, title: str, lines: list[str], accent: str = "") -> None:
     """A text-only PDF 1.4. No JavaScript, no embedded files, and no external addresses."""
     rows = [title or "LocalDesk", *lines] or [" "]
     chunks = [rows[index : index + 40] for index in range(0, len(rows), 40)]
@@ -415,7 +427,13 @@ def write_pdf(path: Path, title: str, lines: list[str]) -> None:
     page_ids: list[int] = []
     content_ids: list[int] = []
     for chunk in chunks:
-        commands = ["BT", "/F1 12 Tf", "50 780 Td"]
+        commands = ["BT"]
+        if len(accent) == 7 and accent.startswith("#"):
+            red = int(accent[1:3], 16) / 255
+            green = int(accent[3:5], 16) / 255
+            blue = int(accent[5:7], 16) / 255
+            commands.append(f"{red:.3f} {green:.3f} {blue:.3f} rg")
+        commands.extend(["/F1 12 Tf", "50 780 Td"])
         for index, line in enumerate(chunk):
             if index:
                 commands.append("0 -16 Td")
@@ -474,23 +492,30 @@ def create_office(
     included, skipped = _visible_sources(catalog, access, user, source_ids, now)
     lines = [line for line in (body or "").splitlines() if line.strip()]
     lines.extend(included)
+    from lib.branding import document_notes, load as load_brand
+
+    brand = load_brand(runtime)
+    accent = str(brand.get("primary") or "")
+    template = _template(runtime, groups, kind) if kind != "pdf" else None
+    if template is None:
+        lines.extend(document_notes(brand))
+    title = title or str(brand.get("assistant_name") or brand.get("organization_name") or "LocalDesk")
     ident = _new_id(now)
     folder = runtime / "copilot" / "files"
     folder.mkdir(parents=True, exist_ok=True)
     filename = f"{ident}.{kind}"
     path = folder / filename
-    template = _template(runtime, groups, kind) if kind != "pdf" else None
     generator = "pdf"
     if kind == "pdf":
-        write_pdf(path, title, lines)
+        write_pdf(path, title, lines, accent)
     else:
         use_library = engine == "library" or (engine == "auto" and _office_importable(kind))
         if use_library:
-            generator = _library_office(path, kind, title, lines, template)
+            generator = _library_office(path, kind, title, lines, template, accent)
         else:
             if template:
                 raise CopilotError("A company template needs the pinned office library, which is not installed in this process.")
-            generator = _fallback_office(path, kind, title, lines)
+            generator = _fallback_office(path, kind, title, lines, accent)
     _scan(path, owner)
     meta = {
         "id": ident,

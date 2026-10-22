@@ -99,6 +99,14 @@
     .tradeoffs h4 { margin: 0 0 0.2rem; font-size: 0.92rem; }
     .tradeoffs ul { margin: 0; padding-left: 1.1rem; }
     h3.quiet { font-size: 1rem; margin: 0.8rem 0 0.2rem; }
+    .preview {
+      margin-top: 1rem; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: white; color: #1c1915;
+    }
+    .preview header { width: auto; margin: 0; padding: 0.8rem 1rem; color: white; }
+    .preview h3 { margin: 0; font-size: 1.1rem; }
+    .preview .body { padding: 0.8rem 1rem; }
+    .preview img { max-height: 48px; max-width: 180px; }
+    .preview footer { padding: 0.55rem 1rem; color: #5c564c; font-size: 0.85rem; }
     @media (max-width: 700px) { .row, dl, .stat, .tradeoffs { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -176,6 +184,62 @@
       <div class="guide" data-guide="organization"></div>
       <p class="note">A password is generated and stored in <code>/etc/localdesk/admin-credentials</code>. It is not shown here. Keep this account for emergencies. Everyday staff use their directory sign-in.</p>
       <div class="guide" data-guide="break-glass"></div>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-branding" hidden>
+      <h2>Branding</h2>
+      <div class="guide" data-guide="branding"></div>
+      <p class="note">Skip this step to keep a plain wordmark. The chat product keeps the Open WebUI name and logo unless you record a license exception. The institution logo is not placed beside that logo.</p>
+      <label for="brand-org">Organization name</label>
+      <input id="brand-org" autocomplete="organization">
+      <label for="brand-assistant">Assistant name</label>
+      <input id="brand-assistant" value="LocalDesk">
+      <div class="row">
+        <div>
+          <label for="brand-accent">Accent color</label>
+          <input id="brand-accent" value="#1d4ed8" spellcheck="false">
+        </div>
+        <div>
+          <label for="brand-primary">Primary color</label>
+          <input id="brand-primary" value="#1e3a8a" spellcheck="false">
+        </div>
+      </div>
+      <p id="brand-contrast" class="banner" hidden></p>
+      <label for="brand-signin">Sign-in message</label>
+      <textarea id="brand-signin" rows="2"></textarea>
+      <label for="brand-welcome">Welcome text</label>
+      <textarea id="brand-welcome" rows="2"></textarea>
+      <label for="brand-support">Support contact</label>
+      <input id="brand-support" autocomplete="off">
+      <label for="brand-footer">Footer and legal text</label>
+      <textarea id="brand-footer" rows="2"></textarea>
+      <label for="brand-logo-light">Logo for a light background (PNG or SVG)</label>
+      <input id="brand-logo-light" type="file" accept=".png,.svg,image/png,image/svg+xml">
+      <label for="brand-logo-dark">Logo for a dark background (PNG or SVG)</label>
+      <input id="brand-logo-dark" type="file" accept=".png,.svg,image/png,image/svg+xml">
+      <label for="brand-favicon">Favicon (PNG or SVG)</label>
+      <input id="brand-favicon" type="file" accept=".png,.svg,image/png,image/svg+xml">
+      <fieldset>
+        <legend>Chat product name</legend>
+        <label class="check"><input type="radio" name="brand-exception" value="" checked> Keep the Open WebUI name and logo</label>
+        <label class="check"><input type="radio" name="brand-exception" value="under_50"> Attest that end users will not exceed 50 in any 30 days</label>
+        <label class="check"><input type="radio" name="brand-exception" value="written_permission"> We have prior written permission from the copyright holder</label>
+        <label class="check"><input type="radio" name="brand-exception" value="enterprise"> We have an enterprise license that allows this change</label>
+      </fieldset>
+      <label for="brand-reference">Attestation or license reference</label>
+      <textarea id="brand-reference" rows="2"></textarea>
+      <p id="brand-license-note" class="note"></p>
+      <div id="brand-preview" class="preview">
+        <header id="brand-preview-bar"><h3 id="brand-preview-title"></h3></header>
+        <div class="body">
+          <img id="brand-preview-logo" alt="" hidden>
+          <p id="brand-preview-message"></p>
+          <p id="brand-preview-welcome"></p>
+          <p id="brand-preview-chat"></p>
+        </div>
+        <footer id="brand-preview-footer"></footer>
+      </div>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
@@ -385,8 +449,10 @@
     </section>
   </main>
   <script>
-    const steps = ["welcome", "hardware", "org", "auth", "groups", "m365", "addons", "security", "review"];
-    const labels = ["Welcome", "Hardware", "Organization", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Security", "Review"];
+    const steps = ["welcome", "hardware", "org", "branding", "auth", "groups", "m365", "addons", "security", "review"];
+    const labels = ["Welcome", "Hardware", "Organization", "Branding", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Security", "Review"];
+    const brandFiles = { logo_light: "", logo_dark: "", favicon: "" };
+    const BRAND_ATTEST = "I attest that end users with direct access will not exceed 50 in any rolling 30 days.";
     let index = 0;
     let mode = "setup";
     let modelChoices = [];
@@ -638,8 +704,116 @@
         tls_source: picked("tls"),
         session_hours: picked("session-hours") || "8",
         idle_minutes: picked("idle-minutes") || "60",
-        grace_minutes: picked("grace-minutes") || "15"
+        grace_minutes: picked("grace-minutes") || "15",
+        branding: collectBrand()
       };
+    }
+
+    function brandException() {
+      return picked("brand-exception");
+    }
+
+    function collectBrand() {
+      const kind = brandException();
+      let reference = $("brand-reference").value.trim();
+      if (kind === "under_50" && !reference) reference = BRAND_ATTEST;
+      return {
+        organization_name: $("brand-org").value.trim() || $("org-name").value.trim(),
+        assistant_name: $("brand-assistant").value.trim() || "LocalDesk",
+        accent: $("brand-accent").value.trim() || "#1d4ed8",
+        primary: $("brand-primary").value.trim() || "#1e3a8a",
+        sign_in_message: $("brand-signin").value.trim(),
+        welcome: $("brand-welcome").value.trim(),
+        support_contact: $("brand-support").value.trim(),
+        footer: $("brand-footer").value.trim(),
+        license_exception: kind,
+        exception_reference: kind ? reference : "",
+        logo_light_b64: brandFiles.logo_light,
+        logo_dark_b64: brandFiles.logo_dark,
+        favicon_b64: brandFiles.favicon
+      };
+    }
+
+    function channelByte(pair) {
+      const value = parseInt(pair, 16) / 255;
+      return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    }
+
+    function contrast(foreground, background) {
+      function lum(hex) {
+        return 0.2126 * channelByte(hex.slice(1, 3)) + 0.7152 * channelByte(hex.slice(3, 5)) + 0.0722 * channelByte(hex.slice(5, 7));
+      }
+      const lighter = Math.max(lum(foreground), lum(background));
+      const darker = Math.min(lum(foreground), lum(background));
+      return (lighter + 0.05) / (darker + 0.05);
+    }
+
+    function colorOk(value) {
+      return /^#[0-9a-fA-F]{6}$/.test(value) && contrast(value, "#ffffff") >= 4.5;
+    }
+
+    function paintBrand() {
+      if (!$("brand-org").value.trim() && $("org-name").value.trim()) $("brand-org").value = $("org-name").value.trim();
+      const data = collectBrand();
+      const accentOk = colorOk(data.accent);
+      const primaryOk = colorOk(data.primary);
+      const warning = $("brand-contrast");
+      warning.hidden = accentOk && primaryOk;
+      warning.className = "banner bad";
+      warning.textContent = accentOk && primaryOk ? "" : "That color is too light on white. Pick a darker accent and primary.";
+      const kind = data.license_exception;
+      $("brand-reference").disabled = !kind;
+      const license = $("brand-license-note");
+      if (!kind) {
+        license.textContent = "The chat page keeps the Open WebUI name, logo, and favicon. A short Managed by line is added. The institution logo is not placed beside the Open WebUI logo.";
+      } else if (kind === "under_50") {
+        license.textContent = "This records your attestation. The installed chat program still shows the assistant name with (Open WebUI) appended, and it does not replace the favicon. LocalDesk does not verify the attestation.";
+        if (!$("brand-reference").value.trim()) $("brand-reference").value = BRAND_ATTEST;
+      } else {
+        license.textContent = "Type the reference you were given. LocalDesk does not check it with the copyright holder. The favicon in the chat image stays, and the institution logo is not placed beside the Open WebUI logo.";
+      }
+      $("brand-preview-bar").style.background = primaryOk ? data.primary : "#1e3a8a";
+      $("brand-preview-title").textContent = data.assistant_name || "LocalDesk";
+      $("brand-preview-title").style.color = "#ffffff";
+      const logo = $("brand-preview-logo");
+      if (brandFiles.logo_light) {
+        logo.hidden = false;
+        const mime = brandFiles.logo_light.indexOf("PHN2Zy") === 0 || brandFiles.logo_light.indexOf("PD94") === 0 ? "image/svg+xml" : "image/png";
+        logo.src = "data:" + mime + ";base64," + brandFiles.logo_light;
+        logo.alt = data.organization_name || "Logo";
+      } else {
+        logo.hidden = true;
+        logo.removeAttribute("src");
+      }
+      $("brand-preview-message").textContent = data.sign_in_message;
+      $("brand-preview-welcome").textContent = data.welcome;
+      const support = data.support_contact ? "Support: " + data.support_contact : "";
+      $("brand-preview-footer").textContent = [data.footer, support].filter(Boolean).join(" ");
+      const chat = $("brand-preview-chat");
+      if (!kind) chat.textContent = "Chat title: Open WebUI. " + license.textContent;
+      else chat.textContent = "Chat title set to " + (data.assistant_name || "LocalDesk") + ". The installed program appends (Open WebUI). " + license.textContent;
+    }
+
+    function readBrandFile(input, key) {
+      const file = input.files && input.files[0];
+      if (!file) {
+        brandFiles[key] = "";
+        paintBrand();
+        return;
+      }
+      if (file.size > 120000) {
+        input.value = "";
+        brandFiles[key] = "";
+        banner($("brand-contrast"), false, "That image is too large.");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = function () {
+        const text = String(reader.result || "");
+        brandFiles[key] = text.indexOf(",") >= 0 ? text.split(",").slice(1).join(",") : "";
+        paintBrand();
+      };
+      reader.readAsDataURL(file);
     }
 
     function banner(node, ok, message) {
@@ -652,6 +826,7 @@
       const data = collect();
       const rows = [
         ["Organization", data.org_name],
+        ["Branding", data.branding.assistant_name + (data.branding.license_exception ? " (chat name exception recorded)" : " (chat stays Open WebUI)")],
         ["Admin", data.admin_email],
         ["Sign-in", data.auth === "entra" ? "Microsoft Entra ID" : data.auth === "ldap" ? "Active Directory LDAP" : "Break-glass only for now"],
         ["Workday sign-in", data.session_hours + " hours, idle " + data.idle_minutes + " minutes, grace " + data.grace_minutes + " minutes"],
@@ -685,6 +860,7 @@
       if (next > index && !validate(steps[index])) return;
       index = next;
       paintSteps();
+      if (steps[index] === "branding") paintBrand();
       if (steps[index] === "review") review();
       show("step-" + steps[index]);
       const heading = document.querySelector("#step-" + steps[index] + " h2");
@@ -695,6 +871,19 @@
     }
 
     function validate(step) {
+      if (step === "branding" && (!colorOk($("brand-accent").value.trim()) || !colorOk($("brand-primary").value.trim()))) {
+        $("brand-accent").focus();
+        paintBrand();
+        return false;
+      }
+      if (step === "branding" && brandException() === "written_permission" && $("brand-reference").value.trim().split(/\s+/).length < 2) {
+        $("brand-reference").focus();
+        return false;
+      }
+      if (step === "branding" && brandException() === "enterprise" && $("brand-reference").value.trim().split(/\s+/).length < 2) {
+        $("brand-reference").focus();
+        return false;
+      }
       if (step === "org" && (!$("org-name").value.trim() || !$("admin-email").value.includes("@"))) {
         $("admin-email").focus();
         return false;
@@ -710,6 +899,13 @@
       return true;
     }
 
+    ["brand-org", "brand-assistant", "brand-accent", "brand-primary", "brand-signin", "brand-welcome", "brand-support", "brand-footer", "brand-reference"].forEach((id) => {
+      $(id).addEventListener("input", paintBrand);
+    });
+    document.querySelectorAll('input[name="brand-exception"]').forEach((node) => node.addEventListener("change", paintBrand));
+    $("brand-logo-light").addEventListener("change", () => readBrandFile($("brand-logo-light"), "logo_light"));
+    $("brand-logo-dark").addEventListener("change", () => readBrandFile($("brand-logo-dark"), "logo_dark"));
+    $("brand-favicon").addEventListener("change", () => readBrandFile($("brand-favicon"), "favicon"));
     document.querySelectorAll("[data-next]").forEach((button) => button.addEventListener("click", () => go(index + 1)));
     document.querySelectorAll("[data-back]").forEach((button) => button.addEventListener("click", () => go(index - 1)));
     document.querySelectorAll('input[name="auth"]').forEach((input) => input.addEventListener("change", syncAuth));

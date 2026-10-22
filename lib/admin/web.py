@@ -61,6 +61,8 @@ class AdminHandler(BaseHTTPRequestHandler):
             body = (SHARE / name).read_bytes()
             self._bytes(200, body, content_type)
             return
+        if self._brand(path):
+            return
         if path == "/admin/api/help":
             self._json(200, {"ok": True, "result": help_catalog()})
             return
@@ -104,6 +106,36 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._call(command, args)
             return
         self._json(404, {"ok": False, "error": "That page is not part of the admin console."})
+
+    def _brand(self, path: str) -> bool:
+        from lib.branding import describe, load, manifest, read_asset, stylesheet
+
+        runtime = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk")) / "runtime"
+        record = load(runtime)
+        if path == "/admin/brand.css":
+            self._bytes(200, stylesheet(record).encode(), "text/css; charset=utf-8")
+            return True
+        if path == "/admin/manifest.webmanifest":
+            icon = "/admin/favicon"
+            body = json.dumps(manifest(record, icon, "/admin/")).encode()
+            self._bytes(200, body, "application/manifest+json")
+            return True
+        if path == "/admin/api/branding":
+            self._json(200, {"ok": True, "result": describe(record, "/admin")})
+            return True
+        key = {
+            "/admin/branding/logo-light": "logo_light",
+            "/admin/branding/logo-dark": "logo_dark",
+            "/admin/favicon": "favicon",
+        }.get(path)
+        if key is None:
+            return False
+        raw, content_type = read_asset(runtime, key)
+        if not raw:
+            self._json(404, {"ok": False, "error": "That image is not on this server."})
+            return True
+        self._bytes(200, raw, content_type)
+        return True
 
     def _allowed(self) -> bool:
         peer = self.client_address[0] if isinstance(self.client_address, tuple) else ""

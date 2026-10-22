@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/MontarxDev/localdesk-ai/main/instal
 Or build and install the package (GitHub Releases also attaches `localdesk_<version>_amd64.deb` when a `v*` tag is pushed):
 
 ```bash
-sudo apt install ./localdesk_0.2.10_amd64.deb
+sudo apt install ./localdesk_0.2.11_amd64.deb
 ```
 
 The package prints a one-time setup code and this line:

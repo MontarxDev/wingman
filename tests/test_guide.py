@@ -25,6 +25,7 @@ REQUIRED = (
     "vision",
     "model-picker",
     "organization",
+    "branding",
     "break-glass",
     "sign-in",
     "entra",

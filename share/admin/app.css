@@ -119,6 +119,7 @@ html[data-theme="dark"] button { color: #0e2433; }
 html[data-theme="dark"] .sidebar nav button,
 html[data-theme="dark"] #theme-toggle { color: var(--nav-ink); }
 button.secondary { background: var(--card); color: var(--accent); }
+.brand img, #login-logo { max-height: 36px; max-width: 160px; vertical-align: middle; }
 button.danger { background: var(--bad); border-color: var(--bad); color: white; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.8rem; }

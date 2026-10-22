@@ -98,6 +98,7 @@ READ_COMMANDS = frozenset(
             "connections.catalog",
             "connections.list",
             "copilot.policy",
+            "branding.get",
         }
 )
 HELPDESK_COMMANDS = READ_COMMANDS | frozenset(
@@ -138,6 +139,7 @@ REAUTH = frozenset(
         "connections.disconnect",
         "copilot.save",
         "copilot.template",
+        "branding.save",
     }
 )
 SERVICES = ("caddy", "chat-gate", "open-webui", "db", "ollama", "vllm", "docling", "ingest", "admin")
@@ -272,6 +274,8 @@ class AdminAgent:
             "copilot.policy": self.copilot_policy,
             "copilot.save": self.copilot_save,
             "copilot.template": self.copilot_template,
+            "branding.get": self.branding_get,
+            "branding.save": self.branding_save,
             "logs.tail": self.logs_tail,
             "auth.login": self.auth_login,
             "auth.logout": self.auth_logout,
@@ -1431,7 +1435,9 @@ class AdminAgent:
     def alerts_test(self, args: dict, actor: str) -> dict:
         del args
         outbox = self.state / "alert-outbox.jsonl"
-        queue_alerts(outbox, ["test"], actor)
+        from lib.branding import alert_text, load as load_brand
+
+        queue_alerts(outbox, [alert_text(load_brand(self.state / "runtime"), "test")], actor)
         return {"sent": True, "note": "The test alert is in the local outbox. No SMTP socket was opened."}
 
     def settings_get(self, args: dict, actor: str) -> dict:
@@ -1563,6 +1569,8 @@ class AdminAgent:
         return found
 
     def _update_env(self, updates: dict) -> None:
+        from lib.render_env import quote_env
+
         path = self.state / "env"
         lines = path.read_text().splitlines() if path.exists() else []
         seen = set()
@@ -1570,13 +1578,15 @@ class AdminAgent:
         for line in lines:
             key = line.split("=", 1)[0] if "=" in line else ""
             if key in updates:
-                rewritten.append(f"{key}={updates[key]}")
                 seen.add(key)
+                if updates[key] is None:
+                    continue
+                rewritten.append(f"{key}={quote_env(str(updates[key]))}")
             else:
                 rewritten.append(line)
         for key, value in updates.items():
-            if key not in seen:
-                rewritten.append(f"{key}={value}")
+            if key not in seen and value is not None:
+                rewritten.append(f"{key}={quote_env(str(value))}")
         path.write_text("\n".join(rewritten) + "\n")
         os.chmod(path, 0o600)
 
@@ -1698,6 +1708,50 @@ class AdminAgent:
             )
         except CopilotError as exc:
             raise AgentError(str(exc)) from exc
+
+    def branding_get(self, args: dict, actor: str) -> dict:
+        del args, actor
+        from lib.branding import describe, load
+
+        return {"branding": describe(load(self.state / "runtime"), "/admin")}
+
+    def branding_save(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.branding import BrandingError, commit, load
+
+        files = {}
+        for key in ("logo_light", "logo_dark", "favicon"):
+            files[key] = str(args.pop(key + "_b64", "") or "")
+        reference = str(args.pop("exception_reference", "") or "")
+        self._confirm(args, "SAVE")
+        current = load(self.state / "runtime")
+        kind = str(args.get("license_exception") or "")
+        if not reference and kind == (current.get("license_exception") or ""):
+            reference = current.get("exception_reference") or ""
+        clear = set()
+        for key in ("logo_light", "logo_dark", "favicon"):
+            if args.pop("clear_" + key, False):
+                clear.add(key)
+        fields = {
+            "organization_name": args.get("organization_name", ""),
+            "assistant_name": args.get("assistant_name", ""),
+            "accent": args.get("accent", ""),
+            "primary": args.get("primary", ""),
+            "sign_in_message": args.get("sign_in_message", ""),
+            "welcome": args.get("welcome", ""),
+            "support_contact": args.get("support_contact", ""),
+            "footer": args.get("footer", ""),
+            "license_exception": kind,
+            "exception_reference": reference,
+        }
+        try:
+            record = commit(self.state / "runtime", fields, files, clear)
+        except BrandingError as exc:
+            raise AgentError(str(exc)) from exc
+        from lib.branding import describe, webui_env
+
+        self._update_env(webui_env(record))
+        return {"branding": describe(record, "/admin")}
 
 
 def verify_assertion(token: str, key: bytes) -> dict:

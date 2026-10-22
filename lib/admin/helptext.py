@@ -956,6 +956,97 @@ ADMIN_HELP: tuple[Help, ...] = (
             "You must type SAVE and enter a current authenticator code.",
         ),
     ),
+    _help(
+        "branding-save",
+        "Save institution branding",
+        "Stores the office name, assistant name, colors, and the words used on LocalDesk pages. You type SAVE and enter a current authenticator code.",
+        (
+            "The same record is used by the admin console, alerts, and generated documents.",
+            "Skipping the fields keeps a plain wordmark and a dark blue.",
+            "An auditor can read the record and cannot change it.",
+        ),
+        (
+            "Helpdesk cannot save branding.",
+            "You must type SAVE.",
+            "A color that is too light on white is refused.",
+        ),
+        recommended=True,
+    ),
+    _help(
+        "branding-logo",
+        "Logo and favicon",
+        "Accepts a PNG or SVG for the light logo, the dark logo, and the favicon. Each file is size limited, scanned, and an SVG is cleaned.",
+        (
+            "A script, an event handler, or an outside address is removed or refused.",
+            "The virus scan runs before the file is kept.",
+            "LocalDesk pages can show the logo. The chat product does not.",
+        ),
+        (
+            "ClamAV must accept the file or it is not kept.",
+            "A file over the size limit is refused.",
+            "The Open WebUI favicon in the chat image is not replaced.",
+        ),
+    ),
+    _help(
+        "branding-colors",
+        "Accent and primary colors",
+        "Both colors must stay readable as text on a white page. The check uses the usual contrast ratio of 4.5 to 1.",
+        (
+            "Buttons and links stay readable for people who need contrast.",
+            "The default blue already passes the check.",
+            "Generated documents can use the primary color for the title.",
+        ),
+        (
+            "A pale color is refused even if it matches a printed brand book.",
+            "The dark theme keeps its own light text color so it stays readable.",
+            "The chat product theme is not recolored.",
+        ),
+    ),
+    _help(
+        "branding-message",
+        "Sign-in message and welcome",
+        "Optional words on the admin sign-in page and on LocalDesk pages. The chat sign-in page keeps the Open WebUI name and logo.",
+        (
+            "Staff can see a short office message before they use the console.",
+            "The welcome text can greet people on LocalDesk pages.",
+            "Empty fields stay blank, so a skipped setup still looks clean.",
+        ),
+        (
+            "This does not replace the Open WebUI sign-in screen.",
+            "A long message is cut off.",
+            "Markup in that message is refused.",
+        ),
+    ),
+    _help(
+        "branding-footer",
+        "Footer and support contact",
+        "Optional legal text and a support contact. They appear on LocalDesk pages, alerts, and generated documents.",
+        (
+            "A legal line can travel with a Word or PowerPoint file.",
+            "Alerts can name who to contact.",
+            "Leaving both empty keeps the pages quiet.",
+        ),
+        (
+            "Do not put a secret in the footer. It is shown to signed-in people.",
+            "The chat page does not gain this footer. It keeps Open WebUI.",
+            "The text cannot contain markup.",
+        ),
+    ),
+    _help(
+        "branding-exception",
+        "Open WebUI license exception",
+        "Records one of the three exceptions in the Open WebUI license before the chat name is changed. LocalDesk does not verify it.",
+        (
+            "Fifty or fewer end users in any 30 days is one exception.",
+            "Prior written permission is the second exception.",
+            "An enterprise license that allows the change is the third.",
+        ),
+        (
+            "Without an exception the chat name stays Open WebUI.",
+            "The pinned program still appends (Open WebUI) when the name changes.",
+            "The institution logo is not placed beside the Open WebUI logo.",
+        ),
+    ),
 )
 
 
