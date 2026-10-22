@@ -4,13 +4,13 @@ This is the package to review before a general release. It is not merged, and it
 
 Package file: `wingman_1.0.0-rc1_amd64.deb`. The CI artifact keeps that file and `SHA256SUMS` for 3 days on the push whose `VERSION` contains `rc`. Check the hash with `sha256sum -c SHA256SUMS`.
 
-Install:
+Install this candidate from the package:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash
+sudo apt install ./wingman_1.0.0-rc1_amd64.deb
 ```
 
-or `sudo apt install ./wingman_1.0.0-rc1_amd64.deb`. The old repository URL `https://github.com/MontarxDev/localdesk-ai` redirects to `https://github.com/MontarxDev/wingman`.
+The one-liner `curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash` tracks `main`. It installs this candidate only after the release is merged. The old repository URL `https://github.com/MontarxDev/localdesk-ai` redirects to `https://github.com/MontarxDev/wingman`.
 
 ## What is included
 

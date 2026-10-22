@@ -6,18 +6,18 @@ One page for the IT administrator installing release candidate **1.0.0-rc1** on 
 
 An Ubuntu 24.04 server, or a derivative whose `ID_LIKE` contains `ubuntu` and whose Ubuntu codename is `noble` (Linux Mint 22 is the one we have run). You need root, a static IP or a DNS name you can point at that IP, and a way to reach the server over SSH. The chat page uses ports 80 and 443. The setup wizard uses localhost only.
 
-## Install
+## Install this candidate
 
-On the server, either run the one-liner:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash
-```
-
-or install the release-candidate package and let the package start the wizard:
+Install the release-candidate package. It starts the wizard:
 
 ```bash
 sudo apt install ./wingman_1.0.0-rc1_amd64.deb
+```
+
+The one-liner below tracks the `main` branch. It installs this candidate only after the release is merged. Until then, use the `.deb`.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash
 ```
 
 The package prints a setup code and `Open http://127.0.0.1:8790/setup`. From your laptop:
