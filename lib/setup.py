@@ -104,6 +104,7 @@ def hardware(users: int = 4, vision: bool = False, engine: str | None = None) ->
         ]
         info["alternatives"] = []
         info["embed_model"] = "all-minilm"
+        info["rejected"] = []
         info["reranker"] = ""
         info["hybrid_search"] = False
         info["concurrency_note"] = CONCURRENCY_NOTE
@@ -335,10 +336,13 @@ def apply(raw: dict, log=log_print) -> dict:
         _compose(env, log, "stop", "vllm", extra_profiles=("vllm",), check=False)
     log("Waiting for the assistant to answer.")
     _wait_http("http://127.0.0.1/health", log)
-    embed = env["LOCALDESK_EMBED_MODEL"]
-    embed_pull = embed if ":" in embed else f"{embed}:latest"
+    embed_pull = env["LOCALDESK_EMBED_MODEL"]
+    if ":latest" in embed_pull:
+        raise RuntimeError(f"Refusing to download a floating tag ({embed_pull}).")
     if engine in {"ollama", "both"}:
         model = env.get("LOCALDESK_OLLAMA_MODEL") or env["LOCALDESK_MODEL"]
+        if ":latest" in model:
+            raise RuntimeError(f"Refusing to download a floating tag ({model}).")
         log(f"Downloading the Ollama chat model ({model}).")
         _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
     else:
@@ -503,6 +507,9 @@ def _ensure_laya(env: dict, log) -> None:
         _run(["git", "clone", env["LAYA_GIT"], str(dest)], log)
     _run(["git", "fetch", "--depth", "1", "origin", env["LAYA_REF"]], log, cwd=dest)
     _run(["git", "checkout", "--detach", env["LAYA_REF"]], log, cwd=dest)
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=dest, text=True).strip()
+    if revision != env["LAYA_REF"]:
+        raise RuntimeError(f"Laya checkout {revision} did not match the pinned commit {env['LAYA_REF']}.")
     override = ROOT / "addons" / "laya" / "network.yml"
     _run(
         [
@@ -521,7 +528,15 @@ def _ensure_laya(env: dict, log) -> None:
         ],
         log,
         cwd=dest,
-        env={**os.environ, "LAYA_API_KEY": env["LAYA_API_KEY"], "LAYA_DEVICE": "cpu", "COMPOSE_PROJECT_NAME": "localdesk-laya"},
+        env={
+            **os.environ,
+            "LAYA_API_KEY": env["LAYA_API_KEY"],
+            "LAYA_DEVICE": "cpu",
+            "LAYA_PYTHON_IMAGE": env.get("LAYA_PYTHON_IMAGE", ""),
+            "COMPOSE_PROJECT_NAME": "localdesk-laya",
+            "DO_NOT_TRACK": "1",
+            "HF_HUB_DISABLE_TELEMETRY": "1",
+        },
     )
 
 

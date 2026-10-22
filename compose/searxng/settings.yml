@@ -10,3 +10,4 @@ search:
 general:
   instance_name: "LocalDesk search"
   donation_url: false
+  enable_metrics: false

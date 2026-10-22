@@ -13,6 +13,7 @@ from pathlib import Path
 
 from lib import setup, wizard
 from lib.access import membership_edits
+from lib.guide import render_index, render_topic
 from lib.models import engine_status_lines, format_report, mapped_model_id, rank, try_refresh
 from lib.models import detect_hardware
 from lib.render_env import parse_env
@@ -343,6 +344,17 @@ def cmd_models_test(_args) -> None:
     setup._capability_check(env, print)
 
 
+def cmd_help(args) -> None:
+    if not args.topic:
+        print(render_index(), end="")
+        return
+    text = render_topic(args.topic)
+    if text is None:
+        print(render_index(), end="")
+        raise SystemExit(f"No explanation for {args.topic!r}. Topics are listed above.")
+    print(text, end="")
+
+
 def cmd_domain(args) -> None:
     result = setup.set_domain(args.name)
     print(result["url"])
@@ -430,6 +442,9 @@ def main() -> None:
     install_model.set_defaults(func=cmd_models_install)
     test_model = models_sub.add_parser("test")
     test_model.set_defaults(func=cmd_models_test)
+    help_cmd = sub.add_parser("help")
+    help_cmd.add_argument("topic", nargs="?")
+    help_cmd.set_defaults(func=cmd_help)
     domain = sub.add_parser("domain")
     domain.add_argument("name")
     domain.set_defaults(func=cmd_domain)

@@ -1,5 +1,8 @@
 name: localdesk
 
+# Internal services have no host port. Only Caddy is on the office network,
+# and n8n stays on 127.0.0.1. Image names come from VERSIONS and include a digest.
+
 networks:
   web:
   sandbox:
@@ -15,32 +18,54 @@ volumes:
   searxng:
   hf-cache:
 
+x-lockdown: &lockdown
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  read_only: true
+
 services:
   caddy:
+    <<: *lockdown
     image: ${CADDY_IMAGE}
     restart: unless-stopped
+    cap_add:
+      - NET_BIND_SERVICE
     ports:
       - "80:80"
       - "443:443"
+    env_file:
+      - ./telemetry.env
     environment:
       ACME_EMAIL: ${WEBUI_ADMIN_EMAIL}
     volumes:
       - ${LOCALDESK_STATE_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
+    tmpfs:
+      - /tmp
+      - /run
     networks: [web]
     depends_on:
       - open-webui
 
   db:
+    <<: *lockdown
     image: ${POSTGRES_IMAGE}
     restart: unless-stopped
+    env_file:
+      - ./telemetry.env
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    tmpfs:
+      - /tmp
+      - /run/postgresql
+      - /var/run/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
@@ -49,13 +74,19 @@ services:
     networks: [web]
 
   ollama:
+    <<: *lockdown
     image: ${OLLAMA_IMAGE}
     restart: unless-stopped
+    env_file:
+      - ./telemetry.env
     environment:
       OLLAMA_NO_CLOUD: "1"
       OLLAMA_HOST: 0.0.0.0:11434
     volumes:
       - ollama:/root/.ollama
+    tmpfs:
+      - /tmp
+      - /run
     networks: [web]
     healthcheck:
       test: ["CMD", "ollama", "list"]
@@ -65,16 +96,22 @@ services:
       start_period: 20s
 
   open-webui:
+    <<: *lockdown
     image: ${OPEN_WEBUI_IMAGE}
     restart: unless-stopped
     env_file:
       - ${LOCALDESK_ENV_FILE}
+      - ./telemetry.env
     volumes:
       - webui:/app/backend/data
       - ${LOCALDESK_STATE_DIR}/ldap-ca.crt:/etc/localdesk/ldap-ca.crt:ro
     environment:
       # Container-only listener. This service publishes no host port.
       PORT: "8080"
+    tmpfs:
+      - /tmp
+      - /run
+      - /root/.cache
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -95,10 +132,12 @@ services:
       start_period: 30s
 
   ingest:
+    <<: *lockdown
     image: ${PYTHON_IMAGE}
     restart: unless-stopped
     env_file:
       - ${LOCALDESK_ENV_FILE}
+      - ./telemetry.env
     environment:
       LOCALDESK_SHARED: /shared
       LOCALDESK_INGEST_STATE: /state/ingested.json
@@ -106,8 +145,11 @@ services:
       PYTHONPATH: /opt/localdesk
     volumes:
       - ${LOCALDESK_INSTALL_DIR}:/opt/localdesk:ro
-      - ${LOCALDESK_SHARED_DIR}:/shared
+      - ${LOCALDESK_SHARED_DIR}:/shared:ro
       - ${LOCALDESK_STATE_DIR}/ingest:/state
+    tmpfs:
+      - /tmp
+      - /run
     command: ["python", "/opt/localdesk/ingest/ingest.py"]
     depends_on:
       open-webui:
@@ -115,22 +157,37 @@ services:
     networks: [web]
 
   docling:
+    <<: *lockdown
     profiles: ["docling"]
     image: ${DOCLING_IMAGE}
     restart: unless-stopped
+    env_file:
+      - ./telemetry.env
     environment:
       DOCLING_SERVE_ENABLE_UI: "0"
       DOCLING_SERVE_API_KEY: ${DOCLING_API_KEY}
+    tmpfs:
+      - /tmp:size=2g
+      - /run
     networks: [web]
 
   code-runner:
+    <<: *lockdown
     profiles: ["code"]
+    # The runner writes a workspace, so the root filesystem stays writable.
+    # The base image is still digest-pinned. NET_ADMIN lets it install a
+    # firewall, then the image drops that capability itself.
+    read_only: false
+    cap_add:
+      - NET_ADMIN
     build:
       context: ${LOCALDESK_INSTALL_DIR}/sandbox
       args:
         OPEN_TERMINAL_IMAGE: ${OPEN_TERMINAL_IMAGE}
     image: localdesk-code-runner:0.14.2
     restart: unless-stopped
+    env_file:
+      - ./telemetry.env
     environment:
       OPEN_TERMINAL_API_KEY: ${OPEN_TERMINAL_API_KEY}
       # Empty and set: the image blocks every new outbound connection.
@@ -138,23 +195,31 @@ services:
     networks: [sandbox]
     mem_limit: 2g
     pids_limit: 256
-    cap_add:
-      - NET_ADMIN
 
   searxng:
+    <<: *lockdown
     profiles: ["searxng"]
     image: ${SEARXNG_IMAGE}
     restart: unless-stopped
+    env_file:
+      - ./telemetry.env
     environment:
       SEARXNG_SECRET: ${SEARXNG_SECRET}
     volumes:
       - ${LOCALDESK_INSTALL_DIR}/compose/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    tmpfs:
+      - /tmp
+      - /run
+      - /var/cache/searxng
     networks: [web]
 
   n8n:
+    <<: *lockdown
     profiles: ["n8n"]
     image: ${N8N_IMAGE}
     restart: unless-stopped
+    env_file:
+      - ./telemetry.env
     environment:
       N8N_HOST: localhost
       N8N_PROTOCOL: http
@@ -167,12 +232,19 @@ services:
       - "127.0.0.1:5678:5678"
     volumes:
       - n8n:/home/node/.n8n
+    tmpfs:
+      - /tmp
+      - /run
+      - /home/node/.cache
     networks: [web]
 
   ms365:
+    <<: *lockdown
     profiles: ["m365"]
     image: ${MS365_IMAGE}
     restart: unless-stopped
+    env_file:
+      - ./telemetry.env
     environment:
       MS365_MCP_CLIENT_ID: ${MS365_CLIENT_ID}
       MS365_MCP_CLIENT_SECRET: ${MS365_CLIENT_SECRET}
@@ -189,12 +261,18 @@ services:
       - --no-dynamic-registration
       - --public-url
       - ${MS365_PUBLIC_URL}
+    tmpfs:
+      - /tmp
+      - /run
     networks: [web]
 
   vllm:
+    <<: *lockdown
     profiles: ["vllm"]
     image: ${VLLM_IMAGE}
     restart: unless-stopped
+    env_file:
+      - ./telemetry.env
     environment:
       HF_HUB_DISABLE_TELEMETRY: "1"
       VLLM_API_KEY: ${VLLM_API_KEY:-localdesk}
@@ -215,8 +293,11 @@ services:
       - ${VLLM_API_KEY:-localdesk}
     volumes:
       - hf-cache:/root/.cache/huggingface
+    tmpfs:
+      - /tmp
+      - /run
+    shm_size: 8gb
     networks: [web]
-    ipc: host
     deploy:
       resources:
         reservations:

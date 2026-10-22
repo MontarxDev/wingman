@@ -77,6 +77,15 @@
     dt { color: var(--muted); }
     dd { margin: 0; }
     a { color: var(--accent-2); }
+    .guide {
+      background: #f7f4ee; border: 1px solid var(--line); border-radius: 12px;
+      padding: 0.65rem 0.8rem; margin: 0.7rem 0;
+    }
+    .guide p { margin: 0.28rem 0; }
+    .guide strong { font-weight: 700; }
+    .guide details summary { cursor: pointer; color: var(--accent-2); font-weight: 650; margin-top: 0.35rem; }
+    .guide details p { margin-top: 0.35rem; }
+    h3.quiet { font-size: 1rem; margin: 0.8rem 0 0.2rem; }
     @media (max-width: 700px) { .row, dl, .stat { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -100,6 +109,7 @@
       <h2>Welcome</h2>
       <p>This wizard installs a local chat assistant for your staff. People sign in with their work accounts. Files stay on this machine.</p>
       <p class="note">You will choose a model that fits this computer, how people sign in, which groups get a shared folder, and any optional tools. You can change these later with <code>sudo localdesk settings</code> or the <code>localdesk</code> command.</p>
+      <div class="guide" data-guide="welcome"></div>
       <div class="actions"><button type="button" data-next>Next</button></div>
     </section>
 
@@ -109,12 +119,15 @@
       <div class="stat"><b>Processor</b><span id="cpu">Checking…</span></div>
       <div class="stat"><b>Free disk</b><span id="disk">Checking…</span></div>
       <div class="stat"><b>Graphics</b><span id="gpu">Checking…</span></div>
+      <div class="guide" data-guide="hardware"></div>
       <fieldset>
         <legend>Model engine</legend>
         <label class="check"><input type="radio" name="engine" value="ollama" checked> Ollama — GGUF 4-bit (Q4_K_M and similar). Fits a few people at a time.</label>
         <label class="check"><input type="radio" name="engine" value="vllm"> vLLM — AWQ or GPTQ 4-bit. Better when many people send messages at the same time.</label>
         <label class="check"><input type="radio" name="engine" value="both"> Both — keep Ollama and vLLM. Switch later without reinstalling or losing chats.</label>
       </fieldset>
+      <div class="guide" data-guide="engine"></div>
+      <div class="guide" data-guide="quantization"></div>
       <p class="note" id="concurrency-note">vLLM is the better engine for many simultaneous users. Ollama stays available for embeddings either way. Changing the engine later does not erase the database or downloaded weights.</p>
       <div class="row">
         <div>
@@ -122,13 +135,18 @@
           <input id="users" type="number" min="1" max="64" value="4">
         </div>
       </div>
+      <div class="guide" data-guide="users"></div>
       <label class="check"><input id="vision" type="checkbox"> Scanned documents need a vision model</label>
+      <div class="guide" data-guide="vision"></div>
       <label for="model">Chat model</label>
       <select id="model">
         <option value="qwen2.5:0.5b">qwen2.5:0.5b — small, for CPU or a test</option>
       </select>
       <p class="note" id="model-note"></p>
+      <div class="guide" data-guide="model-picker"></div>
       <ul id="alternatives" class="alts"></ul>
+      <h3 class="quiet" id="rejected-title" hidden>Not suggested</h3>
+      <ul id="rejected" class="alts"></ul>
       <p class="note" id="embed-note"></p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
@@ -139,12 +157,15 @@
       <input id="org-name" autocomplete="organization" required>
       <label for="admin-email">Admin email</label>
       <input id="admin-email" type="email" autocomplete="email" required>
+      <div class="guide" data-guide="organization"></div>
       <p class="note">A password is generated and stored in <code>/etc/localdesk/admin-credentials</code>. It is not shown here. Keep this account for emergencies. Everyday staff use their directory sign-in.</p>
+      <div class="guide" data-guide="break-glass"></div>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
     <section id="step-auth" hidden>
       <h2>How people sign in</h2>
+      <div class="guide" data-guide="sign-in"></div>
       <fieldset>
         <legend>Directory</legend>
         <label class="check"><input type="radio" name="auth" value="entra" checked> Microsoft Entra ID (work accounts, including AD synced with Entra Connect)</label>
@@ -152,6 +173,7 @@
         <label class="check"><input type="radio" name="auth" value="later"> Not yet — break-glass admin only, connect the directory later</label>
       </fieldset>
       <div id="entra-fields">
+        <div class="guide" data-guide="entra"></div>
         <div class="row">
           <div><label for="entra-tenant">Tenant ID</label><input id="entra-tenant" spellcheck="false"></div>
           <div><label for="entra-client">Client ID</label><input id="entra-client" spellcheck="false"></div>
@@ -162,6 +184,7 @@
         <p id="entra-result" class="banner" hidden></p>
       </div>
       <div id="ldap-fields" hidden>
+        <div class="guide" data-guide="ldap"></div>
         <div class="row">
           <div><label for="ldap-host">Domain controller</label><input id="ldap-host" spellcheck="false"></div>
           <div><label for="ldap-port">Port</label><input id="ldap-port" inputmode="numeric" value="636"></div>
@@ -181,6 +204,7 @@
 
     <section id="step-groups" hidden>
       <h2>Groups and shared folders</h2>
+      <div class="guide" data-guide="groups"></div>
       <p class="note">One folder per directory group. A file dropped in <code>/srv/localdesk/shared/&lt;group&gt;</code> is searchable only by members of that group. There is no everyone access.</p>
       <label for="groups">Group names, one per line</label>
       <textarea id="groups">staff</textarea>
@@ -190,6 +214,7 @@
 
     <section id="step-m365" hidden>
       <h2>Microsoft 365 <span class="note">(optional)</span></h2>
+      <div class="guide" data-guide="m365"></div>
       <label class="check"><input id="m365-enabled" type="checkbox"> Let people read their own Outlook, calendar, and files</label>
       <p class="note">Read-only scopes: Mail.Read, Calendars.Read, Files.Read, User.Read. Each person approves their own account. One user cannot use another user's token. Leave the groups blank to keep the tool off until you grant it.</p>
       <div class="row">
@@ -205,15 +230,21 @@
 
     <section id="step-addons" hidden>
       <h2>Optional add-ons</h2>
+      <div class="guide" data-guide="docling"></div>
+      <div class="guide" data-guide="code-runner"></div>
       <label class="check"><input id="addon-searxng" type="checkbox"> Private web search (SearXNG). Off for everyone until you grant a group.</label>
+      <div class="guide" data-guide="searxng"></div>
       <label class="check"><input id="addon-n8n" type="checkbox"> Workflows (n8n), bound to this server only, on port 5678 of localhost.</label>
+      <div class="guide" data-guide="n8n"></div>
       <label class="check"><input id="addon-laya" type="checkbox"> Laya router. Off by default. It may only pick a knowledge base the person's groups already allow.</label>
+      <div class="guide" data-guide="laya"></div>
       <p class="note">The code runner is included and has no outbound network. It is admin-only until you grant a group with <code>sudo localdesk grant &lt;group&gt; code</code>.</p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
     <section id="step-review" hidden>
       <h2>Review</h2>
+      <div class="guide" data-guide="review"></div>
       <dl id="review"></dl>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button id="install" type="button">Install</button></div>
     </section>
@@ -232,6 +263,7 @@
       <div class="stat"><b>Admin</b><span id="done-admin"></span></div>
       <p class="note">The admin password is in <code id="done-creds"></code>. It was not printed.</p>
       <h3>A domain and HTTPS</h3>
+      <div class="guide" data-guide="domain"></div>
       <p id="done-domain"></p>
       <p class="note">Shared folders are under <code>/srv/localdesk/shared</code>. This setup page will close itself.</p>
     </section>
@@ -326,6 +358,48 @@
         ? " Reranker: " + hardware.reranker + "."
         : " No extra reranker is loaded on a machine this size.";
       $("embed-note").textContent = "Embedding model: " + embed + "." + rerank;
+      paintRejected(hardware.rejected || []);
+    }
+
+    function labeledLine(label, text) {
+      const line = document.createElement("p");
+      const strong = document.createElement("strong");
+      strong.textContent = label;
+      line.append(strong, document.createTextNode(" " + (text || "")));
+      return line;
+    }
+
+    function fillGuides(topics) {
+      (topics || []).forEach((topic) => {
+        const box = document.querySelector('[data-guide="' + topic.id + '"]');
+        if (!box) return;
+        box.replaceChildren();
+        box.append(labeledLine("What is this?", topic.what));
+        box.append(labeledLine("When to pick it", topic.when));
+        box.append(labeledLine("Tip", topic.tip));
+        if (!topic.more) return;
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Learn more";
+        const more = document.createElement("p");
+        more.textContent = topic.more;
+        details.append(summary, more);
+        box.append(details);
+      });
+    }
+
+    function paintRejected(rows) {
+      const list = $("rejected");
+      const title = $("rejected-title");
+      list.replaceChildren();
+      const items = rows || [];
+      title.hidden = items.length === 0;
+      items.forEach((item) => {
+        const li = document.createElement("li");
+        const engine = item.engine ? " (" + item.engine + ")" : "";
+        li.textContent = (item.id || "model") + engine + " — " + (item.reason || "Not a fit.");
+        list.append(li);
+      });
     }
 
     async function refreshModels() {
@@ -452,6 +526,8 @@
       try {
         await api("/api/session", mode === "settings" ? {password: $("code").value} : {code: $("code").value});
         const state = await api("/api/state");
+        const guide = await api("/api/guide");
+        fillGuides(guide.topics);
         applyHardware(state.hardware);
         if (state.answers.org_name) $("org-name").value = state.answers.org_name;
         if (state.answers.admin_email) $("admin-email").value = state.answers.admin_email;

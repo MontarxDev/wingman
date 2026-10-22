@@ -79,6 +79,21 @@ def _csv(value) -> list[str]:
     return [part.strip() for part in str(value).split(",") if part.strip()]
 
 
+def pin_embed(name: str) -> str:
+    """Use an exact Ollama tag. Never append :latest."""
+    pinned = {
+        "nomic-embed-text": "nomic-embed-text:v1.5",
+        "nomic-embed-text:latest": "nomic-embed-text:v1.5",
+        "all-minilm": "all-minilm:22m",
+        "all-minilm:latest": "all-minilm:22m",
+    }
+    if name in pinned:
+        return pinned[name]
+    if name.endswith(":latest"):
+        raise ValueError(f"Refusing a floating tag {name}. Name the exact model tag.")
+    return name
+
+
 def _small_model(model: str) -> bool:
     name = model.lower()
     return any(token in name for token in (":0.5b", ":1.5b", ":3b", ":135m", "smollm"))
@@ -122,7 +137,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
         raise ValueError(f"unknown engine {engine}")
     model = answers.get("default_model") or answers.get("model") or "qwen2.5:0.5b"
     ollama_model = answers.get("ollama_model") or answers.get("model") or model
-    embed = answers.get("embed_model") or ("nomic-embed-text" if not answers.get("e2e") else "all-minilm")
+    embed = pin_embed(answers.get("embed_model") or ("nomic-embed-text" if not answers.get("e2e") else "all-minilm"))
     small_model = _small_model(model) or _small_model(str(answers.get("model") or ""))
     reranker = "" if answers.get("e2e") else (answers.get("reranker") or "")
     hybrid = bool(answers.get("hybrid_search")) and not answers.get("e2e") and not small_model and bool(reranker)
@@ -206,7 +221,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "OPENAI_API_KEY": "localdesk" if chat_vllm else "",
             "OPENAI_API_KEYS": "localdesk" if chat_vllm else "",
             "RAG_EMBEDDING_ENGINE": "ollama",
-            "RAG_EMBEDDING_MODEL": embed if ":" in embed else f"{embed}:latest",
+            "RAG_EMBEDDING_MODEL": embed,
             "RAG_OLLAMA_BASE_URL": "http://ollama:11434",
             "RAG_RERANKING_MODEL": reranker,
             "ENABLE_RAG_HYBRID_SEARCH": _flag(hybrid),

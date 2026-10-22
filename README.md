@@ -72,6 +72,14 @@ sudo localdesk models test
 
 `models test` warns if a tool call, JSON reply, markdown report, or cited answer fails. It does not remove the model. The first run installs Docker. An NVIDIA driver is installed when a GPU is present and `nvidia-smi` does not work yet; reboot if it says so, then run setup again.
 
+Each setup choice has a short explanation in the wizard (What is this?, When to pick it, a tip, and Learn more) and on the command line:
+
+```bash
+localdesk help
+localdesk help vllm
+localdesk help groups
+```
+
 ## After setup
 
 Changes go through the admin page or the `localdesk` command, not the first-run wizard:

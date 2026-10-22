@@ -96,6 +96,19 @@ class WizardHttpTests(unittest.TestCase):
         status, body, _ = self._request("GET", "/api/state", cookie=cookie)
         self.assertEqual(status, 200)
         self.assertIn("recommended_model", body)
+        status, _, _ = self._request("GET", "/api/guide")
+        self.assertEqual(status, 401)
+        status, body, _ = self._request("GET", "/api/guide", cookie=cookie)
+        self.assertEqual(status, 200)
+        guide = json.loads(body)
+        ids = {topic["id"] for topic in guide["topics"]}
+        self.assertIn("engine", ids)
+        self.assertIn("docling", ids)
+        topic = next(item for item in guide["topics"] if item["id"] == "engine")
+        self.assertTrue(topic["what"] and topic["when"] and topic["tip"] and topic["more"])
+        self.assertIn('data-guide="engine"', html)
+        self.assertIn("fillGuides", html)
+        self.assertIn("Learn more", html)
         status, _, _ = self._request(
             "POST",
             "/api/install",

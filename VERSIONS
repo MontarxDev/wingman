@@ -1,16 +1,19 @@
-# Pinned upstream images. localdesk update pulls these tags and does not float to :latest.
-OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.12.3-slim
-OLLAMA_IMAGE=ollama/ollama:0.40.7
-POSTGRES_IMAGE=pgvector/pgvector:0.8.7-pg16
-CADDY_IMAGE=caddy:2.11.7
-DOCLING_IMAGE=quay.io/docling-project/docling-serve-cpu:v1.37.0
-OPEN_TERMINAL_IMAGE=ghcr.io/open-webui/open-terminal:0.14.2
-PYTHON_IMAGE=python:3.12.12-slim-bookworm
-SEARXNG_IMAGE=searxng/searxng:2026.10.19-81371861f
-N8N_IMAGE=n8nio/n8n:2.44.5
-MS365_IMAGE=ghcr.io/softeria/ms-365-mcp-server:0.170.2
-VLLM_IMAGE=vllm/vllm-openai:v0.32.0
+# Pinned upstream images. Each digest is the registry manifest list.
+# Docker checks the digest on pull. localdesk update does not float to :latest.
+OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.12.3-slim@sha256:5adfb0355bbe4a5860c0ba9482cc0b40f573de3749a21a64cf4789391a14fffc
+OLLAMA_IMAGE=ollama/ollama:0.40.7@sha256:2e6cc92ffa43b4b1a2e70e315407e00ac97ec125afc71277d73c7efe01c4f31b
+POSTGRES_IMAGE=pgvector/pgvector:0.8.7-pg16@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
+CADDY_IMAGE=caddy:2.11.7@sha256:3095ad245c353e3bdb27a38f22a095c1cfa9e295ab21c0214c3e72b0e2960525
+DOCLING_IMAGE=quay.io/docling-project/docling-serve-cpu:v1.37.0@sha256:6eda9c524992147c1b0b06a1a9be4894bd68b1f43c86d92c32f996c4c60d18a3
+OPEN_TERMINAL_IMAGE=ghcr.io/open-webui/open-terminal:0.14.2@sha256:b3a8f4bfb649824e686c3c7d60ab928553466023aba8ef46056d7deafc7a9392
+PYTHON_IMAGE=python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c
+SEARXNG_IMAGE=searxng/searxng:2026.10.19-81371861f@sha256:5ed0323b5f5f8701264ef65e239a2bd83cb57098f2b971fa30bf79c06eeae271
+N8N_IMAGE=n8nio/n8n:2.44.5@sha256:bcb4e4917141f4a5249c8eadf2776d347f4c2ede75adfbbc82064826af9a8ead
+MS365_IMAGE=ghcr.io/softeria/ms-365-mcp-server:0.170.2@sha256:0e063c40f809448c184d55597db2b7a879a14d279f11c9cde881e411fbe056ec
+VLLM_IMAGE=vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
 # Laya is cloned from this commit (release 0.4.13) only when the add-on is enabled.
+# The Python base for that build is digest-pinned. The checkout must match LAYA_REF.
 LAYA_GIT=https://github.com/NandhaKishorM/laya.git
 LAYA_REF=6f0496f797dc7127265d62e1543a62de507d943c
+LAYA_PYTHON_IMAGE=python:3.11-slim-trixie@sha256:cce12316475d7d56d605f76e1d811d0dc4e7227f2d4afd29951521264f504ff8
 MS365_SCOPES=Mail.Read Calendars.Read Files.Read User.Read

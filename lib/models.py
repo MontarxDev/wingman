@@ -709,7 +709,27 @@ def describe(hardware: Hardware, *, users: int = 4, vision: bool = False, engine
         "hybrid_search": report["hybrid_search"],
         "concurrent_users": users,
         "rejected_count": len(report["rejected"]),
+        "rejected": rejection_notes(report),
     }
+
+
+def rejection_notes(report: dict, limit: int = 5) -> list[dict[str, str]]:
+    """A short list of models that were turned away, one line each."""
+    preferred = report.get("engine") or ""
+    rows = sorted(
+        report.get("rejected") or [],
+        key=lambda row: (row.get("engine") != preferred, -float(row.get("params_b") or 0)),
+    )
+    notes = []
+    seen: set[str] = set()
+    for row in rows:
+        if row["id"] in seen:
+            continue
+        seen.add(row["id"])
+        notes.append({"id": row["id"], "engine": row.get("engine") or "", "reason": row.get("reason") or ""})
+        if len(notes) >= limit:
+            break
+    return notes
 
 
 def format_report(report: dict) -> str:
@@ -732,11 +752,23 @@ def format_report(report: dict) -> str:
         lines.append(f"Reranker: {report['reranker']}. {hybrid}")
     else:
         lines.append("Reranker: none. This machine is too small to keep one loaded beside the chat model.")
-    interesting = [row for row in report.get("rejected") or [] if "no tool calling" in row.get("reason", "")]
-    if interesting:
+    notes = rejection_notes(report)
+    if notes:
+        lines.append("")
+        lines.append("Not suggested:")
+        for row in notes:
+            engine = f" ({row['engine']})" if row.get("engine") else ""
+            lines.append(f"- {row['id']}{engine}: {row['reason']}")
+    shown = {row["id"] for row in notes}
+    missing_tools = [
+        row
+        for row in report.get("rejected") or []
+        if "no tool calling" in row.get("reason", "") and row.get("id") not in shown
+    ]
+    if missing_tools:
         lines.append("")
         lines.append("Rejected for missing tool calling:")
-        for row in interesting[:5]:
+        for row in missing_tools[:5]:
             lines.append(f"- {row['id']}: {row['reason']}")
     return "\n".join(lines).rstrip() + "\n"
 

@@ -22,6 +22,26 @@ fi
 apt-get update
 apt-get install -y ca-certificates curl gnupg ldap-utils
 
+# Published signing keys. A download that does not match is deleted.
+DOCKER_KEY_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+NVIDIA_KEY_FINGERPRINT="C95B321B61E88C1809C4F759DDCAE044F796ECB0"
+
+key_fingerprint() {
+  gpg --show-keys --with-colons "$1" 2>/dev/null | awk -F: '/^fpr:/ {print $10; exit}'
+}
+
+require_fingerprint() {
+  local file="$1"
+  local expected="$2"
+  local actual
+  actual="$(key_fingerprint "${file}")"
+  if [[ "${actual}" != "${expected}" ]]; then
+    echo "Signing key ${file} fingerprint ${actual:-missing} did not match ${expected}." >&2
+    rm -f "${file}"
+    exit 1
+  fi
+}
+
 install_docker() {
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     if docker info >/dev/null 2>&1; then
@@ -30,10 +50,16 @@ install_docker() {
     fi
   fi
   install -m 0755 -d /etc/apt/keyrings
-  if [[ ! -f /etc/apt/keyrings/docker.asc ]]; then
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-    chmod a+r /etc/apt/keyrings/docker.asc
+  if [[ -f /etc/apt/keyrings/docker.asc ]] && [[ "$(key_fingerprint /etc/apt/keyrings/docker.asc)" != "${DOCKER_KEY_FINGERPRINT}" ]]; then
+    rm -f /etc/apt/keyrings/docker.asc
   fi
+  if [[ ! -f /etc/apt/keyrings/docker.asc ]]; then
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc.part
+    chmod a+r /etc/apt/keyrings/docker.asc.part
+    require_fingerprint /etc/apt/keyrings/docker.asc.part "${DOCKER_KEY_FINGERPRINT}"
+    mv /etc/apt/keyrings/docker.asc.part /etc/apt/keyrings/docker.asc
+  fi
+  require_fingerprint /etc/apt/keyrings/docker.asc "${DOCKER_KEY_FINGERPRINT}"
   # shellcheck disable=SC1091
   . /etc/os-release
   arch="$(dpkg --print-architecture)"
@@ -74,8 +100,13 @@ install_docker
 
 if [[ "${LOCALDESK_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>&1; then
   if ! dpkg -s nvidia-container-toolkit >/dev/null 2>&1; then
-    curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-      | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+    curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey -o /tmp/nvidia-container-toolkit.asc
+    require_fingerprint /tmp/nvidia-container-toolkit.asc "${NVIDIA_KEY_FINGERPRINT}"
+    rm -f /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+    gpg --batch --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg /tmp/nvidia-container-toolkit.asc
+    rm -f /tmp/nvidia-container-toolkit.asc
+    chmod a+r /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+    require_fingerprint /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg "${NVIDIA_KEY_FINGERPRINT}"
     curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
       | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
       > /etc/apt/sources.list.d/nvidia-container-toolkit.list

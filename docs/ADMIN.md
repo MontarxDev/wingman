@@ -122,6 +122,12 @@ sudo localdesk models test
 
 `models test` runs a tool call, a JSON reply, a short markdown report, and a cited answer. A failure is a warning. The model stays installed so you can switch to an alternative. The automated install pins `qwen2.5:0.5b` and skips this check.
 
+`localdesk help` and `localdesk help <topic>` print the same plain-language notes the wizard shows (for example `localdesk help vllm`, `localdesk help docling`, `localdesk help entra`).
+
+## Images and downloads
+
+Container images in `VERSIONS` are pinned as `tag@sha256:…`. Do not switch them to a floating tag. The Docker and NVIDIA apt keys are checked against known fingerprints before they are trusted. Ollama embedding models are pulled as `nomic-embed-text:v1.5` and `all-minilm:22m`. Usage telemetry is turned off for every service. Containers drop all capabilities, set `no-new-privileges`, and use a read-only root filesystem where the service can still run. Only Caddy is published on the office network (ports 80 and 443). n8n stays on `127.0.0.1:5678`. Everything else is reachable only inside the Docker network.
+
 ## Backups
 
 ```bash

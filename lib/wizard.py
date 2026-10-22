@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from lib import setup
+from lib.guide import as_dicts
 
 PAGE = Path(__file__).resolve().parents[1] / "share" / "wizard" / "index.html"
 STATE_DIR = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk"))
@@ -96,6 +97,9 @@ class Handler(BaseHTTPRequestHandler):
             if answers_path.exists():
                 answers = json.loads(answers_path.read_text())
             self._json(200, {"hardware": info, "answers": answers, "mode": self.server.state.mode, "ip": setup.lan_ip()})
+            return
+        if path == "/api/guide":
+            self._json(200, {"topics": as_dicts()})
             return
         if path == "/api/progress":
             with self.server.state.lock:
