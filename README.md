@@ -12,7 +12,7 @@ Two installers share one setup program (`lib/setup.py`):
 On the Ubuntu server:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MontarxDev/localdesk-ai/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash
 ```
 
 Or build and install the package (GitHub Releases also attaches `wingman_<version>_amd64.deb` when a `v*` tag is pushed):

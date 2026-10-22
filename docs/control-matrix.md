@@ -125,7 +125,7 @@ Wingman pages, alerts, and generated documents take the institution record. The 
 
 ## Product name 0.2.12
 
-The command, package, pages, paths, and environment variables are Wingman. An existing `/etc/localdesk` tree is moved, a symlink is left behind, and a file that already exists on both sides is kept with the old bytes saved beside it. `localdesk` still runs and prints a notice. `LOCALDESK_*` still reads and warns. `LocalDesk-Admins` and the other previous role groups still authorize. The Compose project name, the Postgres role, and the GitHub repository URL stay so volumes, database logins, and the clone address do not change. Test: `tests/test_migration.py`.
+The command, package, pages, paths, and environment variables are Wingman. An existing `/etc/localdesk` tree is moved, a symlink is left behind, and a file that already exists on both sides is kept with the old bytes saved beside it. `localdesk` still runs and prints a notice. `LOCALDESK_*` still reads and warns. `LocalDesk-Admins` and the other previous role groups still authorize. The clone address is `https://github.com/MontarxDev/wingman`; `https://github.com/MontarxDev/localdesk-ai` redirects there. The Compose project name and the Postgres role stay so volumes and database logins do not change. Test: `tests/test_migration.py`.
 
 ## Still true after 0.2.6
 

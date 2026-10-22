@@ -32,7 +32,7 @@ fi
 if [[ ! -f "${SOURCE}/lib/setup.py" ]]; then
   SOURCE="/tmp/wingman-src"
   rm -rf "${SOURCE}"
-  git clone --depth 1 "${WINGMAN_REPO:-https://github.com/MontarxDev/localdesk-ai.git}" "${SOURCE}"
+  git clone --depth 1 "${WINGMAN_REPO:-https://github.com/MontarxDev/wingman.git}" "${SOURCE}"
 fi
 
 install -d /opt/wingman

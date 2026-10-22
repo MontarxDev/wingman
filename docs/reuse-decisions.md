@@ -80,9 +80,8 @@ Wingman's own wizard, admin console, `/wingman` pages, alert text, and default W
 
 ## Names kept on purpose
 
-The product name is Wingman. These identifiers stay so an existing install does not lose data. This is not a missed rename.
+The product name is Wingman. The repository is [https://github.com/MontarxDev/wingman](https://github.com/MontarxDev/wingman). `https://github.com/MontarxDev/localdesk-ai` redirects there. The installer clones `https://github.com/MontarxDev/wingman.git` unless `WINGMAN_REPO` is set. These identifiers stay so an existing install does not lose data. This is not a missed rename.
 
-- The GitHub repository URL stays `https://github.com/MontarxDev/localdesk-ai.git` until the repository itself is renamed.
 - Compose project `name: localdesk` keeps Docker volumes such as `localdesk_pgdata` attached. The installer does not pass `--project-name`.
 - Postgres role and database stay `localdesk`, so an existing database still authenticates.
 - The external Docker network stays `localdesk_web`.

@@ -39,6 +39,9 @@ Replaces: localdesk
 Conflicts: localdesk
 Provides: localdesk
 Maintainer: Wingman <wingman@localhost>
+Homepage: https://github.com/MontarxDev/wingman
+Vcs-Git: https://github.com/MontarxDev/wingman.git
+Vcs-Browser: https://github.com/MontarxDev/wingman
 Description: Private local AI server
  Wingman installs a local chat assistant and a browser setup wizard.
  Docker is installed on first setup. Knowledge bases stay on this machine.

@@ -211,6 +211,22 @@ class MigrationTests(unittest.TestCase):
         self.assertIn("Conflicts: localdesk", script)
         self.assertIn("Provides: localdesk", script)
         self.assertIn("wingman_${VERSION}_${ARCH}.deb", script)
+        self.assertIn("Homepage: https://github.com/MontarxDev/wingman", script)
+        self.assertIn("Vcs-Git: https://github.com/MontarxDev/wingman.git", script)
+        self.assertIn("Vcs-Browser: https://github.com/MontarxDev/wingman", script)
+        install = (ROOT / "install.sh").read_text()
+        readme = (ROOT / "README.md").read_text()
+        self.assertIn("https://github.com/MontarxDev/wingman.git", install)
+        self.assertNotIn("localdesk-ai", install)
+        self.assertIn(
+            "https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh",
+            readme,
+        )
+        self.assertNotIn("localdesk-ai", readme)
+        decisions = (ROOT / "docs" / "reuse-decisions.md").read_text()
+        matrix = (ROOT / "docs" / "control-matrix.md").read_text()
+        self.assertIn("https://github.com/MontarxDev/wingman", decisions)
+        self.assertIn("https://github.com/MontarxDev/wingman", matrix)
         env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/tmp")}
         alias = subprocess.run(
             ["bash", str(ROOT / "bin" / "localdesk")],
