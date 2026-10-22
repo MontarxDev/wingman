@@ -82,7 +82,6 @@ class BrowserGateTests(unittest.TestCase):
         admin = ThreadingHTTPServer(("127.0.0.1", 0), AdminHandler)
         admin_port = admin.server_address[1]
         threading.Thread(target=admin.serve_forever, daemon=True).start()
-        code = totp_code(secret, int(__import__("time").time()))
         try:
             with sync_playwright() as playwright:
                 try:
@@ -97,14 +96,21 @@ class BrowserGateTests(unittest.TestCase):
                 page.goto(f"http://127.0.0.1:{front_port}/", wait_until="domcontentloaded")
                 page.locator("#email").fill(email)
                 page.locator("#password").fill("correct-horse")
-                wrong = "000000" if code != "000000" else "111111"
+                # A code from before the browser starts can be outside the gate's
+                # ±30s window once Chromium has finished launching.
+                current = totp_code(secret, int(__import__("time").time()))
+                wrong = "000000" if current != "000000" else "111111"
                 page.locator("#totp").fill(wrong)
                 page.locator("#submit").click()
                 page.locator("#status").get_by_text("not valid").wait_for(timeout=10000)
                 self.assertTrue(page.locator("#signin").is_visible())
-                page.locator("#totp").fill(code)
+                page.locator("#totp").fill(totp_code(secret, int(__import__("time").time())))
                 page.locator("#submit").click()
-                page.locator("#message").wait_for(timeout=10000)
+                try:
+                    page.locator("#message").wait_for(timeout=10000)
+                except Exception as exc:
+                    status = page.locator("#status").inner_text()
+                    raise AssertionError(f"chat did not open; sign-in status: {status}") from exc
                 page.locator("#message").fill("hello")
                 page.locator("button[type=submit]").click()
                 page.get_by_text("Stored reply").wait_for(timeout=10000)
