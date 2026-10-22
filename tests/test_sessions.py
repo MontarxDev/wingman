@@ -741,7 +741,7 @@ class AdminAndCliTests(unittest.TestCase):
         self.assertIn("runtime", block)
         self.assertIn("/audit", block)
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("localdesk_0.2.8_amd64.deb", readme)
+        self.assertIn("localdesk_0.2.9_amd64.deb", readme)
         self.assertIn('id="reauth-code"', html)
         self.assertNotIn("denied until they sign in again", readme)
 

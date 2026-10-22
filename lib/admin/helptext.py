@@ -790,6 +790,66 @@ ADMIN_HELP: tuple[Help, ...] = (
             "This does not create an account. The person still signs in with the directory.",
         ),
     ),
+    _help(
+        "connections-catalog",
+        "Approved outside apps",
+        "Lists the remote apps LocalDesk is willing to call. Each address is the vendor's own server. This page does not contact them.",
+        (
+            "Only the published Monday, Atlassian, Slack, HubSpot, Salesforce, and Google Workspace servers are offered.",
+            "A pasted token is encrypted for that person and is not written to the audit log.",
+            "Answers from those apps are marked as untrusted text before the model reads them.",
+        ),
+        (
+            "Google Workspace servers are a developer preview and can change.",
+            "Slack's sign-in name and the server host are not always the same.",
+            "An app that is not on this list cannot be added by typing its address.",
+        ),
+    ),
+    _help(
+        "connections-save",
+        "Save one person's connection",
+        "Stores an access token for the signed-in admin, encrypted on this server. The default is read only.",
+        (
+            "Each person has their own token. Another person's token is not shown here.",
+            "Read only is the default, so a chat cannot change the outside app.",
+            "Saving needs a current authenticator code and the word SAVE.",
+        ),
+        (
+            "The token is a secret. Anyone who can read this server's secret files could use it.",
+            "LocalDesk does not complete the vendor sign-in page for you.",
+            "A wrong token fails later, when a chat actually asks that app.",
+        ),
+    ),
+    _help(
+        "connections-write",
+        "Allow a connection to change data",
+        "Turns off read only for that one app. You must type ALLOW WRITE, and each later change asks for the same words.",
+        (
+            "Writes stay off until you opt in for that app.",
+            "A read-only connection still refuses a change even if the words are typed.",
+            "The allowed host is only the vendor host stored with the connection.",
+        ),
+        (
+            "A write can create or edit records in that outside app.",
+            "The vendor's own permissions still apply to the token you pasted.",
+            "This does not add the app to the chat tool list by itself.",
+        ),
+    ),
+    _help(
+        "connections-disconnect",
+        "Disconnect an app",
+        "Deletes the stored token and the connection row. Type DISCONNECT and enter a current authenticator code.",
+        (
+            "The token file is removed, so later calls have nothing to send.",
+            "An administrator can disconnect someone else's connection.",
+            "The catalog entry stays. Only this person's link is removed.",
+        ),
+        (
+            "The person has to connect again before chat can use that app.",
+            "Disconnect does not revoke the token at the vendor. Do that in the vendor's settings too.",
+            "An auditor can see that a connection existed but cannot remove it.",
+        ),
+    ),
 )
 
 

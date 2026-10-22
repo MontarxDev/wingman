@@ -94,6 +94,7 @@ The 0.2.4 package was installed on Linux Mint 22.3 with an RTX 3080 (10 GB). The
 | gVisor runtime | built | runsc is merged into Docker's config, other runtimes stay, and Docker restarts when the file changes. | `tests/test_stormview.py` |
 | Citation names | built | An empty citation name is filled from the ingest catalog. | `tests/test_stormview.py` |
 | Installer end to end in CI | built | GitHub Actions runs the unit tests, builds the `.deb`, and runs the installer with the small E2E model. | `.github/workflows/ci.yml`, `tests/e2e_deb.sh` |
+| Outside app connections | built | A person stores their own token for a catalog MCP server. The token is encrypted. The default is read only. A write needs the words ALLOW WRITE. The module does not open a socket and does not add the server to the chat tool list. | `tests/test_connections.py` |
 
 ## Still true after 0.2.6
 

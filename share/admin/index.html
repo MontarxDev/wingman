@@ -35,6 +35,7 @@
         <button type="button" data-page="audit">Audit log</button>
         <button type="button" data-page="access">Users and access</button>
         <button type="button" data-page="skills">Skills</button>
+        <button type="button" data-page="connections">Connections</button>
         <button type="button" data-page="models">Models and engine</button>
         <button type="button" data-page="sources">Knowledge sources</button>
         <button type="button" data-page="documents">Documents</button>
@@ -206,6 +207,31 @@
         <div class="actions">
           <button type="button" id="skill-approvers-save" data-help="skills-approvers-save">Save approvers</button>
         </div>
+      </section>
+      <section id="page-connections" data-page-panel="connections" hidden>
+        <h2>Connections</h2>
+        <p data-help="connections-catalog">Approved apps only. Each person connects their own account. This page does not call the app.</p>
+        <div id="connections-catalog"></div>
+        <h3>Connect an account</h3>
+        <label>App
+          <select id="connection-product" data-help="connections-save"></select>
+        </label>
+        <label>Salesforce address
+          <input id="connection-org" type="text" autocomplete="off">
+        </label>
+        <label>Access token
+          <input id="connection-token" type="password" autocomplete="off">
+        </label>
+        <label>Groups that may see it
+          <input id="connection-groups" type="text" value="staff">
+        </label>
+        <label data-help="connections-write">
+          <input id="connection-write" type="checkbox">
+          Allow this connection to change data
+        </label>
+        <button type="button" id="connection-save">Save connection</button>
+        <h3 data-help="connections-disconnect">Connected accounts</h3>
+        <div id="connections-list"></div>
       </section>
       <section id="page-models" data-page-panel="models" hidden>
         <h2>Models and engine</h2>

@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from lib.connections import ConnectionBook, ConnectionError
 from lib.models import CATALOG, find_candidate
 from lib.security.auditlog import append_event, verify_chain
 from lib.security.controls import (
@@ -94,6 +95,8 @@ READ_COMMANDS = frozenset(
         "skills.history",
         "skills.notices",
         "skills.approvers.get",
+        "connections.catalog",
+        "connections.list",
     }
 )
 HELPDESK_COMMANDS = READ_COMMANDS | frozenset(
@@ -130,6 +133,8 @@ REAUTH = frozenset(
         "privacy.erase",
         "skills.revoke",
         "skills.approvers.save",
+        "connections.save",
+        "connections.disconnect",
     }
 )
 SERVICES = ("caddy", "chat-gate", "open-webui", "db", "ollama", "vllm", "docling", "ingest", "admin")
@@ -256,6 +261,11 @@ class AdminAgent:
             "skills.revoke": self.skills_revoke,
             "skills.approvers.get": self.skills_approvers_get,
             "skills.approvers.save": self.skills_approvers_save,
+            "connections.catalog": self.connections_catalog,
+            "connections.list": self.connections_list,
+            "connections.save": self.connections_save,
+            "connections.disconnect": self.connections_disconnect,
+            "connections.plan": self.connections_plan,
             "logs.tail": self.logs_tail,
             "auth.login": self.auth_login,
             "auth.logout": self.auth_logout,
@@ -1561,6 +1571,76 @@ class AdminAgent:
                 rewritten.append(f"{key}={value}")
         path.write_text("\n".join(rewritten) + "\n")
         os.chmod(path, 0o600)
+
+    def _connections(self) -> ConnectionBook:
+        runtime = self.state / "runtime"
+        return ConnectionBook(
+            runtime / "connections.json",
+            self.state / "secrets" / "connections.key",
+            self.state / "secrets" / "connections",
+        )
+
+    def _connection_call(self, action):
+        try:
+            return action()
+        except ConnectionError as exc:
+            raise AgentError(str(exc)) from exc
+
+    def _sees_every_connection(self, actor: str) -> bool:
+        for row in self._sessions().values():
+            if row.get("upn") == actor and set(row.get("groups") or []) & {ADMIN_GROUP, AUDITOR_GROUP}:
+                return True
+        return False
+
+    def connections_catalog(self, args: dict, actor: str) -> dict:
+        del args, actor
+        from lib.connections import catalog
+
+        return {"catalog": catalog()}
+
+    def connections_list(self, args: dict, actor: str) -> dict:
+        del args
+        rows = self._connections().list_rows(actor, see_all=self._sees_every_connection(actor))
+        return {"connections": rows}
+
+    def connections_save(self, args: dict, actor: str) -> dict:
+        book = self._connections()
+        return self._connection_call(
+            lambda: book.connect(
+                actor,
+                str(args.get("product") or ""),
+                str(args.get("token") or ""),
+                org_url=str(args.get("org_url") or ""),
+                read_only=bool(args.get("read_only", True)),
+                allow_groups=args.get("allow_groups") or [],
+                deny_groups=args.get("deny_groups") or [],
+                confirm=str(args.get("confirm") or ""),
+            )
+        )
+
+    def connections_disconnect(self, args: dict, actor: str) -> dict:
+        book = self._connections()
+        admin = self._sees_every_connection(actor) and ADMIN_GROUP in self._actor_groups(actor)
+        return self._connection_call(
+            lambda: book.disconnect(
+                actor,
+                str(args.get("id") or ""),
+                confirm=str(args.get("confirm") or ""),
+                admin=admin,
+            )
+        )
+
+    def connections_plan(self, args: dict, actor: str) -> dict:
+        book = self._connections()
+        return self._connection_call(
+            lambda: book.plan(
+                actor,
+                str(args.get("id") or ""),
+                write=bool(args.get("write")),
+                confirm=str(args.get("confirm") or ""),
+                text=str(args.get("text") or ""),
+            )
+        )
 
 
 def verify_assertion(token: str, key: bytes) -> dict:

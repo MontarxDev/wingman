@@ -186,6 +186,7 @@ function showPage(name) {
     alerts: loadAlerts,
     settings: loadSettings,
     skills: loadSkills,
+    connections: loadConnections,
   };
   const title = name.charAt(0).toUpperCase() + name.slice(1);
   setPageState("Loading " + title + "…", "loading");
@@ -1159,6 +1160,72 @@ document.getElementById("evidence-build").addEventListener("click", function () 
 document.getElementById("logs-tail").addEventListener("click", function () {
   call("logs.tail", { service: document.getElementById("log-service").value }).then(function (result) {
     document.getElementById("log-text").textContent = result.text || "No lines.";
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+function loadConnections() {
+  return Promise.all([call("connections.catalog"), call("connections.list")]).then(function (parts) {
+    const catalogNode = document.getElementById("connections-catalog");
+    clear(catalogNode);
+    const select = document.getElementById("connection-product");
+    clear(select);
+    (parts[0].catalog || []).forEach(function (item) {
+      const row = el("p");
+      row.appendChild(el("strong", item.title));
+      const detail = item.url ? item.url : "Your own Salesforce address";
+      row.appendChild(document.createTextNode(" — " + detail + ". " + (item.note || "")));
+      catalogNode.appendChild(row);
+      const option = el("option", item.title);
+      option.value = item.id;
+      select.appendChild(option);
+    });
+    const list = document.getElementById("connections-list");
+    clear(list);
+    const rows = parts[1].connections || [];
+    if (!rows.length) list.appendChild(el("p", "No connections yet."));
+    rows.forEach(function (item) {
+      const row = el("p");
+      const mode = item.read_only ? "read only" : "writes allowed";
+      row.appendChild(el("span", item.title + " for " + item.owner + " (" + mode + ")"));
+      const button = el("button", "Disconnect");
+      button.type = "button";
+      button.addEventListener("click", function () {
+        askConfirm("DISCONNECT", "Remove the token for " + item.title + "?").then(function (ok) {
+          if (!ok) return;
+          call("connections.disconnect", { id: item.id, confirm: "DISCONNECT" }).then(loadConnections).catch(function (error) {
+            showStatus(error.message, "bad");
+          });
+        });
+      });
+      row.appendChild(document.createTextNode(" "));
+      row.appendChild(button);
+      list.appendChild(row);
+    });
+  });
+}
+
+document.getElementById("connection-save").addEventListener("click", function () {
+  const write = document.getElementById("connection-write").checked;
+  const save = function (phrase) {
+    return call("connections.save", {
+      product: document.getElementById("connection-product").value,
+      org_url: document.getElementById("connection-org").value,
+      token: document.getElementById("connection-token").value,
+      allow_groups: document.getElementById("connection-groups").value,
+      read_only: !write,
+      confirm: phrase,
+    }).then(function () {
+      document.getElementById("connection-token").value = "";
+      showStatus("Connection saved. The token was not shown again.", "ok");
+      return loadConnections();
+    });
+  };
+  const pending = write
+    ? askConfirm("ALLOW WRITE", "This connection will be allowed to change data in that app.")
+    : askConfirm("SAVE", "Store this read-only connection.");
+  pending.then(function (ok) {
+    if (!ok) return null;
+    return save(write ? "ALLOW WRITE" : "SAVE");
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 
