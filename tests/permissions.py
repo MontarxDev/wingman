@@ -106,7 +106,7 @@ def drop_and_wait(client: WebUI) -> dict[str, dict]:
             return found
         join_operator(client)
         time.sleep(5)
-    logs = _service_logs("ingest") + "\n" + _service_logs("open-webui")
+    logs = "\n".join(_service_logs(name) for name in ("ingest", "open-webui", "ollama-proxy"))
     fail(f"Ingest did not index both folders. Have {list(found)}.\n{logs}")
     return found
 

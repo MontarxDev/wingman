@@ -288,6 +288,42 @@ def _proxy_module():
 
 
 class ToolProxyTests(unittest.TestCase):
+    def test_proxy_loads_from_the_single_file_mount(self):
+        script = ROOT / "compose" / "ollama_proxy.py"
+        self.assertNotIn("lib.compat", script.read_text())
+        self.assertNotIn("import lib", script.read_text())
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        env.pop("WINGMAN_OLLAMA_UPSTREAM", None)
+        env["LOCALDESK_OLLAMA_UPSTREAM"] = "http://legacy-ollama:11434"
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import runpy; "
+                f"mod = runpy.run_path({str(script)!r}, run_name='loaded'); "
+                "print(mod['UPSTREAM'])",
+            ],
+            cwd="/tmp",
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), "http://legacy-ollama:11434")
+        self.assertIn("LOCALDESK_OLLAMA_UPSTREAM is deprecated", completed.stderr)
+
+    def test_proxy_prefers_the_wingman_upstream_name(self):
+        proxy = _proxy_module()
+        with mock.patch.dict(
+            os.environ,
+            {"WINGMAN_OLLAMA_UPSTREAM": "http://new:1", "LOCALDESK_OLLAMA_UPSTREAM": "http://old:1"},
+        ):
+            self.assertEqual(proxy._setting("WINGMAN_OLLAMA_UPSTREAM", "http://ollama:11434"), "http://new:1")
+
     def test_proxy_forces_think_false_and_blocks_create(self):
         proxy = _proxy_module()
         self.assertTrue(proxy.blocked("/api/create"))

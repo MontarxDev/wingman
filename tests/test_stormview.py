@@ -343,6 +343,7 @@ class StormViewTests(unittest.TestCase):
     def test_t_ci_runs_unit_tests_and_the_installer_end_to_end(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         script = (ROOT / "tests" / "e2e_deb.sh").read_text()
+        self.assertIn("--system-site-packages", workflow)
         self.assertIn("python-docx==1.2.0", workflow)
         self.assertIn("unittest discover -s tests -t . -p 'test_*.py'", workflow)
         self.assertIn("tests/e2e_deb.sh", workflow)

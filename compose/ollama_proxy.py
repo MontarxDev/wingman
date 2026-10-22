@@ -9,16 +9,37 @@ before it reaches Ollama. Create, push, delete, and blob uploads stay closed.
 
 from __future__ import annotations
 
-from lib.compat import env_get
-
 import json
 import os
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 import http.client
 
-UPSTREAM = env_get("WINGMAN_OLLAMA_UPSTREAM", "http://ollama:11434")
-LISTEN = env_get("WINGMAN_OLLAMA_PROXY_LISTEN", "0.0.0.0:11434")
+# This process mounts only this file. It cannot import the product package.
+_warned: set[str] = set()
+
+
+def _setting(name: str, default: str) -> str:
+    """Prefer WINGMAN_<suffix>, else LOCALDESK_<suffix> with one warning."""
+    suffix = name[len("WINGMAN_") :] if name.startswith("WINGMAN_") else name
+    current = "WINGMAN_" + suffix
+    previous = "LOCALDESK_" + suffix
+    if current in os.environ:
+        return os.environ[current]
+    if previous in os.environ:
+        if previous not in _warned:
+            _warned.add(previous)
+            print(
+                f"warning: {previous} is deprecated; set {current} instead",
+                file=sys.stderr,
+            )
+        return os.environ[previous]
+    return default
+
+
+UPSTREAM = _setting("WINGMAN_OLLAMA_UPSTREAM", "http://ollama:11434")
+LISTEN = _setting("WINGMAN_OLLAMA_PROXY_LISTEN", "0.0.0.0:11434")
 BLOCK_MESSAGE = (
     "Model create, push, and delete are closed. The installer is the only way to download a model."
 )
