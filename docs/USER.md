@@ -22,7 +22,7 @@ Mail help writes a draft in your mailbox or shows you a draft on this server. It
 
 You can ask for a Word, Excel, PowerPoint, or PDF file built from documents your group is allowed to read. The file is created on this server. Text from a group you are not in is left out.
 
-Meeting notes take a recording you upload and the notes you type or that local speech-to-text produces. Speaker names are not detected. Treat the timing line on that page as a planning estimate. The recording is not sent to a cloud transcription service by Wingman.
+Meeting notes take a recording you upload and the notes you type or that local speech-to-text produces. Speaker names are not detected. The local diarization tool that was reviewed did not pass a safety check, so names are not added. Treat the timing line on that page as a planning estimate. The recording is not sent to a cloud transcription service by Wingman.
 
 Spreadsheet help runs on this server against a workbook you are allowed to use. It does not upload the workbook to a public website.
 

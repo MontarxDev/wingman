@@ -1,4 +1,4 @@
-# Requirements matrix for 1.0.0-rc1
+# Requirements matrix for 1.0.0-rc2
 
 Each row is something asked for across this installer. **Status** is Done, Partial, or Not done. **Where** is the code or page that implements it. **Test** is the check that proves that row. A unit test does not log into a live directory, call Microsoft Graph, run restic, or apply the firewall. The full installer proof is the CI job `e2e` (`sudo bash tests/e2e_deb.sh`). That job installs the `.deb`, finishes the wizard, and runs `tests/permissions.py`. It skips Docling, the code runner, Laya, vLLM, the firewall, the GPU, the capability self-test, ClamAV, Uptime Kuma, and supply downloads, and it pins `qwen2.5:0.5b`.
 
@@ -6,7 +6,7 @@ The engineering checklist behind the security rows is `docs/control-matrix.md`. 
 
 | Requirement | Status | Where | Test |
 | --- | --- | --- | --- |
-| Installer one-liner and `.deb` wizard | Done | `install.sh`, `packaging/build-deb.sh`, `packaging/postinst`, wizard on `127.0.0.1:8790` | `tests/e2e_deb.sh` in CI; `tests/test_wizard_http.py`; `tests/test_cli_config.py` |
+| Installer one-liner and `.deb` wizard | Done | `install.sh`, `packaging/build-deb.sh`, `packaging/postinst`, wizard on `127.0.0.1:8790`. `install.sh --version TAG` clones that tag or branch before setup. The copy of this script on `main` gains that flag only after merge. | `tests/e2e_deb.sh` in CI; `tests/test_wizard_http.py`; `tests/test_cli_config.py`; `tests/test_rc2.py` |
 | Ubuntu derivatives (`ID_LIKE` contains `ubuntu`, codename `noble`) | Done | `scripts/host_setup.sh` | `tests/test_pc_fixes.py` |
 | IP address step and a domain step that can be done later | Done | Wizard address step; `sudo wingman domain` | `tests/test_wizard_http.py`; `tests/test_cli_config.py` |
 | Microsoft Entra ID and on-premises Active Directory (LDAPS) | Partial | `lib/render_env.py`, `lib/security/directory.py`. Live LDAP and Graph are not called from the unit tests or from CI. | `tests/test_render_env.py`; `tests/test_security_p0.py`; wizard Entra and LDAP screens in `tests/e2e_wizard.py` (the CI tenant is a fixture, not your tenant) |
@@ -27,7 +27,7 @@ The engineering checklist behind the security rows is `docs/control-matrix.md`. 
 | Skills, approval, and SkillSpector | Done | `lib/skills.py`, `lib/skillspector.py`. High or critical results are blocked. Medium needs an administrator. A local model review cannot clear a static block. The scan is offline. | `tests/test_skills.py`; `tests/test_skillspector.py` |
 | MCP connections | Done | `lib/connections.py`. URLs must stay on this server's network. New catalog servers are not written into `TOOL_SERVER_CONNECTIONS` by themselves. | `tests/test_connections.py`; `tests/test_reuse.py` |
 | Office files | Done | `lib/copilot.py`. Allowed text is kept; another group's canary is left out. The CI unit job uses a virtualenv with the system packages and installs pinned `python-docx==1.2.0` so the template path runs. Without that library the product falls back to its own OOXML writer. | `tests/test_copilot.py` |
-| Meeting notes | Partial | `lib/copilot.py`. Notes stay on the server. Speaker diarization is not available. Whisper weights are not in the package. The speed line is a planning estimate. | `tests/test_copilot.py` |
+| Meeting notes | Partial | `lib/copilot.py`. Notes stay on the server. Speaker diarization stays unavailable because the reviewed local tool (WhisperX) does not vet clean. Whisper weights are not in the package. The speed line is a planning estimate. | `tests/test_copilot.py` |
 | Email help | Done | `lib/copilot.py`. Drafts only, never send, and only the signed-in mailbox. Work or school connector when Microsoft 365 drafts are opted in. | `tests/test_copilot.py` |
 | Excel analysis | Done | `lib/copilot.py` and the pinned analysis imports in `lib/reuse.py`. The runner does not gain new libraries until its image is rebuilt. This package does not rebuild that image. | `tests/test_copilot.py`; `tests/test_reuse.py` |
 | Institution branding | Done | `lib/branding.py`. `WEBUI_NAME` stays `Open WebUI` unless `under_50`, `written_permission`, or `enterprise` is recorded. The institution logo is not placed beside the Open WebUI logo. The exception is whatever the administrator records. It is not verified with the vendor. | `tests/test_branding.py` |
@@ -36,6 +36,9 @@ The engineering checklist behind the security rows is `docs/control-matrix.md`. 
 | Update and revert | Done | `lib/components.py`, admin Updates & Components, `wingman components`. One restic backup and a database snapshot, then a digest pull. Failed health or self-test restores the previous pin. Revert keeps three known-good pins. | `tests/test_components.py` |
 | Product name Wingman and repository URL | Done | Command, package, docs, Debian homepage. `https://github.com/MontarxDev/wingman`. `localdesk` remains a command alias. Compose project name and Postgres role stay `localdesk`. | `tests/test_migration.py` |
 | StormView installer bugs A–T (derivative OS, GPU Docling image, citation filename, download plan, progress bars, `wingman status`, work-account copy, native tool calls) | Done | `lib/setup.py`, `lib/webui.py`, `lib/models.py`, `docs/ADMIN.md` | `tests/test_pc_fixes.py`; `tests/test_stormview.py` |
+| Admin-initiated password and MFA reset | Done | `account.reset` in `lib/admin/agent.py`. Local accounts, including break-glass, get a new password and Wingman authenticator. LDAP is changed with `ldappasswd` over LDAPS only when the directory permits it, and a refusal is not reported as success. Entra users are directed to the Entra admin center. Passwords stay off the command line and out of the audit log. | `tests/test_rc2.py` |
+| Postgres chat deletion | Done | `privacy.erase` deletes that person's chat rows even inside the retention window, unless a legal hold applies. `privacy.purge` deletes chats older than `WINGMAN_CHAT_RETENTION_DAYS` and deletes nothing when the window is `never`. SQL uses psql variables. The statement is returned and not run when the agent is not allowed to change the database. | `tests/test_rc2.py`; `tests/test_reuse.py` still covers the legal hold |
+| Email alerts | Done | Wizard security step and the admin Alerts page. Send a test alert writes the local outbox and, when email is selected and the agent may open mail, hands that copy to the relay. Virus hits, failed sign-ins, a full disk, a service down, certificate expiry, and backup failure are the operational messages. A repeated health check does not send the same one again. | `tests/test_rc2.py`; `tests/test_branding.py` |
 
 ## Not done
 
@@ -43,10 +46,7 @@ These were asked about or are easy to assume, and they are not done.
 
 | Item | Status | Why |
 | --- | --- | --- |
-| Reset a directory password or directory MFA | Not done | Active Directory or Entra owns that secret. The console can disable sign-in on this server only. |
-| Delete chat text in Postgres from the privacy erase button | Not done | `privacy.erase` revokes and disables the account and drops the local chat index. The result says the Postgres text remains. |
-| Send alert email | Not done | Alerts append to a local outbox. No SMTP connection is opened. |
-| Speaker labels on meeting notes | Not done | Diarization reports "not available". Whisper weights are not downloaded by the package. |
+| Speaker labels on meeting notes | Not done | WhisperX was reviewed and does not vet clean: a hostile config can load a class (`pyannote/pyannote-audio#2019`) and the diarization models are gated. No other local diarizer was added. `DIARIZATION` stays `not available`. |
 | Personal Outlook.com | Not done | The connector and the docs refuse it. |
 | A live proof of LDAP, Graph, restic restore, LUKS, or OpenSCAP on the build machine | Not done | Those paths are implemented or scripted and are not executed here. |
 | CI coverage of Docling, vLLM, Laya, the GPU, ClamAV, and the firewall | Not done | The e2e job skips them on purpose so the runner can finish. A normal install leaves Docling on and does not skip the firewall unless you set `WINGMAN_SKIP_FIREWALL=1`. |

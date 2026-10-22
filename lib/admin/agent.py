@@ -29,6 +29,7 @@ from lib.security.controls import (
     dump_policy,
     load_policy as load_access_policy,
     new_advisories,
+    new_breakglass,
     offboard_reason,
     place_hold,
     release_hold,
@@ -142,6 +143,8 @@ REAUTH = frozenset(
         "sources.remove",
         "alerts.save",
         "privacy.erase",
+        "privacy.purge",
+        "account.reset",
         "skills.revoke",
         "skills.approvers.save",
         "connections.save",
@@ -272,6 +275,8 @@ class AdminAgent:
             "evidence.build": self.evidence_build,
             "privacy.export": self.privacy_export,
             "privacy.erase": self.privacy_erase,
+            "privacy.purge": self.privacy_purge,
+            "account.reset": self.account_reset,
             "skills.pending": self.skills_pending,
             "skills.library": self.skills_library,
             "skills.preview": self.skills_preview,
@@ -437,9 +442,13 @@ class AdminAgent:
             raise AgentError("This action needs a fresh authenticator code.")
 
     def _totp_secret(self, actor: str) -> str:
-        personal = self.state / "secrets" / "totp" / f"{actor}.totp"
+        folder = self.state / "secrets" / "totp"
+        personal = folder / f"{actor}.totp"
         if personal.is_file():
             return personal.read_text().strip()
+        enrolled = folder / actor.strip().lower().replace("/", "_")
+        if enrolled.is_file():
+            return enrolled.read_text().strip()
         if actor == self._credentials().get("email", "").strip().lower():
             shared = self.state / "secrets" / "breakglass.totp"
             if shared.is_file():
@@ -586,11 +595,14 @@ class AdminAgent:
             "disk_percent": round(100 * (disk.used / disk.total), 1) if disk.total else 0,
             "failed_logins": failed,
             "service_down": any(row.get("state") == "down" for row in services),
+            "av_detection": self._recent_quarantine(),
         }
         days = cert_days_left(self._cert_expiry(), datetime.now(timezone.utc))
         if days is not None:
             metrics["cert_days"] = days
+        self._backup_metrics(metrics)
         alerts = alerts_for(metrics)
+        self._deliver_labels(alerts)
         return {
             "services": services,
             "cpu_load": list(os.getloadavg()) if hasattr(os, "getloadavg") else [],
@@ -1013,7 +1025,7 @@ class AdminAgent:
             "sessions": rows,
             "chat_ids": chats,
             "disabled": book.disabled(email),
-            "note": "This is the Wingman record. Message text stays in Postgres until a restore-tested database export is run on the office server.",
+            "note": "This is the Wingman record. Message text stays in Postgres and is not included in this export. A deletion request removes those rows when this agent is allowed to run SQL.",
         }
 
     def privacy_erase(self, args: dict, actor: str) -> dict:
@@ -1046,7 +1058,320 @@ class AdminAgent:
                     else:
                         kept.append(row)
                 index.write_text(json.dumps(kept, indent=2) + "\n")
-        return {"email": email, "revoked": revoked.get("count", 0), "removed": removed, "note": "Postgres message text is not deleted from this console."}
+        statement = ""
+        deleted = False
+        try:
+            from lib.security.accounts import require_email
+            from lib.security.chats import DELETE_ONE, holds_value
+
+            require_email(email)
+            variables = {"wingman_email": email, "wingman_holds": holds_value(holds)}
+            statement = DELETE_ONE
+            if self.execute:
+                self._psql(statement, variables)
+                deleted = True
+        except ValueError as exc:
+            raise AgentError(str(exc)) from exc
+        if deleted:
+            note = "Postgres chat rows for this person were deleted, including chats still inside the retention window."
+        else:
+            note = "Postgres chat rows for this person were not deleted because this process is not allowed to run SQL."
+        return {
+            "email": email,
+            "revoked": revoked.get("count", 0),
+            "removed": removed,
+            "deleted": deleted,
+            "statement": statement,
+            "note": note,
+        }
+
+    def privacy_purge(self, args: dict, actor: str) -> dict:
+        del actor
+        self._confirm(args, "PURGE")
+        days = str(self._env().get("WINGMAN_CHAT_RETENTION_DAYS", "365"))
+        holds = self._hold_keys()
+        if days == "never":
+            return {
+                "deleted": False,
+                "holds": sorted(holds),
+                "note": "Retention is set to never, so no chat was deleted.",
+            }
+        if not days.isdigit():
+            raise AgentError("Chat retention is not a number of days.")
+        try:
+            from lib.security.chats import DELETE_OLD, holds_value
+
+            variables = {
+                "wingman_holds": holds_value(holds),
+                "wingman_cutoff": str(int(time.time()) - int(days) * 86400),
+            }
+        except ValueError as exc:
+            raise AgentError(str(exc)) from exc
+        if not self.execute:
+            return {
+                "deleted": False,
+                "holds": sorted(holds),
+                "statement": DELETE_OLD,
+                "cutoff": variables["wingman_cutoff"],
+                "note": "The retention delete was not run.",
+            }
+        self._psql(DELETE_OLD, variables)
+        return {
+            "deleted": True,
+            "holds": sorted(holds),
+            "note": "Chats older than the retention window were deleted, except held people and chats.",
+        }
+
+    def account_reset(self, args: dict, actor: str) -> dict:
+        from lib.security.accounts import ENTRA_NOTE, classify, require_email
+
+        try:
+            email = require_email(str(args.get("email") or ""))
+        except ValueError as exc:
+            raise AgentError(str(exc)) from exc
+        self._confirm(args, email)
+        local = {self._credentials().get("email", "").strip().lower()}
+        kind = classify(email, self._auth_mode(), local)
+        if kind == "entra":
+            self._revoke_person(email, actor, "Password reset directed to Entra")
+            return {"email": email, "kind": "entra", "changed": False, "note": ENTRA_NOTE}
+        if kind == "ldap":
+            return self._ldap_reset(email, actor)
+        return self._local_reset(email, actor)
+
+    def _auth_mode(self) -> str:
+        env = self._env()
+        if str(env.get("ENABLE_LDAP", "")).lower() == "true":
+            return "ldap"
+        if str(env.get("ENABLE_OAUTH_SIGNUP", "")).lower() == "true":
+            return "entra"
+        path = self.state / "answers.json"
+        if path.is_file():
+            try:
+                mode = str(json.loads(path.read_text()).get("auth") or "").lower()
+            except json.JSONDecodeError:
+                mode = ""
+            if mode in {"ldap", "entra"}:
+                return mode
+        return "local"
+
+    def _hold_keys(self) -> set[str]:
+        path = self.state / "holds.json"
+        if not path.is_file():
+            return set()
+        try:
+            payload = json.loads(path.read_text() or "{}")
+        except json.JSONDecodeError:
+            return set()
+        return {str(key) for key in (payload.get("holds") or {})}
+
+    def _completed(self, argv: list[str]):
+        if any(not isinstance(part, str) for part in argv):
+            raise AgentError("The command was refused.")
+        completed = self.runner(argv, capture_output=True, text=True, check=False)
+        if isinstance(completed, str):
+            return subprocess.CompletedProcess(argv, 0, completed, "")
+        return completed
+
+    def _psql(self, sql: str, variables: dict) -> str:
+        from lib.security.chats import psql_argv
+
+        try:
+            argv = self._compose_argv("exec", "-T", "db", *psql_argv(sql, variables))
+        except ValueError as exc:
+            raise AgentError(str(exc)) from exc
+        completed = self._completed(argv)
+        text = ((getattr(completed, "stdout", "") or "") + (getattr(completed, "stderr", "") or "")).strip()
+        if getattr(completed, "returncode", 0) or "ERROR" in text:
+            raise AgentError("The database refused the chat deletion.")
+        return text
+
+    def _temp_secret(self, text: str) -> Path:
+        import tempfile
+
+        folder = self.state / "secrets"
+        folder.mkdir(parents=True, exist_ok=True)
+        handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=folder, delete=False)
+        try:
+            handle.write(text)
+            handle.flush()
+            os.chmod(handle.name, 0o600)
+        finally:
+            handle.close()
+        return Path(handle.name)
+
+    def _write_user_secret(self, email: str, password: str, totp_secret: str) -> None:
+        safe = email.strip().lower().replace("/", "_")
+        folder = self.state / "secrets" / "totp"
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(folder, 0o700)
+        except OSError:
+            pass
+        for name in (safe, f"{safe}.totp"):
+            path = folder / name
+            path.write_text(totp_secret + "\n")
+            os.chmod(path, 0o600)
+        passwords = self.state / "secrets" / "passwords"
+        passwords.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(passwords, 0o700)
+        except OSError:
+            pass
+        secret = passwords / safe
+        secret.write_text(password + "\n")
+        os.chmod(secret, 0o600)
+        admin = self._credentials().get("email", "").strip().lower()
+        if email == admin:
+            creds = self.state / "admin-credentials"
+            creds.write_text(f"email={admin}\npassword={password}\n")
+            os.chmod(creds, 0o600)
+            for name, value in (("breakglass.password", password), ("breakglass.totp", totp_secret)):
+                path = self.state / "secrets" / name
+                path.write_text(value + "\n")
+                os.chmod(path, 0o600)
+            if (self.state / "env").is_file():
+                self._update_env({"WEBUI_ADMIN_PASSWORD": password})
+
+    def _revoke_person(self, email: str, actor: str, reason: str) -> None:
+        self._session_call(lambda: self._book().revoke_user(email, actor=actor, reason=reason, now=datetime.now(timezone.utc)))
+        rows = self._sessions()
+        kept = {key: row for key, row in rows.items() if str(row.get("upn") or "").lower() != email}
+        if len(kept) != len(rows):
+            self._write_sessions(kept)
+
+    def _local_reset(self, email: str, actor: str) -> dict:
+        creds = new_breakglass()
+        self._write_user_secret(email, creds["password"], creds["totp_secret"])
+        self._revoke_person(email, actor, "Local password and authenticator reset")
+        chat = self._push_chat_password(email, creds["password"])
+        admin = self._credentials().get("email", "").strip().lower()
+        if email == admin:
+            note = (
+                "The emergency admin password and authenticator on this console were reset. "
+                "Share the one-time password and authenticator secret once. " + chat
+            )
+        else:
+            note = "A one-time password and authenticator secret were created for this local account. Share them once. " + chat
+        return {
+            "email": email,
+            "kind": "local",
+            "changed": True,
+            "password": creds["password"],
+            "totp_secret": creds["totp_secret"],
+            "note": note,
+        }
+
+    def _push_chat_password(self, email: str, password: str) -> str:
+        if not self.execute:
+            return "The chat service was not called."
+        hook = getattr(self, "chat_password", None)
+        if hook is not None:
+            return str(hook(email, password))
+        try:
+            from lib.webui import WebUI
+
+            env = self._env()
+            client = WebUI("http://127.0.0.1", env.get("WEBUI_ADMIN_EMAIL", ""), env.get("WEBUI_ADMIN_PASSWORD", ""))
+            client.signin()
+            client.request(
+                "POST",
+                "/api/v1/auths/add",
+                {"name": email.split("@", 1)[0], "email": email, "password": password, "role": "user"},
+            )
+        except Exception:
+            return "The chat service was not updated. Share the one-time password from this screen."
+        return "The chat service accepted a new local password."
+
+    def _ldap_reset(self, email: str, actor: str) -> dict:
+        from lib.security.accounts import first_dn, interpret_ldap_reset, ldap_password_plan
+        from lib.security.directory import ldap_plan
+
+        env = self._env()
+        if not env.get("LDAP_SERVER_HOST") or not env.get("LDAP_APP_DN"):
+            raise AgentError("LDAP is not configured.")
+        if not self.execute:
+            plan = ldap_password_plan(env, "DN-LOOKED-UP-WHEN-RUN")
+            return {
+                "email": email,
+                "kind": "ldap",
+                "changed": False,
+                "argv": plan["argv"],
+                "note": "The directory was not contacted. This agent is not allowed to change a directory password.",
+            }
+        bind = str(env.get("LDAP_APP_PASSWORD") or "")
+        new_password = new_breakglass()["password"]
+        bind_path = self._temp_secret(bind)
+        new_path = self._temp_secret(new_password)
+        try:
+            search = ldap_plan(env, email)
+            argv = [str(bind_path) if part == "{password_file}" else part for part in search["argv"]]
+            self._refuse_secret_argv(argv, [bind, new_password])
+            found = self._completed(argv)
+            outcome = interpret_ldap_reset(getattr(found, "returncode", 1), getattr(found, "stderr", "") or "")
+            if outcome == "refused":
+                return self._ldap_refused(email, actor)
+            if outcome != "changed":
+                raise AgentError("The directory could not be reached.")
+            dn = first_dn(getattr(found, "stdout", "") or "")
+            if not dn:
+                raise AgentError("The directory has no account for this person.")
+            change = ldap_password_plan(env, dn)
+            argv = [
+                str(bind_path) if part == "{bind_file}" else str(new_path) if part == "{new_file}" else part
+                for part in change["argv"]
+            ]
+            self._refuse_secret_argv(argv, [bind, new_password])
+            done = self._completed(argv)
+            outcome = interpret_ldap_reset(getattr(done, "returncode", 1), getattr(done, "stderr", "") or "")
+            if outcome == "changed":
+                totp = self._rotate_totp(email)
+                self._revoke_person(email, actor, "LDAP password and Wingman authenticator reset")
+                return {
+                    "email": email,
+                    "kind": "ldap",
+                    "changed": True,
+                    "password": new_password,
+                    "totp_secret": totp,
+                    "note": "The directory accepted the new password. The Wingman authenticator was reset. Share both once.",
+                }
+            if outcome == "refused":
+                return self._ldap_refused(email, actor)
+            raise AgentError("The directory could not be reached.")
+        finally:
+            bind_path.unlink(missing_ok=True)
+            new_path.unlink(missing_ok=True)
+
+    def _ldap_refused(self, email: str, actor: str) -> dict:
+        totp = self._rotate_totp(email)
+        self._revoke_person(email, actor, "LDAP password change was not permitted")
+        return {
+            "email": email,
+            "kind": "ldap",
+            "changed": False,
+            "totp_secret": totp,
+            "note": "The directory did not permit a password change. The Wingman authenticator was reset.",
+        }
+
+    def _rotate_totp(self, email: str) -> str:
+        secret = new_breakglass()["totp_secret"]
+        safe = email.strip().lower().replace("/", "_")
+        folder = self.state / "secrets" / "totp"
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(folder, 0o700)
+        except OSError:
+            pass
+        for name in (safe, f"{safe}.totp"):
+            path = folder / name
+            path.write_text(secret + "\n")
+            os.chmod(path, 0o600)
+        return secret
+
+    def _refuse_secret_argv(self, argv: list[str], secrets: list[str]) -> None:
+        for secret in secrets:
+            if secret and secret in argv:
+                raise AgentError("The password was about to be placed on the command line.")
 
     def _actor_groups(self, actor: str) -> set[str]:
         found: set[str] = set()
@@ -1455,11 +1780,27 @@ class AdminAgent:
         if not self.execute:
             return {"ran": False, "note": "The backup button is armed. It needs restic on the office server."}
         if shutil.which("restic") is None:
+            self._mark_backup_failed()
             raise AgentError("restic is not installed, so the backup cannot run.")
-        self._run(["wingman", "backup"])
-        status = {"last_success": _now(), "restore_tests": []}
+        text = self._run(["wingman", "backup"])
+        if "Encrypted backup stored" not in text:
+            self._mark_backup_failed()
+            raise AgentError("The backup did not finish.")
+        status = {"last_success": _now(), "last_failure": "", "restore_tests": []}
         (self.state / "backup-status.json").write_text(json.dumps(status, indent=2) + "\n")
         return {"ran": True, "at": status["last_success"]}
+
+    def _mark_backup_failed(self) -> None:
+        path = self.state / "backup-status.json"
+        status = {"last_success": "", "restore_tests": []}
+        if path.is_file():
+            try:
+                status = json.loads(path.read_text() or "{}")
+            except json.JSONDecodeError:
+                status = {"last_success": "", "restore_tests": []}
+        status["last_failure"] = _now()
+        path.write_text(json.dumps(status, indent=2) + "\n")
+        self._deliver_labels(["backup-failed"], replace=False)
 
     def backups_restore(self, args: dict, actor: str) -> dict:
         del actor
@@ -1469,6 +1810,100 @@ class AdminAgent:
         snapshot = _name(str(args.get("snapshot", "latest")))
         self._run(["restic", "restore", snapshot, "--target", str(self.data / "restore")])
         return {"ran": True, "snapshot": snapshot}
+
+    def _recent_quarantine(self) -> bool:
+        if not self.quarantine.exists():
+            return False
+        cutoff = time.time() - 86400
+        for path in self.quarantine.iterdir():
+            try:
+                if path.is_file() and path.stat().st_mtime >= cutoff:
+                    return True
+            except OSError:
+                continue
+        return False
+
+    def _backup_metrics(self, metrics: dict) -> None:
+        path = self.state / "backup-status.json"
+        if not path.is_file():
+            return
+        try:
+            status = json.loads(path.read_text() or "{}")
+        except json.JSONDecodeError:
+            return
+        failure = str(status.get("last_failure") or "")
+        success = str(status.get("last_success") or "")
+        if failure and failure > success:
+            metrics["backup_failed"] = True
+        if success:
+            try:
+                when = datetime.fromisoformat(success.replace("Z", "+00:00"))
+                metrics["backup_age_hours"] = (datetime.now(timezone.utc) - when).total_seconds() / 3600
+            except ValueError:
+                pass
+        tests = status.get("restore_tests") or []
+        if tests and isinstance(tests[-1], dict) and tests[-1].get("ok") is False:
+            metrics["restore_ok"] = False
+
+    def _alert_settings(self) -> dict:
+        path = self.state / "alerts.json"
+        payload = {}
+        if path.is_file():
+            try:
+                payload = json.loads(path.read_text() or "{}")
+            except json.JSONDecodeError:
+                payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        env = self._env()
+        payload.setdefault("channel", env.get("WINGMAN_ALERT_CHANNEL", "dashboard"))
+        payload.setdefault("smtp_host", env.get("WINGMAN_SMTP_HOST", ""))
+        payload.setdefault("smtp_port", int(env.get("WINGMAN_SMTP_PORT") or 587))
+        payload.setdefault("smtp_from", env.get("WINGMAN_SMTP_FROM", ""))
+        payload.setdefault("smtp_to", env.get("WINGMAN_SMTP_TO", ""))
+        payload.setdefault("smtp_user", env.get("WINGMAN_SMTP_USER", ""))
+        payload.setdefault("syslog_host", env.get("WINGMAN_SYSLOG_HOST", ""))
+        payload.pop("smtp_password", None)
+        payload.pop("password", None)
+        return payload
+
+    def _deliver_labels(self, labels: list[str], replace: bool = True) -> None:
+        from lib.branding import alert_text, load as load_brand
+        from lib.security.mail import MAILED, SmtpError, deliver, load_password
+
+        wanted = [label for label in labels if label in MAILED]
+        path = self.state / "alert-sent.json"
+        previous: list[str] = []
+        if path.is_file():
+            try:
+                previous = [str(item) for item in (json.loads(path.read_text() or "{}").get("labels") or [])]
+            except json.JSONDecodeError:
+                previous = []
+        fresh = [label for label in wanted if label not in previous]
+        stored = wanted if replace else list(dict.fromkeys(previous + wanted))
+        path.write_text(json.dumps({"labels": stored}) + "\n")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        if not fresh:
+            return
+        queue_alerts(self.state / "alert-outbox.jsonl", fresh, "wingman")
+        settings = self._alert_settings()
+        if settings.get("channel") != "smtp" or not self.execute:
+            return
+        record = load_brand(self.state / "runtime")
+        body = "\n".join(alert_text(record, label) for label in fresh)
+        try:
+            deliver(
+                settings,
+                load_password(self.state, self._env()),
+                alert_text(record, fresh[0]).splitlines()[0],
+                body,
+                connect=getattr(self, "mail_connect", None),
+            )
+        except SmtpError:
+            return
 
     def security_status(self, args: dict, actor: str) -> dict:
         del args, actor
@@ -1500,38 +1935,75 @@ class AdminAgent:
 
     def alerts_get(self, args: dict, actor: str) -> dict:
         del args, actor
-        path = self.state / "alerts.json"
-        if path.exists():
-            return json.loads(path.read_text())
-        env = self._env()
-        return {"channel": env.get("WINGMAN_ALERT_CHANNEL", "dashboard"), "smtp_host": "", "syslog_host": ""}
+        payload = self._alert_settings()
+        payload.pop("smtp_password", None)
+        payload.pop("password", None)
+        secret = self.state / "secrets" / "smtp.password"
+        payload["smtp_password_set"] = secret.is_file() and bool(secret.read_text().strip())
+        return payload
 
     def alerts_save(self, args: dict, actor: str) -> dict:
         del actor
         self._confirm(args, "SAVE")
         channel = str(args.get("channel", "dashboard"))
         if channel not in {"dashboard", "smtp", "syslog"}:
-            raise AgentError("Alerts can go to the dashboard, an SMTP relay, or syslog.")
+            raise AgentError("Alerts can go to the dashboard, an email relay, or syslog.")
         smtp_host = _host(str(args.get("smtp_host", "")))
         syslog_host = _host(str(args.get("syslog_host", "")))
-        if channel == "smtp" and not smtp_host:
-            raise AgentError("Name the SMTP relay. It is not guessed.")
+        smtp_from = _mail_address(str(args.get("smtp_from", "")))
+        smtp_to = _mail_address(str(args.get("smtp_to", "")))
+        smtp_user = _plain(str(args.get("smtp_user", "")), "That username is not allowed.")
+        smtp_port = _port(args.get("smtp_port", "587"))
+        password = str(args.get("smtp_password") or "")
+        if any(char in password for char in "\r\n\x00"):
+            raise AgentError("That mail password is not allowed.")
+        if channel == "smtp" and not (smtp_host and smtp_from and smtp_to):
+            raise AgentError("Name the mail relay, the from address, and the to address.")
         if channel == "syslog" and not syslog_host:
             raise AgentError("Name the syslog host. It is not guessed.")
-        payload = {"channel": channel, "smtp_host": smtp_host, "syslog_host": syslog_host}
+        payload = {
+            "channel": channel,
+            "smtp_host": smtp_host,
+            "smtp_port": smtp_port,
+            "smtp_from": smtp_from,
+            "smtp_to": smtp_to,
+            "smtp_user": smtp_user,
+            "syslog_host": syslog_host,
+        }
         path = self.state / "alerts.json"
         path.write_text(json.dumps(payload, indent=2) + "\n")
         os.chmod(path, 0o600)
+        if password:
+            secret = self.state / "secrets" / "smtp.password"
+            secret.write_text(password + "\n")
+            os.chmod(secret, 0o600)
         (self.state / "rsyslog-wingman.conf").write_text(syslog_snippet("syslog" if channel == "syslog" else "local", syslog_host))
-        return payload
+        saved = dict(payload)
+        saved["smtp_password_set"] = (self.state / "secrets" / "smtp.password").is_file()
+        return saved
 
     def alerts_test(self, args: dict, actor: str) -> dict:
         del args
         outbox = self.state / "alert-outbox.jsonl"
         from lib.branding import alert_text, load as load_brand
+        from lib.security.mail import SmtpError, deliver, load_password
 
-        queue_alerts(outbox, [alert_text(load_brand(self.state / "runtime"), "test")], actor)
-        return {"sent": True, "note": "The test alert is in the local outbox. No SMTP socket was opened."}
+        text = alert_text(load_brand(self.state / "runtime"), "test")
+        queue_alerts(outbox, [text], actor)
+        settings = self._alert_settings()
+        if settings.get("channel") == "smtp" and self.execute:
+            try:
+                deliver(
+                    settings,
+                    load_password(self.state, self._env()),
+                    text.splitlines()[0],
+                    text,
+                    connect=getattr(self, "mail_connect", None),
+                )
+            except SmtpError as exc:
+                return {"sent": False, "note": str(exc) + " A copy is in the local outbox."}
+            return {"sent": True, "note": "The test alert was handed to the mail relay. A copy is in the local outbox."}
+        return {"sent": True, "note": "The test alert is in the local outbox. No mail connection was opened."}
 
     def settings_get(self, args: dict, actor: str) -> dict:
         del args, actor
@@ -1973,6 +2445,29 @@ def sign_assertion(payload: dict, key: bytes) -> str:
     body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     sig = hmac.new(key, body, hashlib.sha256).hexdigest()
     return base64.urlsafe_b64encode(body).decode() + "." + sig
+
+
+def _mail_address(value: str) -> str:
+    text = value.strip()
+    if not text:
+        return ""
+    if len(text) > 254 or text.count("@") != 1 or any(char in text for char in "\r\n\x00 "):
+        raise AgentError("That email address is not allowed.")
+    return text
+
+
+def _plain(value: str, message: str) -> str:
+    text = value.strip()
+    if any(char in text for char in "\r\n\x00") or len(text) > 200:
+        raise AgentError(message)
+    return text
+
+
+def _port(value) -> int:
+    text = str(value or "587").strip() or "587"
+    if not text.isdigit() or not 1 <= int(text) <= 65535:
+        raise AgentError("That mail port is not allowed.")
+    return int(text)
 
 
 def _host(value: str) -> str:

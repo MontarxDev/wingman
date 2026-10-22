@@ -1,6 +1,6 @@
 # Wingman quick start
 
-One page for the IT administrator installing release candidate **1.0.0-rc1** on the office server. Staff instructions are in `docs/USER.md`. Limits, hardware, and the directory work your Microsoft 365 or Active Directory admin must do are in `docs/HANDOFF.md`.
+One page for the IT administrator installing release candidate **1.0.0-rc2** on the office server. Staff instructions are in `docs/USER.md`. Limits, hardware, and the directory work your Microsoft 365 or Active Directory admin must do are in `docs/HANDOFF.md`.
 
 ## What you need
 
@@ -11,13 +11,13 @@ An Ubuntu 24.04 server, or a derivative whose `ID_LIKE` contains `ubuntu` and wh
 Install the release-candidate package. It starts the wizard:
 
 ```bash
-sudo apt install ./wingman_1.0.0-rc1_amd64.deb
+sudo apt install ./wingman_1.0.0-rc2_amd64.deb
 ```
 
-The one-liner below tracks the `main` branch. It installs this candidate only after the release is merged. Until then, use the `.deb`.
+The one-liner on `main` tracks that branch and learns `--version` only after this candidate is merged. Until then, install from this branch:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/cursor/localdesk-installer-4185/install.sh | sudo bash -s -- --version cursor/localdesk-installer-4185
 ```
 
 The package prints a setup code and `Open http://127.0.0.1:8790/setup`. From your laptop:

@@ -165,6 +165,12 @@
         <label for="disable-upn">Disable this person</label>
         <input id="disable-upn" type="email">
         <div class="actions"><button type="button" id="access-disable" class="danger" data-help="access-disable">Disable</button></div>
+        <h3>Password and authenticator</h3>
+        <p class="note">An administrator can reset a local password and the Wingman authenticator. LDAP is changed only when the directory permits it. An Entra account is reset in the Entra admin center. The one-time secret is shown on this page and is not written to the audit log.</p>
+        <label for="reset-email">Work email</label>
+        <input id="reset-email" type="email" autocomplete="off">
+        <div class="actions"><button type="button" id="account-reset" class="danger" data-help="account-reset">Reset password and authenticator</button></div>
+        <div id="reset-result"></div>
         <h3>Chat sessions</h3>
         <p class="note">Sign out ends every chat session for that person. The next request, including a new chat connection, is refused. A socket this gate does not hold is not torn down from here. Disable blocks sign-in on this server until you enable them. It does not change Active Directory or Entra.</p>
         <label for="chat-reason">Reason</label>
@@ -515,8 +521,18 @@
           <label class="check"><input type="radio" name="channel" value="smtp" data-help="alerts-smtp"> Email an SMTP relay</label>
           <label class="check"><input type="radio" name="channel" value="syslog" data-help="alerts-syslog"> Syslog</label>
         </fieldset>
-        <label for="smtp-host">SMTP relay</label>
-        <input id="smtp-host" type="text" placeholder="mail.example.edu">
+        <label for="smtp-host">Mail relay</label>
+        <input id="smtp-host" type="text" placeholder="mail.example.edu" autocomplete="off">
+        <label for="smtp-port">Port</label>
+        <input id="smtp-port" type="text" value="587" inputmode="numeric" autocomplete="off">
+        <label for="smtp-from">From address</label>
+        <input id="smtp-from" type="email" autocomplete="off">
+        <label for="smtp-to">To address</label>
+        <input id="smtp-to" type="email" autocomplete="off">
+        <label for="smtp-user">Username, if the relay requires one</label>
+        <input id="smtp-user" type="text" autocomplete="off">
+        <label for="smtp-password">Password, if the relay requires one</label>
+        <input id="smtp-password" type="password" autocomplete="new-password">
         <label for="syslog-host">Syslog host</label>
         <input id="syslog-host" type="text" placeholder="logs.example.edu">
         <div class="actions">
@@ -547,6 +563,10 @@
           <label class="check"><input type="radio" name="content" value="on" data-help="content-on"> Store prompt text</label>
         </fieldset>
         <div class="actions"><button type="button" id="retention-save">Save retention</button></div>
+        <h3 data-help="privacy-purge">Delete chats older than this window</h3>
+        <p class="note">Held people and held chats are kept. A window of never deletes nothing. A person's own deletion request is the separate erase action, which removes that person's chats even inside the window.</p>
+        <div class="actions"><button type="button" id="privacy-purge" class="danger" data-help="privacy-purge">Delete expired chats</button></div>
+        <div id="purge-result"></div>
         <h3 data-help="hold-place">Legal hold</h3>
         <label for="hold-target">Person, group, or collection</label>
         <input id="hold-target" type="text">

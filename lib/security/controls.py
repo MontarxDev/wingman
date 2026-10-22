@@ -247,6 +247,8 @@ def alerts_for(metrics: dict) -> list[str]:
         found.append("signatures-critical")
     if metrics.get("restore_ok") is False:
         found.append("restore-failed")
+    if metrics.get("backup_failed"):
+        found.append("backup-failed")
     age = metrics.get("backup_age_hours")
     if age is not None and age > 36:
         found.append("backup-old")

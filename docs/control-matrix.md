@@ -27,10 +27,10 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | --- | --- | --- | --- |
 | Per-group knowledge sources | existing | A missing policy, an unknown id, or a directory check older than 15 minutes is a deny. | `tests/test_retrieval_e2e.py`, `tests/test_sessions.py` |
 | Export one person's Wingman record | built | `privacy.export` returns sessions, chat-index ids, and the disable flag. | `tests/test_reuse.py` |
-| Erase that record | built | `privacy.erase` refuses a legal hold, then revokes and disables the account and drops chat-index rows. | `tests/test_reuse.py` |
-| Delete message text in Postgres | not feasible from this console | `privacy.erase` does not run SQL. The note in the result says the text remains. | `tests/test_reuse.py` asserts the note |
+| Erase that record | built | `privacy.erase` refuses a legal hold, then revokes and disables the account, drops chat-index rows, and deletes that person's Postgres chat rows when the agent is allowed to run SQL. | `tests/test_reuse.py`, `tests/test_rc2.py` |
+| Delete message text in Postgres | built | `privacy.erase` runs the delete for that person even inside the retention window. `privacy.purge` deletes chats older than the saved window and deletes nothing when the window is `never`. Held people and held chats stay. With execution off, the SQL is returned and not run. | `tests/test_rc2.py` |
 | Retention and legal hold | existing | Chat and audit retention settings, holds that block erasure. | `tests/test_admin.py` |
-| Chat history retention | existing | The retention values are saved into the env file. A purge job still has to run on the office server. | `tests/test_admin.py` |
+| Chat history retention | built | The retention value is saved into the env file. `privacy.purge` is the admin action that applies it to Postgres. | `tests/test_admin.py`, `tests/test_rc2.py` |
 | DLP-style warning | built | SSN and Luhn-valid card patterns from the audit redactor. Header `X-Wingman-DLP`. The body is not rewritten. The matched text is not stored. | `tests/test_sessions.py` |
 | Block external sharing | existing | Community sharing, public chat links, and Open WebUI user skill publishing stay off. | `tests/test_reuse.py` |
 | Skill sharing with approval | built | Personal skills stay private. Group share needs an admin or a named team lead. Organization-wide skills, and any skill that uses tools, code, web search, a connector, or an outside URL, need an administrator. SkillSpector runs first. A skill does not add a retrieval grant. | `tests/test_skills.py` |
@@ -63,7 +63,7 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | --- | --- | --- | --- |
 | Alert labels | existing | Antivirus hit, failed logins, disk, service down, backup age, restore failure, and related labels. | `tests/test_security_p0.py` |
 | Certificate expiry label | built | `cert-expiry` when the remaining days are under 30. | `tests/test_reuse.py` |
-| Email delivery | not feasible as a live send | `alerts.test` and `queue_alerts` append to a local outbox. No SMTP socket is opened. An office relay can be named in the alert settings. | `tests/test_reuse.py` |
+| Email delivery | built | The wizard and the Alerts page store the relay, port, from address, to address, and username. The password is a root-only file. Send a test alert writes the outbox and opens the relay when email is selected and this agent is allowed to. Virus hits, failed sign-ins, a full disk, a service down, certificate expiry, and backup failure are sent once per occurrence. | `tests/test_rc2.py`, `tests/test_branding.py` |
 | Tamper-evident audit | existing | Hash-chained daily JSONL, mode 0700/0600. Concurrent writers can still break the chain. | `tests/test_admin.py` |
 | Syslog export | existing | A snippet is written when syslog is selected. This machine does not ship a packet. | `tests/test_admin.py` covers the save path's refusal without a fresh code |
 | Who accessed a document | existing | `audit.who` and CSV export. | `tests/test_admin.py` |
@@ -104,7 +104,7 @@ Office files, meeting notes, mailbox help, and spreadsheet questions. No new con
 | --- | --- | --- | --- |
 | Office files | built | Word, Excel, PowerPoint, and PDF are written on the server, scanned, and downloaded by the owner. Library text is included only when that person may see the document. | `tests/test_copilot.py` |
 | Company templates | built | An administrator can upload one template per group and file type. It is scanned. Saving needs a fresh authenticator code and the word SAVE. | `tests/test_copilot.py` |
-| Meeting notes | built | Audio and video stay local. The plan names faster-whisper, a planning estimate for GPU or CPU, and no speaker labels. Weights are not downloaded. | `tests/test_copilot.py` |
+| Meeting notes | built | Audio and video stay local. The plan names faster-whisper, a planning estimate for GPU or CPU, and no speaker labels. WhisperX was reviewed and does not vet clean, so diarization stays unavailable. Weights are not downloaded. | `tests/test_copilot.py` |
 | Mailbox help | built | Summaries, drafts, and meeting times use the signed-in mailbox only. Send is refused. Drafts are local until the admin opts in, and even then this process does not call Graph and does not send. | `tests/test_copilot.py` |
 | Spreadsheet questions | built | A fixed script uses the pinned analysis imports and no network. The code is returned when asked. The container is not started here. | `tests/test_copilot.py` |
 | Group toggles | built | Office, meetings, mail, and analysis default off. The group name is case sensitive. Auditors can read the policy. Helpdesk cannot save it. | `tests/test_copilot.py` |
@@ -133,7 +133,7 @@ Submitted and edited skills, and each connector, are scanned with NVIDIA SkillSp
 
 ## Components 0.2.14
 
-The admin page Updates & Components and `wingman components` list every pinned image, model, connector, library, SkillSpector, faster-whisper, ClamAV, and Wingman itself. Each row shows the installed version, a newer version only when a digest is recorded locally, and the changelog and advisory links. Update and Update all take one restic backup and a database snapshot, pull that digest, verify it, then run health checks and the model self-test. A failed check restores the previous pin. Revert keeps the last three known-good pins and their snapshots. ClamAV signatures are the only automatic update. CI keeps the `.deb` artifact for 3 days and uploads it on a push to the default branch, a tag, or a version string that contains `rc`. Test: `tests/test_components.py`.
+The admin page Updates & Components and `wingman components` list every pinned image, model, connector, library, SkillSpector, faster-whisper, ClamAV, and Wingman itself. Each row shows the installed version, a newer version only when a digest is recorded locally, and the changelog and advisory links. Update and Update all take one restic backup and a database snapshot, pull that digest, verify it, then run health checks and the model self-test. A failed check restores the previous pin. Revert keeps the last three known-good pins and their snapshots. ClamAV signatures are the only automatic update. CI uploads the `.deb` and `SHA256SUMS` only on a push whose version contains `rc` or on a tag, and keeps that artifact for 1 day. Test: `tests/test_components.py`.
 
 ## Still true after 0.2.6
 
@@ -142,5 +142,5 @@ The admin page Updates & Components and `wingman components` list every pinned i
 - A longer Open WebUI JWT applies after the container restarts.
 - Whisper weights are not in the package.
 - The code-runner image is not rebuilt here, so the pinned pip line is not installed on an already-built runner.
-- Postgres message text is not erased by `privacy.erase`.
+- `privacy.erase` deletes that person's Postgres chat rows when the agent is allowed to run SQL. A legal hold still refuses the erase. `privacy.purge` applies the retention window.
 - The auditor role is the admin console, not Open WebUI's chat role.

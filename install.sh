@@ -1,6 +1,44 @@
 #!/usr/bin/env bash
 # One-command install. The browser wizard and this script both call lib.setup.
+# --version TAG clones that tag or branch before install, so a candidate can be
+# tried before it is merged to main.
 set -euo pipefail
+
+REF=""
+ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --version)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Give a tag or branch after --version." >&2
+        exit 1
+      fi
+      REF="$2"
+      shift 2
+      ;;
+    --version=*)
+      REF="${1#--version=}"
+      if [[ -z "${REF}" ]]; then
+        echo "Give a tag or branch after --version." >&2
+        exit 1
+      fi
+      shift
+      ;;
+    *)
+      ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if [[ -n "${REF}" ]]; then
+  case "${REF}" in
+    *..* | -* | *[!A-Za-z0-9._/-]*)
+      echo "That tag or branch name is not allowed." >&2
+      exit 1
+      ;;
+  esac
+fi
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Run as root: sudo bash install.sh" >&2
@@ -29,10 +67,15 @@ if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
-if [[ ! -f "${SOURCE}/lib/setup.py" ]]; then
+if [[ -n "${REF}" || ! -f "${SOURCE}/lib/setup.py" ]]; then
   SOURCE="/tmp/wingman-src"
   rm -rf "${SOURCE}"
-  git clone --depth 1 "${WINGMAN_REPO:-https://github.com/MontarxDev/wingman.git}" "${SOURCE}"
+  repo="${WINGMAN_REPO:-https://github.com/MontarxDev/wingman.git}"
+  if [[ -n "${REF}" ]]; then
+    git clone --depth 1 --branch "${REF}" "${repo}" "${SOURCE}"
+  else
+    git clone --depth 1 "${repo}" "${SOURCE}"
+  fi
 fi
 
 install -d /opt/wingman
@@ -42,4 +85,4 @@ install -m 0755 "${SOURCE}/bin/localdesk" /usr/local/bin/localdesk
 export WINGMAN_ROOT=/opt/wingman
 export PYTHONPATH=/opt/wingman
 python3 -c 'from lib.compat import migrate; migrate()'
-exec python3 -m lib.cli install "$@"
+exec python3 -m lib.cli install "${ARGS[@]}"

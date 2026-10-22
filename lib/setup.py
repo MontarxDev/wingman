@@ -672,6 +672,9 @@ def _apply(raw: dict, log=log_print) -> dict:
     env_path = STATE / "env"
     env_path.write_text(format_env(env))
     env_path.chmod(0o600)
+    from lib.security.mail import write_alert_config
+
+    write_alert_config(STATE, answers)
     (STATE / "Caddyfile").write_text(render_caddy(env))
     log_dir = STATE / "caddy-log"
     log_dir.mkdir(parents=True, exist_ok=True)

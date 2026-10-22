@@ -527,8 +527,38 @@ ADMIN_HELP: tuple[Help, ...] = (
         ),
         (
             "A success in the outbox does not prove the relay accepted mail.",
-            "A syslog test contacts the host you saved.",
+            "A saved relay is contacted when this server is allowed to open mail.",
             "Repeating it fills the log with test lines.",
+        ),
+    ),
+    _help(
+        "account-reset",
+        "Reset a password and authenticator",
+        "Sets a new local password and Wingman authenticator, or asks LDAP when the directory allows it. Entra accounts are sent to the Entra admin center.",
+        (
+            "A lost authenticator can be replaced without handing out the emergency admin password.",
+            "The one-time secret is shown on this page and redacted in the audit log.",
+            "Chat sessions for that person end as part of the reset.",
+        ),
+        (
+            "An Entra password is not changed from this server.",
+            "LDAP can refuse the change, and the screen says so instead of claiming success.",
+            "You must type the person's email and a fresh authenticator code.",
+        ),
+    ),
+    _help(
+        "privacy-purge",
+        "Delete expired chats",
+        "Deletes Postgres chats older than the retention window. Held people and held chats stay. Never deletes nothing.",
+        (
+            "The same window chosen at install is the one this button uses.",
+            "A legal hold still protects the person or chat you flagged.",
+            "You must type PURGE and a fresh authenticator code.",
+        ),
+        (
+            "Chats inside the window are not removed by this button.",
+            "A deletion request for one person is the separate erase action.",
+            "The database is changed only when this server is allowed to run SQL.",
         ),
     ),
     _help(

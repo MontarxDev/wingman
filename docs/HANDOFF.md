@@ -1,16 +1,28 @@
-# Wingman 1.0.0-rc1 handoff
+# Wingman 1.0.0-rc2 handoff
 
 This is the package to review before a general release. It is not merged, and it is not a support contract or a compliance attestation. The requirement-by-requirement list is `docs/requirements-matrix.md`. Day-to-day operation is `docs/ADMIN.md`. Staff language is `docs/USER.md`. The one-page install is `docs/QUICKSTART.md`.
 
-Package file: `wingman_1.0.0-rc1_amd64.deb`. The CI artifact keeps that file and `SHA256SUMS` for 3 days on the push whose `VERSION` contains `rc`. Check the hash with `sha256sum -c SHA256SUMS`.
+Package file: `wingman_1.0.0-rc2_amd64.deb`. CI uploads that file and `SHA256SUMS` only on a push whose version contains `rc`, or on a tag, and keeps the artifact for 1 day. Check the hash with `sha256sum -c SHA256SUMS`.
 
 Install this candidate from the package:
 
 ```bash
-sudo apt install ./wingman_1.0.0-rc1_amd64.deb
+sudo apt install ./wingman_1.0.0-rc2_amd64.deb
 ```
 
-The one-liner `curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash` tracks `main`. It installs this candidate only after the release is merged. The old repository URL `https://github.com/MontarxDev/localdesk-ai` redirects to `https://github.com/MontarxDev/wingman`.
+The one-liner on `main` does not yet have `--version`. Until this branch is merged, install the candidate from this branch's script:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/cursor/localdesk-installer-4185/install.sh | sudo bash -s -- --version cursor/localdesk-installer-4185
+```
+
+After merge, the same flag works from `main`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh | sudo bash -s -- --version 1.0.0-rc2
+```
+
+The old repository URL `https://github.com/MontarxDev/localdesk-ai` redirects to `https://github.com/MontarxDev/wingman`.
 
 ## What is included
 
@@ -53,18 +65,18 @@ Wingman cannot create these in the tenant for you.
 - **SharePoint or OneDrive as a knowledge source:** a sync account that can already read the library. Wingman does not copy every SharePoint permission onto each chunk. It grants the directory groups you name.
 - **Role groups** if you want more than the break-glass admin in the console: `Wingman-Admins`, `Wingman-Auditors`, `Wingman-Helpdesk`. Older `LocalDesk-*` names still match.
 
-Wingman cannot reset a directory password or a directory MFA method. Disable here blocks sign-in on this server only.
+Wingman can reset a local password and the Wingman authenticator from the admin console. LDAP is changed only when that directory permits the operation. An Entra user's password and Microsoft MFA are changed in the Entra admin center. The console tells you that instead of claiming the directory was updated.
 
 ## Known limits
 
 - Unit tests do not log into a live directory, call Microsoft Graph, open a real websocket, run restic, unlock LUKS, or run OpenSCAP.
 - The CI installer run skips Docling, the code runner, Laya, vLLM, the firewall, the GPU, the capability self-test, ClamAV, Uptime Kuma, and supply downloads. It does install the package, finish the wizard, and check group isolation on a tiny CPU model.
-- `privacy.erase` does not delete chat text stored in Postgres. The result says so.
+- `privacy.erase` deletes that person's Postgres chats when the agent is allowed to run SQL, including chats still inside the retention window. A legal hold refuses the erase. `privacy.purge` deletes only chats older than the retention window, and deletes nothing when retention is `never`.
 - The chat gate cannot close a socket it does not hold. The next request or websocket upgrade is refused.
 - A longer workday token applies inside Open WebUI after that container restarts.
-- Meeting-note speaker labels are not available. Whisper weights are not in the package. The speed line on that page is a planning estimate.
+- Meeting-note speaker labels are not available. WhisperX was reviewed and does not vet clean (a hostile config can load a class, and the models are gated), so no diarizer was added. Whisper weights are not in the package. The speed line on that page is a planning estimate.
 - The code-runner image is not rebuilt in this package, so a runner built earlier does not gain new Python libraries until that image is replaced.
-- Alert email is written to a local outbox. Wingman does not open an SMTP connection.
+- Alert email is sent when a relay is saved and this agent is allowed to open mail. Send a test alert writes a local copy either way. The messages are a virus hit, failed sign-ins, a full disk, a service down, a certificate close to expiry, and a backup failure. The password stays in a root-only file.
 - Firewall and egress scripts are shipped. Applying them is an office step (`WINGMAN_SKIP_EGRESS=1` skips it).
 - The branding license exception (`under_50`, `written_permission`, or `enterprise`) is recorded from what the administrator asserts. This document is not a legal opinion. The binding text is the Open WebUI license shipped with v0.12.3.
 - ClamAV signatures are the only update that runs by itself. Everything else waits for an administrator.

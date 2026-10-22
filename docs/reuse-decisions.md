@@ -75,10 +75,10 @@ Wingman's own wizard, admin console, `/wingman` pages, alert text, and default W
 - `dlp_labels` warns. The response keeps its body and gains `X-Wingman-DLP`. The audit event `dlp.warning` stores the label, not the matched text.
 - `fence_untrusted` wraps a retrieval chunk the caller is allowed to see. It does not wrap the model's whole answer. A canary string inside the chunk still matches.
 - `analysis_imports` names imports outside `pandas`, `openpyxl`, `defusedxml`, `matplotlib`, and `docx`. The fixed spreadsheet script stays inside that set. The Open Terminal process does not call this function. Unit tests do not start the container.
-- Meeting notes do not work until the Whisper weights are placed in the cache. This package does not download them. Speaker labels stay unavailable: WhisperX was not adopted.
+- Meeting notes do not work until the Whisper weights are placed in the cache. This package does not download them. Speaker labels stay unavailable: WhisperX was reviewed and does not vet clean, so it was not adopted.
 - Outlook drafts are an admin opt-in. The default scopes stay `Mail.Read Calendars.Read Files.Read User.Read` and the default command stays `--read-only`. The opt-in uses `Mail.ReadWrite` and a tool pattern that can save `create-draft-email` and cannot name `send-mail` or `send-draft-message`. This process does not call Microsoft Graph.
-- Directory password and MFA reset stay in Active Directory or Entra. This console rotates only the break-glass authenticator.
-- `privacy.erase` removes Wingman session rows and chat-index ids. It does not run SQL. Message text in Postgres remains until a database job on the office server deletes it.
+- An administrator can reset a local password and the Wingman authenticator. LDAP is changed only when the directory permits the operation. Entra passwords and Microsoft MFA are changed in the Entra admin center.
+- `privacy.erase` removes Wingman session rows, chat-index ids, and, when this agent may run SQL, the Postgres chat rows for that person. `privacy.purge` deletes chats older than the retention window.
 - The auditor role is this console. It does not change Open WebUI's own chat roles. Open WebUI permissions are additive: a grant cannot express a deny.
 
 ## Names kept on purpose

@@ -252,7 +252,7 @@ class SessionBookTests(unittest.TestCase):
         text = (self.tmp / "chat-sessions.json").read_text()
         self.assertNotIn("staff-token", text)
         self.assertNotIn("other-token", text)
-        rows = self.book.list_users()
+        rows = self.book.list_users(now=NOW)
         self.assertEqual(rows[0]["email"], "staff.user@example.edu")
         self.assertEqual(len(rows[0]["sessions"]), 2)
         blob = json.dumps(rows)
@@ -389,7 +389,7 @@ class GateRevokeTests(unittest.TestCase):
         self.assertEqual(status, 200, raw)
         token = json.loads(raw)["token"]
         book = SessionBook(self.root / "runtime" / "chat-sessions.json")
-        listed = json.dumps(book.list_users())
+        listed = json.dumps(book.list_users(now=self.moment["now"]))
         self.assertIn("Chrome on Linux", listed)
         self.assertIn("10.1.2.3", listed)
         self.assertNotIn(token, (self.root / "runtime" / "chat-sessions.json").read_text())
@@ -741,7 +741,7 @@ class AdminAndCliTests(unittest.TestCase):
         self.assertIn("runtime", block)
         self.assertIn("/audit", block)
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("wingman_1.0.0-rc1_amd64.deb", readme)
+        self.assertIn("wingman_1.0.0-rc2_amd64.deb", readme)
         self.assertIn('id="reauth-code"', html)
         self.assertNotIn("denied until they sign in again", readme)
 

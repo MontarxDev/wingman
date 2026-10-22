@@ -38,7 +38,7 @@ SEND_ACTIONS = {
 }
 DIARIZATION = "not available"
 DIARIZATION_REASON = (
-    "No trusted local diarization option is enabled. WhisperX was not adopted because a hostile "
+    "No trusted local diarization option vets clean. WhisperX was not adopted because a hostile "
     "config can load a class, and the diarization models are gated."
 )
 ANALYSIS_SCRIPT = """import pandas as pd

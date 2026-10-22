@@ -390,6 +390,20 @@
         <label class="check"><input type="radio" name="alerts" value="dashboard" checked> Dashboard banner</label>
         <label class="check"><input type="radio" name="alerts" value="smtp"> Also email an SMTP relay</label>
       </fieldset>
+      <div id="smtp-fields" hidden>
+        <label for="smtp-host">Mail relay</label>
+        <input id="smtp-host" type="text" placeholder="mail.example.edu" autocomplete="off">
+        <label for="smtp-port">Port</label>
+        <input id="smtp-port" type="text" value="587" inputmode="numeric" autocomplete="off">
+        <label for="smtp-from">From address</label>
+        <input id="smtp-from" type="email" autocomplete="off">
+        <label for="smtp-to">To address</label>
+        <input id="smtp-to" type="email" autocomplete="off">
+        <label for="smtp-user">Username, if the relay requires one</label>
+        <input id="smtp-user" type="text" autocomplete="off">
+        <label for="smtp-password">Password, if the relay requires one</label>
+        <input id="smtp-password" type="password" autocomplete="new-password">
+      </div>
       <div class="guide" data-guide="alerts"></div>
       <fieldset>
         <legend>Reboot after a kernel patch</legend>
@@ -657,6 +671,10 @@
       $("ldap-fields").hidden = mode !== "ldap";
     }
 
+    function syncAlerts() {
+      $("smtp-fields").hidden = picked("alerts") !== "smtp";
+    }
+
     function picked(name) {
       const node = document.querySelector('input[name="' + name + '"]:checked');
       return node ? node.value : "";
@@ -700,6 +718,12 @@
         chat_retention_days: picked("chats"),
         audit_retention_years: picked("audit-years"),
         alert_channel: picked("alerts"),
+        smtp_host: $("smtp-host").value.trim(),
+        smtp_port: $("smtp-port").value.trim() || "587",
+        smtp_from: $("smtp-from").value.trim(),
+        smtp_to: $("smtp-to").value.trim(),
+        smtp_user: $("smtp-user").value.trim(),
+        smtp_password: $("smtp-password").value,
         auto_reboot: picked("reboot"),
         tls_source: picked("tls"),
         session_hours: picked("session-hours") || "8",
@@ -841,7 +865,7 @@
         ["Prompt logging", data.content_logging],
         ["Chat retention", data.chat_retention_days],
         ["Audit retention", data.audit_retention_years + " years"],
-        ["Alerts", data.alert_channel],
+        ["Alerts", data.alert_channel === "smtp" ? "Email via " + (data.smtp_host || "a relay") : data.alert_channel],
         ["Auto reboot", data.auto_reboot],
         ["Certificate", data.tls_source]
       ];
@@ -896,6 +920,12 @@
         $("groups").focus();
         return false;
       }
+      if (step === "security" && picked("alerts") === "smtp") {
+        if (!$("smtp-host").value.trim() || !$("smtp-from").value.includes("@") || !$("smtp-to").value.includes("@")) {
+          $("smtp-host").focus();
+          return false;
+        }
+      }
       return true;
     }
 
@@ -909,6 +939,7 @@
     document.querySelectorAll("[data-next]").forEach((button) => button.addEventListener("click", () => go(index + 1)));
     document.querySelectorAll("[data-back]").forEach((button) => button.addEventListener("click", () => go(index - 1)));
     document.querySelectorAll('input[name="auth"]').forEach((input) => input.addEventListener("change", syncAuth));
+    document.querySelectorAll('input[name="alerts"]').forEach((input) => input.addEventListener("change", syncAlerts));
     document.querySelectorAll('input[name="engine"]').forEach((input) => input.addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; })));
     $("users").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
     $("model").addEventListener("change", paintModelTradeoff);
@@ -1038,6 +1069,7 @@
       }
     });
     syncAuth();
+    syncAlerts();
   </script>
 </body>
 </html>

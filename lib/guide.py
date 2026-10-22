@@ -462,13 +462,13 @@ _TOPICS: tuple[Topic, ...] = (
     Topic(
         id="alerts",
         title="Where alerts show up",
-        what="Security alerts cover a virus hit, a failed restore, a stale signature, a break-glass login, and a full disk.",
-        when="Start with the banner on the admin dashboard. Add email only when you have an SMTP relay the server is allowed to use.",
-        tip="The banner is on this server, so it still works when mail is down. Mail is useful when nobody is watching the page.",
+        what="Security alerts cover a virus hit, failed sign-ins, a full disk, a service that is down, a certificate close to expiry, and a backup that failed.",
+        when="Start with the dashboard banner. Add email when you have a relay, and use Send a test alert before you rely on it.",
+        tip="The banner stays on this server, so it still works when mail is down. Mail is useful when nobody is watching the page.",
         more=(
-            "The dashboard is the default because it needs no outside account. "
-            "SMTP sends the same alerts through your relay. The relay hostname is not guessed. "
-            "A break-glass login and a quarantined file always raise an alert, whichever channel you pick."
+            "The wizard asks for the relay, the port, the from address, and the to address when you choose email. "
+            "A password stays in a root-only file and is not written into the saved answers. "
+            "Send a test alert writes a local copy and, when mail is selected on a live server, hands that copy to the relay."
         ),
         aliases=("email", "smtp", "banner"),
     ),

@@ -175,13 +175,13 @@ class SessionBook:
         self._mutate(change)
         return found["status"], found["row"]
 
-    def list_users(self) -> list[dict]:
+    def list_users(self, now: datetime | None = None) -> list[dict]:
         data = self._read()
         settings = self.settings()
-        now = datetime.now(timezone.utc)
+        moment = now or datetime.now(timezone.utc)
         grouped: dict[str, list[dict]] = {}
         for row in data["sessions"].values():
-            status, _row = self._judge_row(data, row, now, settings)
+            status, _row = self._judge_row(data, row, moment, settings)
             if status != "ok":
                 continue
             grouped.setdefault(str(row.get("email") or ""), []).append(

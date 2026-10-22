@@ -820,6 +820,13 @@ function loadAlerts() {
       input.checked = input.value === (result.channel || "dashboard");
     });
     document.getElementById("smtp-host").value = result.smtp_host || "";
+    document.getElementById("smtp-port").value = result.smtp_port || "587";
+    document.getElementById("smtp-from").value = result.smtp_from || "";
+    document.getElementById("smtp-to").value = result.smtp_to || "";
+    document.getElementById("smtp-user").value = result.smtp_user || "";
+    const password = document.getElementById("smtp-password");
+    password.value = "";
+    password.placeholder = result.smtp_password_set ? "A password is already saved" : "";
     document.getElementById("syslog-host").value = result.syslog_host || "";
   });
 }
@@ -1091,6 +1098,22 @@ document.getElementById("access-disable").addEventListener("click", function () 
     return call("access.disable", { upn: upn, confirm: upn, reason: reason });
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
+document.getElementById("account-reset").addEventListener("click", function () {
+  const email = document.getElementById("reset-email").value.trim().toLowerCase();
+  if (!email.includes("@")) {
+    showStatus("Name the person's email address.", "bad");
+    return;
+  }
+  confirmed(email, "This resets the password and authenticator for " + email + ". Type the email.", function () {
+    return call("account.reset", { email: email, confirm: email }).then(function (result) {
+      const node = document.getElementById("reset-result");
+      clear(node);
+      node.appendChild(el("p", result.note || ""));
+      if (result.password) node.appendChild(el("p", "One-time password: " + result.password));
+      if (result.totp_secret) node.appendChild(el("p", "Authenticator secret: " + result.totp_secret));
+    });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
 document.getElementById("signout-all").addEventListener("click", function () {
   const reason = chatReason();
   if (reason.length < 3) {
@@ -1177,8 +1200,16 @@ document.getElementById("alerts-save").addEventListener("click", function () {
     return call("alerts.save", {
       channel: selected("channel") || "dashboard",
       smtp_host: document.getElementById("smtp-host").value,
+      smtp_port: document.getElementById("smtp-port").value,
+      smtp_from: document.getElementById("smtp-from").value,
+      smtp_to: document.getElementById("smtp-to").value,
+      smtp_user: document.getElementById("smtp-user").value,
+      smtp_password: document.getElementById("smtp-password").value,
       syslog_host: document.getElementById("syslog-host").value,
       confirm: "SAVE",
+    }).then(function () {
+      document.getElementById("smtp-password").value = "";
+      return loadAlerts();
     });
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
@@ -1195,6 +1226,15 @@ document.getElementById("retention-save").addEventListener("click", function () 
       content_logging: selected("content") || "off",
       confirm: "SAVE",
     }).then(loadSettings);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("privacy-purge").addEventListener("click", function () {
+  confirmed("PURGE", "This deletes chats older than the retention window, except legal holds. Type PURGE.", function () {
+    return call("privacy.purge", { confirm: "PURGE" }).then(function (result) {
+      const node = document.getElementById("purge-result");
+      clear(node);
+      node.appendChild(el("p", result.note || ""));
+    });
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("hold-place").addEventListener("click", function () {

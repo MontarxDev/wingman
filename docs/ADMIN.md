@@ -1,6 +1,6 @@
 # Wingman administration
 
-This guide is for the person who runs the server after release candidate **1.0.0-rc1** is installed. The one-page install is `docs/QUICKSTART.md`. What to hand a colleague, including hardware and the Microsoft 365 or Active Directory work, is `docs/HANDOFF.md`. What was asked for, and what is still limited, is `docs/requirements-matrix.md`. Staff language is `docs/USER.md`.
+This guide is for the person who runs the server after release candidate **1.0.0-rc2** is installed. The one-page install is `docs/QUICKSTART.md`. What to hand a colleague, including hardware and the Microsoft 365 or Active Directory work, is `docs/HANDOFF.md`. What was asked for, and what is still limited, is `docs/requirements-matrix.md`. Staff language is `docs/USER.md`.
 
 Wingman is an appliance. Sign-in, groups, and add-ons are set at install time and changed with `sudo wingman settings` or the `wingman` command. The admin panel inside the chat app is not the place to change those settings: Wingman sets `ENABLE_PERSISTENT_CONFIG=false`, so a change made only in that panel is replaced from `/etc/wingman/env` on the next restart.
 
@@ -32,6 +32,8 @@ Open WebUI's own sign-in token follows `JWT_EXPIRES_IN`. Saving a longer workday
 
 Password sign-in needs the authenticator code as well as the password. That covers the emergency admin and LDAP. Entra sign-in is kept only when the Microsoft token says MFA was used. `sudo wingman mfa enroll person@school.edu` creates that person's secret, shows it once, and stores it under `/etc/wingman/secrets/totp/`. The emergency admin secret is `/etc/wingman/secrets/breakglass.totp`.
 
+On the Users page, **Reset password and authenticator** asks for the person's email and a fresh authenticator code. A local account, including the emergency admin, gets a new password and a new Wingman authenticator, shown once. An LDAP account is changed only when the directory permits it. A refusal is shown as a refusal, and the Wingman authenticator is still rotated because that second factor is local. An Entra account is not changed here. The page tells you to use the Entra admin center and ends that person's chat sessions on this server. The new secret is not written to the audit log.
+
 ### Sign someone out
 
 On the Users page, **Sign out now** ends every chat session for that person. The next request is refused, including a new websocket upgrade. This gate does not hold an already open socket, so it cannot tear one down by itself. Caddy sends chat traffic here, and the next request or upgrade is closed.
@@ -47,6 +49,10 @@ sudo wingman sessions revoke-all --reason "End of term" --confirm "sign out ever
 ```
 
 `sessions list` shows the email, device, IP address, and last seen time. It does not print the session token.
+
+**Erase** on a person deletes that person's Postgres chats even when they are still inside the retention window, unless a legal hold covers them. **Delete expired chats** on the retention page deletes only chats older than the saved window, and deletes nothing when the window is "never". Both ask for a fresh authenticator code. The retention button also asks you to type `PURGE`.
+
+The security step of the wizard, and the Alerts page, can email a relay. The fields are the relay, the port (587 by default), the from address, the to address, and an optional username and password. The password is stored in `/etc/wingman/secrets/smtp.password` and is not written into the saved answers. **Send a test alert** writes a local copy and, when email is selected, hands that copy to the relay. The messages that go out on their own are a virus hit, failed sign-ins, a full disk, a service that is down, a certificate close to expiry, and a backup that failed. A health check does not send the same message again while that condition is still true.
 
 ## Install progress
 
@@ -180,7 +186,7 @@ sudo wingman models test
 
 Container images in `VERSIONS` match `supply/images.lock.json` and are pinned as `tag@sha256:…`. Do not switch them to a floating tag. `sudo wingman update` prints the changelog and advisory links, checks that each tag still points at the locked digest (and runs `cosign verify` when a pin is marked signed), then asks you to type `yes`. It takes a restic backup before it pulls. `--yes` skips the prompt and still runs the backup. Nothing here uses Watchtower, and unattended-upgrades patches Ubuntu security updates only. Docker and NVIDIA packages are blacklisted from those automatic upgrades.
 
-`wingman components` lists Open WebUI, Ollama, vLLM, Docling, ClamAV, SkillSpector, faster-whisper, the MCP connectors, Caddy, Postgres, Uptime Kuma, n8n, the model catalog, and Wingman. Check compares a digest recorded on this server. It does not contact a registry. `wingman components update <name> --yes` and the admin Update button take a restic backup and a database snapshot, pull that digest, and roll back if health checks or the model self-test fail. Revert restores one of the last three known-good pins. The admin page asks you to type `UPDATE`, `UPDATE ALL`, or `REVERT` before it runs. ClamAV signatures are the only automatic update. The 1.0.0-rc1 package is `wingman_1.0.0-rc1_amd64.deb`. CI keeps that artifact for 3 days.
+`wingman components` lists Open WebUI, Ollama, vLLM, Docling, ClamAV, SkillSpector, faster-whisper, the MCP connectors, Caddy, Postgres, Uptime Kuma, n8n, the model catalog, and Wingman. Check compares a digest recorded on this server. It does not contact a registry. `wingman components update <name> --yes` and the admin Update button take a restic backup and a database snapshot, pull that digest, and roll back if health checks or the model self-test fail. Revert restores one of the last three known-good pins. The admin page asks you to type `UPDATE`, `UPDATE ALL`, or `REVERT` before it runs. ClamAV signatures are the only automatic update. The 1.0.0-rc2 package is `wingman_1.0.0-rc2_amd64.deb`. CI uploads that artifact only for an rc version or a tag, and keeps it for 1 day.
 
 ```bash
 sudo wingman update
