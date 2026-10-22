@@ -18,9 +18,33 @@ Credentials are encrypted under `/etc/localdesk/secrets/`. The audit log records
 
 ## Retrieval and sign-in
 
-Chat, search, citations, file reads, and knowledge reads pass through the chat gate before Open WebUI returns them. A collection, upload, or model attachment is included only when the person's current groups are allowed to read it. An unknown id is left out. If their directory check is older than 15 minutes, retrieval stops until they sign in again.
+Chat, search, citations, file reads, and knowledge reads pass through the chat gate before Open WebUI returns them. A collection, upload, or model attachment is included only when the person's current groups are allowed to read it. An unknown id is left out.
+
+People stay signed in for a workday. The default is 8 hours, and an administrator can choose 8, 10, or 12. An idle browser is signed out after 60 minutes by default (30, 60, or 120). Multi-factor authentication is asked at sign-in, not on each directory refresh.
+
+Every 15 minutes the chat gate re-checks the directory in the background. On-premises Active Directory is read with the LDAP service account over LDAPS. Microsoft 365 uses the application's Graph read. The person's groups update on the next chat request. The session ends only when the directory says the account is disabled, deleted, or the refresh was rejected, when an administrator disables them here, or when the idle or workday limit is reached.
+
+If the directory cannot be reached, the last known groups stay in force for a grace window (5, 15, or 30 minutes, default 15). That delay is written to the audit log. After the grace window, chat is paused and the person stays signed in. When the directory answers, the same session continues.
+
+Open WebUI's own sign-in token follows `JWT_EXPIRES_IN`. Saving a longer workday writes the new length to `/etc/localdesk/env`. The running chat container uses that longer token after the next restart. The gate's idle, grace, and revoke rules apply on the next request without that restart.
 
 Password sign-in needs the authenticator code as well as the password. That covers the emergency admin and LDAP. Entra sign-in is kept only when the Microsoft token says MFA was used. `sudo localdesk mfa enroll person@school.edu` creates that person's secret, shows it once, and stores it under `/etc/localdesk/secrets/totp/`. The emergency admin secret is `/etc/localdesk/secrets/breakglass.totp`.
+
+### Sign someone out
+
+On the Users page, **Sign out now** ends every chat session for that person. The next request is refused, including a new websocket upgrade. This gate does not hold an already open socket, so it cannot tear one down by itself. Caddy sends chat traffic here, and the next request or upgrade is closed.
+
+**Sign out everyone** asks you to type `sign out everyone`. **Disable user** blocks sign-in on this server until an administrator enables them. It does not change the account in Active Directory or Entra. Each of these asks for a reason and writes the administrator's identity to the audit log.
+
+From the server:
+
+```bash
+sudo localdesk sessions list
+sudo localdesk sessions revoke person@school.edu --reason "Lost laptop in the lobby"
+sudo localdesk sessions revoke-all --reason "End of term" --confirm "sign out everyone"
+```
+
+`sessions list` shows the email, device, IP address, and last seen time. It does not print the session token.
 
 ## Install progress
 

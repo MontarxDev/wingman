@@ -153,6 +153,33 @@
         <label for="disable-upn">Disable this person</label>
         <input id="disable-upn" type="email">
         <div class="actions"><button type="button" id="access-disable" class="danger" data-help="access-disable">Disable</button></div>
+        <h3>Chat sessions</h3>
+        <p class="note">Sign out ends every chat session for that person. The next request, including a new chat connection, is refused. A socket this gate does not hold is not torn down from here. Disable blocks sign-in on this server until you enable them. It does not change Active Directory or Entra.</p>
+        <label for="chat-reason">Reason</label>
+        <input id="chat-reason" type="text">
+        <div class="actions">
+          <button type="button" id="signout-all" class="danger" data-help="chat-signout-all">Sign out everyone</button>
+        </div>
+        <div id="chat-sessions"></div>
+        <fieldset>
+          <legend>Workday sign-in</legend>
+          <label class="check"><input type="radio" name="session-hours" value="8" data-help="session-8" checked> 8 hours</label>
+          <label class="check"><input type="radio" name="session-hours" value="10" data-help="session-10"> 10 hours</label>
+          <label class="check"><input type="radio" name="session-hours" value="12" data-help="session-12"> 12 hours</label>
+        </fieldset>
+        <fieldset>
+          <legend>Idle timeout</legend>
+          <label class="check"><input type="radio" name="idle-minutes" value="30" data-help="idle-30"> 30 minutes</label>
+          <label class="check"><input type="radio" name="idle-minutes" value="60" data-help="idle-60" checked> 60 minutes</label>
+          <label class="check"><input type="radio" name="idle-minutes" value="120" data-help="idle-120"> 120 minutes</label>
+        </fieldset>
+        <fieldset>
+          <legend>Directory grace</legend>
+          <label class="check"><input type="radio" name="grace-minutes" value="5" data-help="grace-5"> 5 minutes</label>
+          <label class="check"><input type="radio" name="grace-minutes" value="15" data-help="grace-15" checked> 15 minutes</label>
+          <label class="check"><input type="radio" name="grace-minutes" value="30" data-help="grace-30"> 30 minutes</label>
+        </fieldset>
+        <div class="actions"><button type="button" id="session-save" data-help="session-save">Save session limits</button></div>
         <div id="sessions"></div>
       </section>
 

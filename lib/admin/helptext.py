@@ -222,9 +222,9 @@ ADMIN_HELP: tuple[Help, ...] = (
             "You must type their account name, so the neighbor is not disabled.",
         ),
         (
-            "This does not delete the account in Entra. Do that in the directory too.",
+            "This does not change the account in Active Directory or Entra.",
+            "Sign-in stays off until an administrator enables them here.",
             "A mistyped confirmation is rejected, which is slower on purpose.",
-            "If the directory later re-enables them, the next sync can add them again.",
         ),
     ),
     _help(
@@ -240,6 +240,81 @@ ADMIN_HELP: tuple[Help, ...] = (
             "You must type the session id, which is fiddly and deliberate.",
             "It does not sign them out of Microsoft itself.",
             "A new sign-in works again if they still know the password and the code.",
+        ),
+    ),
+    _help(
+        "chat-signout",
+        "Sign out now",
+        "Ends every chat session for this person. The next request, including a new chat connection, is refused within seconds.",
+        (
+            "A lost browser is closed without waiting for the workday limit.",
+            "Every device signed in as this person is signed out together.",
+            "The administrator and the reason are written to the audit log.",
+        ),
+        (
+            "They can sign in again if the account is still enabled.",
+            "This does not disable the account in Active Directory or Entra.",
+            "A websocket this gate does not hold cannot be torn down from here.",
+        ),
+    ),
+    _help(
+        "chat-signout-all",
+        "Sign out everyone",
+        "Ends every chat session on this server after you type sign out everyone.",
+        (
+            "One action closes every open chat at the end of a term.",
+            "The typed phrase keeps a stray click from signing everyone out.",
+            "The administrator and the reason are written to the audit log.",
+        ),
+        (
+            "Everyone has to sign in again, including people who were working.",
+            "This does not change anyone's password or directory account.",
+            "You still type a reason, which is extra work in a hurry.",
+        ),
+    ),
+    _help(
+        "chat-disable",
+        "Disable user",
+        "Blocks sign-in on this server until an administrator enables the person. It does not change Active Directory or Entra.",
+        (
+            "A person can be kept out even when the directory still says they are active.",
+            "Their current sessions end at the same time as the disable.",
+            "Enabling them later does not require a directory change.",
+        ),
+        (
+            "You type their email, so a neighbor is not disabled by a click.",
+            "This does not disable the account in Active Directory or Entra.",
+            "They stay out until someone enables them on this page.",
+        ),
+    ),
+    _help(
+        "chat-enable",
+        "Enable user",
+        "Allows a new sign-in. Sessions that were already signed out stay closed.",
+        (
+            "The person can sign in again without a directory change.",
+            "Multi-factor authentication is still required on the new sign-in.",
+            "The reason and the administrator are written to the audit log.",
+        ),
+        (
+            "An old browser does not resume. They start a new session.",
+            "The directory can still end the new session if the account is disabled there.",
+            "You record why they are allowed back, which is an extra line.",
+        ),
+    ),
+    _help(
+        "session-save",
+        "Save session limits",
+        "Stores how long a sign-in lasts, how long an idle browser may sit, and how long the last groups are kept when the directory is down.",
+        (
+            "The gate uses the new limits on the next chat request.",
+            "A workday can be 8, 10, or 12 hours without asking for a code each hour.",
+            "A short directory outage keeps the last groups and is written to the audit log.",
+        ),
+        (
+            "A longer Open WebUI token applies after the next restart of chat.",
+            "A short idle timeout surprises someone who steps away from a draft.",
+            "Grace is a delay. It is not all-day access for a removed person.",
         ),
     ),
     _help(
@@ -653,7 +728,7 @@ def help_catalog() -> list[dict]:
         }
         for item in ADMIN_HELP
     ]
-    for key in ("engine", "retention", "alerts", "content-log"):
+    for key in ("engine", "retention", "alerts", "content-log", "sessions"):
         for option in OPTIONS[key]:
             rows.append(
                 {

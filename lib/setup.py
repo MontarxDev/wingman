@@ -496,6 +496,15 @@ def _write_access_policy(answers: dict) -> None:
     if not membership.exists():
         membership.write_text("{}\n")
     membership.chmod(0o600)
+    from lib.sessions import SessionBook
+
+    SessionBook(STATE / "runtime" / "chat-sessions.json").save_settings(
+        {
+            "session_hours": answers.get("session_hours") or "8",
+            "idle_minutes": answers.get("idle_minutes") or "60",
+            "grace_minutes": answers.get("grace_minutes") or "15",
+        }
+    )
     note = STATE / "rsyslog-localdesk.conf"
     note.write_text(syslog_snippet(answers.get("offbox") or "local", answers.get("syslog_host") or ""))
     note.chmod(0o600)

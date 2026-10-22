@@ -29,6 +29,7 @@ REQUIRED = (
     "sign-in",
     "entra",
     "ldap",
+    "sessions",
     "groups",
     "m365",
     "docling",

@@ -115,6 +115,13 @@ class AdminAgent:
             "access.disable": self.access_disable,
             "sessions.list": self.sessions_list,
             "sessions.revoke": self.sessions_revoke,
+            "chat.sessions": self.chat_sessions,
+            "chat.revoke": self.chat_revoke,
+            "chat.revoke_all": self.chat_revoke_all,
+            "chat.disable": self.chat_disable,
+            "chat.enable": self.chat_enable,
+            "chat.settings": self.chat_settings,
+            "chat.settings_save": self.chat_settings_save,
             "models.status": self.models_status,
             "models.recommend": self.models_recommend,
             "models.install": self.models_install,
@@ -662,11 +669,13 @@ class AdminAgent:
         if "@" not in upn:
             raise AgentError("Name the person's email address.")
         self._confirm(args, upn)
+        reason = str(args.get("reason") or "").strip()
+        self._session_call(lambda: self._book().disable(upn, actor=actor, reason=reason, now=datetime.now(timezone.utc)))
         user = {"upn": upn, "disabled": True, "groups": []}
         actions = deprovision_actions(user, "disabled")
         disabled = self.state / "disabled-users.json"
         current = json.loads(disabled.read_text()) if disabled.exists() else []
-        current.append({"upn": upn, "at": _now(), "by": actor})
+        current.append({"upn": upn, "at": _now(), "by": actor, "reason": reason})
         disabled.write_text(json.dumps(current, indent=2) + "\n")
         os.chmod(disabled, 0o600)
         return {"upn": upn, "actions": actions}
@@ -689,6 +698,84 @@ class AdminAgent:
         del rows[session_id]
         self._write_sessions(rows)
         return {"revoked": session_id, "upn": upn}
+
+    def _book(self):
+        from lib.sessions import SessionBook
+
+        return SessionBook(self.state / "runtime" / "chat-sessions.json")
+
+    def _session_call(self, action):
+        from lib.sessions import SessionError
+
+        try:
+            return action()
+        except SessionError as exc:
+            raise AgentError(str(exc)) from exc
+
+    def chat_sessions(self, args: dict, actor: str) -> dict:
+        del args, actor
+        return {"users": self._book().list_users()}
+
+    def chat_settings(self, args: dict, actor: str) -> dict:
+        del args, actor
+        return self._book().settings()
+
+    def chat_settings_save(self, args: dict, actor: str) -> dict:
+        del actor
+        saved = self._session_call(lambda: self._book().save_settings(args))
+        self._sync_session_env(saved)
+        return saved
+
+    def chat_revoke(self, args: dict, actor: str) -> dict:
+        email = str(args.get("email") or "").strip().lower()
+        reason = str(args.get("reason") or "")
+        return self._session_call(lambda: self._book().revoke_user(email, actor=actor, reason=reason, now=datetime.now(timezone.utc)))
+
+    def chat_revoke_all(self, args: dict, actor: str) -> dict:
+        self._confirm(args, "sign out everyone")
+        reason = str(args.get("reason") or "")
+        return self._session_call(
+            lambda: self._book().revoke_all(actor=actor, reason=reason, confirm="sign out everyone", now=datetime.now(timezone.utc))
+        )
+
+    def chat_disable(self, args: dict, actor: str) -> dict:
+        email = str(args.get("email") or args.get("upn") or "").strip().lower()
+        self._confirm(args, email)
+        reason = str(args.get("reason") or "")
+        return self._session_call(lambda: self._book().disable(email, actor=actor, reason=reason, now=datetime.now(timezone.utc)))
+
+    def chat_enable(self, args: dict, actor: str) -> dict:
+        email = str(args.get("email") or "").strip().lower()
+        reason = str(args.get("reason") or "")
+        return self._session_call(lambda: self._book().enable(email, actor=actor, reason=reason, now=datetime.now(timezone.utc)))
+
+    def _sync_session_env(self, saved: dict) -> None:
+        path = self.state / "env"
+        if not path.exists():
+            return
+        replacements = {
+            "JWT_EXPIRES_IN": f"{saved['session_hours']}h",
+            "LOCALDESK_SESSION_HOURS": str(saved["session_hours"]),
+            "LOCALDESK_IDLE_MINUTES": str(saved["idle_minutes"]),
+            "LOCALDESK_GRACE_MINUTES": str(saved["grace_minutes"]),
+            "LOCALDESK_REFRESH_MINUTES": "15",
+        }
+        mode = path.stat().st_mode
+        lines = path.read_text().splitlines()
+        seen = set()
+        updated = []
+        for line in lines:
+            key = line.split("=", 1)[0] if "=" in line else ""
+            if key in replacements:
+                updated.append(f"{key}={replacements[key]}")
+                seen.add(key)
+            else:
+                updated.append(line)
+        for key, value in replacements.items():
+            if key not in seen:
+                updated.append(f"{key}={value}")
+        path.write_text("\n".join(updated) + "\n")
+        os.chmod(path, mode)
 
     def models_status(self, args: dict, actor: str) -> dict:
         del args, actor

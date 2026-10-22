@@ -211,8 +211,8 @@ if ! getent group localdesk >/dev/null; then
 fi
 install -d -m 2770 -o root -g localdesk /srv/localdesk/shared /srv/localdesk/backups /etc/localdesk /etc/localdesk/ingest
 chmod 750 /etc/localdesk
-install -d -m 0700 /srv/localdesk/quarantine /srv/localdesk/audit /srv/localdesk/evidence /etc/localdesk/secrets
-chmod 0700 /srv/localdesk/quarantine /srv/localdesk/audit /srv/localdesk/evidence /etc/localdesk/secrets
+install -d -m 0700 /srv/localdesk/quarantine /srv/localdesk/audit /srv/localdesk/evidence /etc/localdesk/secrets /etc/localdesk/runtime
+chmod 0700 /srv/localdesk/quarantine /srv/localdesk/audit /srv/localdesk/evidence /etc/localdesk/secrets /etc/localdesk/runtime
 if [[ ! -s /etc/localdesk/secrets/admin-agent.token ]]; then
   ( umask 077; openssl rand -hex 32 > /etc/localdesk/secrets/admin-agent.token )
 fi

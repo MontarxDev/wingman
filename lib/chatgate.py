@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -25,15 +25,22 @@ from lib.retrieval import (
     sso_mfa_ok,
     totp_secret,
 )
-from lib.security.controls import membership_stale, totp_code
+from lib.security.controls import totp_code
+from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
+from lib.sessions import SessionBook, SessionError, client_ip, device_label
 
-STALE = "Your directory groups are out of date. Sign in again."
 DENIED_KNOWLEDGE = "You are not allowed to open this knowledge base."
 DENIED_FILE = "You are not allowed to open this file."
 NEED_CODE = "Sign-in needs an authenticator code."
 BAD_CODE = "That authenticator code is not valid."
 NEED_MFA = "Microsoft sign-in needs multi-factor authentication."
 NEED_SESSION = "Sign-in needs a second factor."
+PAUSED = "The directory could not be reached. Chat is paused until it answers. You stay signed in."
+DIRECTORY_END = "The directory rejected this account. Sign in again if it is still active."
+DISABLED_ACCOUNT = "An administrator has disabled this account. Sign-in stays off until they enable it."
+REVOKED_SESSION = "An administrator signed this session out."
+IDLE_SESSION = "This session was idle too long. Sign in again."
+WORKDAY_SESSION = "This session reached the workday limit. Sign in again."
 
 
 def _read_json(path: Path) -> dict:
@@ -48,9 +55,25 @@ def _read_json(path: Path) -> dict:
 
 def _write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, indent=2) + "\n"
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2) + "\n")
-    temporary.replace(path)
+    try:
+        temporary.write_text(text)
+        temporary.replace(path)
+    except OSError:
+        path.write_text(text)
+
+
+def _when(value) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 class Gate:
@@ -65,6 +88,9 @@ class Gate:
         admin_email: str = "",
         log=None,
         clock=None,
+        audit_dir: Path | None = None,
+        sessions_path: Path | None = None,
+        transport=None,
     ):
         self.upstream = upstream.rstrip("/")
         self.policy_path = policy_path
@@ -75,6 +101,11 @@ class Gate:
         self.admin_email = admin_email
         self.log = log or (lambda _message: None)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.audit_dir = audit_dir
+        self.transport = transport
+        self.refresher = None
+        self.sessions_path = sessions_path or (membership_path.parent / "runtime" / "chat-sessions.json")
+        self.book = SessionBook(self.sessions_path)
         self.sessions: dict[str, str] = {}
 
     def handler(self):
@@ -101,7 +132,14 @@ class Gate:
             def _go(self, method: str) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
-                status, headers, raw = gate.serve(method, self.path, {key: value for key, value in self.headers.items()}, body)
+                client = self.client_address[0] if isinstance(self.client_address, tuple) else ""
+                status, headers, raw = gate.serve(
+                    method,
+                    self.path,
+                    {key: value for key, value in self.headers.items()},
+                    body,
+                    client,
+                )
                 self.send_response(status)
                 for key, value in headers:
                     self.send_header(key, value)
@@ -122,44 +160,77 @@ class Gate:
     def _catalog(self) -> Catalog:
         return Catalog.load(self.catalog_path)
 
-    def _checked(self, email: str) -> str:
-        return str(_read_json(self.membership_path).get(email.strip().lower()) or "")
+    def _member(self, email: str) -> dict:
+        raw = _read_json(self.membership_path).get(email.strip().lower())
+        if isinstance(raw, str):
+            checked = raw
+            groups: list[str] = []
+            extra: dict = {}
+        elif isinstance(raw, dict):
+            checked = str(raw.get("succeeded_at") or raw.get("checked_at") or "")
+            groups = [str(item) for item in raw.get("groups") or [] if str(item).strip()]
+            extra = raw
+        else:
+            checked = ""
+            groups = []
+            extra = {}
+        return {
+            "succeeded_at": checked,
+            "groups": groups,
+            "unreachable_since": str(extra.get("unreachable_since") or ""),
+            "attempted_at": str(extra.get("attempted_at") or ""),
+            "directory_state": str(extra.get("directory_state") or ""),
+            "grace_logged": bool(extra.get("grace_logged")),
+            "pause_logged": bool(extra.get("pause_logged")),
+        }
 
-    def _touch(self, email: str) -> None:
+    def _save_member(self, email: str, member: dict) -> None:
         payload = _read_json(self.membership_path)
-        payload[email.strip().lower()] = self.clock().isoformat()
+        payload[email.strip().lower()] = {
+            "checked_at": self.clock().isoformat() if member.get("directory_state") != "paused" else str(member.get("succeeded_at") or ""),
+            "succeeded_at": str(member.get("succeeded_at") or ""),
+            "groups": list(member.get("groups") or []),
+            "unreachable_since": str(member.get("unreachable_since") or ""),
+            "attempted_at": str(member.get("attempted_at") or ""),
+            "directory_state": str(member.get("directory_state") or ""),
+            "grace_logged": bool(member.get("grace_logged")),
+            "pause_logged": bool(member.get("pause_logged")),
+        }
         _write_json(self.membership_path, payload)
 
-    def _user(self, email: str, groups: list[str]) -> dict:
-        return {"email": email, "groups": groups, "checked_at": self._checked(email)}
+    def _touch(self, email: str, groups: list[str] | None = None) -> None:
+        member = self._member(email)
+        now = self.clock().isoformat()
+        member["succeeded_at"] = now
+        member["directory_state"] = "ok"
+        member["unreachable_since"] = ""
+        member["attempted_at"] = ""
+        member["grace_logged"] = False
+        member["pause_logged"] = False
+        if groups is not None:
+            member["groups"] = groups
+        self._save_member(email, member)
 
-    def _stale(self, user: dict) -> bool:
-        checked = user.get("checked_at") or ""
-        try:
-            parsed = datetime.fromisoformat(str(checked).replace("Z", "+00:00"))
-        except ValueError:
-            return True
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return membership_stale(parsed, self.clock())
-
-    def serve(self, method: str, path: str, headers: dict, body: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
+    def serve(self, method: str, path: str, headers: dict, body: bytes, client: str = "") -> tuple[int, list[tuple[str, str]], bytes]:
         target = path.split("?", 1)[0]
         if method == "POST" and target == "/api/v1/auths/signin":
-            return self._signin(body)
+            return self._signin(body, headers, client)
         if target.startswith("/oauth/") and target.endswith("/callback"):
-            return self._oauth(method, path, headers, body)
+            return self._oauth(method, path, headers, body, client)
         if target in {"/health", "/healthz"}:
             return self._proxy(method, path, headers, body)
-        email = self._session_email(headers)
-        if not email:
-            self._note(f"refused {method} {target}: no second factor")
-            return self._json(401, {"detail": NEED_SESSION})
-        groups = self._groups(headers, email)
-        user = self._user(email, groups)
-        if self._content_path(target) and self._stale(user):
-            self._note(f"refused {method} {target}: directory check is stale")
-            return self._json(403, {"detail": STALE})
+        email, failure = self._authenticate(headers)
+        if failure:
+            self._note(f"refused {method} {target}: session closed")
+            return failure
+        action, groups = self._directory(email, headers)
+        if action == "end":
+            self._note(f"refused {method} {target}: directory rejected the account")
+            return self._end(DIRECTORY_END)
+        user = {"email": email, "groups": groups, "checked_at": self.clock().isoformat()}
+        if action == "pause" and (self._content_path(target) or self._upgrade(headers)):
+            self._note(f"paused {method} {target}: directory unreachable")
+            return self._pause()
         if method == "GET" and self._knowledge_id(target):
             return self._knowledge_get(target, user, method, path, headers, body)
         if method == "GET" and self._file_id(target):
@@ -272,7 +343,7 @@ class Gate:
         filtered = filter_chat_body(payload, self._policy(), user, self._catalog(), self.clock())
         return json.dumps(filtered).encode()
 
-    def _signin(self, body: bytes):
+    def _signin(self, body: bytes, headers: dict, client: str):
         try:
             payload = json.loads(body.decode() or "{}")
         except json.JSONDecodeError:
@@ -288,6 +359,9 @@ class Gate:
         if not secret or not self._code_ok(secret, code):
             self._note("refused sign-in: authenticator code rejected")
             return self._json(401, {"detail": BAD_CODE if secret else NEED_CODE})
+        if self.book.disabled(email):
+            self._note("refused sign-in: account disabled by an administrator")
+            return self._end(DISABLED_ACCOUNT)
         forward = {key: value for key, value in payload.items() if key != "totp"}
         status, _headers, raw = self._proxy("POST", "/api/v1/auths/signin", {}, json.dumps(forward).encode())
         if status != 200:
@@ -300,22 +374,21 @@ class Gate:
         token = str(parsed.get("token") or "")
         if not token:
             return self._json(502, {"detail": "Sign-in did not finish."})
-        self.sessions[token] = email
+        self._remember(token, email, headers, client)
         self._touch(email)
         self._note("accepted sign-in")
         return 200, [("Content-Type", "application/json")], raw
 
     def _code_ok(self, secret: str, code: str) -> bool:
         import hmac
-        import time
 
-        moment = int(time.time())
+        moment = int(self.clock().timestamp())
         for offset in (0, -30, 30):
             if hmac.compare_digest(code, totp_code(secret, moment + offset)):
                 return True
         return False
 
-    def _oauth(self, method, path, headers, body):
+    def _oauth(self, method, path, headers, body, client: str = ""):
         status, response_headers, raw = self._proxy(method, path, headers, body)
         claims = {}
         token_cookie = ""
@@ -331,26 +404,158 @@ class Gate:
         if self.mode == "entra" and not sso_mfa_ok(claims):
             self._note("refused Microsoft sign-in: MFA claim missing")
             return self._json(403, {"detail": NEED_MFA})
-        if token_cookie:
-            email = str(claims.get("email") or claims.get("preferred_username") or "")
-            self.sessions[token_cookie] = email
-            if email:
-                self._touch(email)
+        email = str(claims.get("email") or claims.get("preferred_username") or "")
+        if email and self.book.disabled(email):
+            self._note("refused Microsoft sign-in: account disabled by an administrator")
+            return self._end(DISABLED_ACCOUNT)
+        if token_cookie and email:
+            self._remember(token_cookie, email, headers, client)
+            self._touch(email)
         kept = [("Content-Type", "application/json")]
         if token_cookie and sso_mfa_ok(claims):
             kept.append(("Set-Cookie", f"token={token_cookie}; Path=/; HttpOnly"))
         return status, kept, raw
 
-    def _session_email(self, headers: dict) -> str:
-        header = ""
-        for key, value in headers.items():
-            if key.lower() == "authorization":
-                header = value
-                break
-        token = header.removeprefix("Bearer ").strip()
+    def _remember(self, token: str, email: str, headers: dict, client: str) -> None:
+        self.sessions[token] = email
+        self.book.record(
+            token,
+            email,
+            device=device_label(self._header(headers, "user-agent")),
+            ip=client_ip(headers, client),
+            now=self.clock(),
+        )
+
+    def _authenticate(self, headers: dict):
+        token = self._bearer(headers)
         if not token:
-            return ""
-        return self.sessions.get(token, "")
+            return "", self._json(401, {"detail": NEED_SESSION})
+        status, record = self.book.accept(token, self.clock(), self.book.settings())
+        if status != "ok":
+            return "", self._end(self._session_message(status))
+        return str(record.get("email") or ""), None
+
+    def _session_message(self, status: str) -> str:
+        if status == "disabled":
+            return DISABLED_ACCOUNT
+        if status == "idle":
+            return IDLE_SESSION
+        if status == "absolute":
+            return WORKDAY_SESSION
+        if status == "revoked":
+            return REVOKED_SESSION
+        return NEED_SESSION
+
+    def _directory(self, email: str, headers: dict) -> tuple[str, list[str]]:
+        member = self._member(email)
+        settings = self.book.settings()
+        now = self.clock()
+        groups = list(member["groups"])
+        succeeded = _when(member["succeeded_at"])
+        attempted = _when(member["attempted_at"])
+        since = _when(member["unreachable_since"])
+        if not refresh_due(succeeded, attempted, now, int(settings["refresh_minutes"])):
+            if member["directory_state"] == "paused" or self._grace_over(member, now, int(settings["grace_minutes"])):
+                return "pause", groups
+            if not groups:
+                groups = self._groups(headers, email)
+            return "keep", groups
+        result = self._refresh(email, groups)
+        action, new_since = apply_directory_result(result, since, now, int(settings["grace_minutes"]))
+        member["attempted_at"] = now.isoformat()
+        if action == "refresh":
+            member["groups"] = list(result.groups)
+            member["succeeded_at"] = now.isoformat()
+            member["unreachable_since"] = ""
+            member["directory_state"] = "ok"
+            member["grace_logged"] = False
+            member["pause_logged"] = False
+            self._save_member(email, member)
+            return "refresh", list(result.groups)
+        if action == "end":
+            member["directory_state"] = "end"
+            self._save_member(email, member)
+            self._audit("directory.rejected", {"user": email, "reason": result.detail or result.status, "actor": "chat-gate"})
+            try:
+                self.book.revoke_user(email, actor="chat-gate", reason=result.detail or f"The directory reported this account as {result.status}.", now=now)
+            except SessionError:
+                self._note("could not record the directory rejection")
+            return "end", []
+        if action == "grace":
+            kept = list(member["groups"]) or list(result.groups)
+            if not kept:
+                kept = self._groups(headers, email)
+            member["groups"] = kept
+            member["unreachable_since"] = (new_since or now).isoformat()
+            member["directory_state"] = "grace"
+            if not member["grace_logged"]:
+                self._audit(
+                    "directory.grace",
+                    {"user": email, "reason": "The directory could not be reached. Last known groups stay in use.", "actor": "chat-gate"},
+                )
+                member["grace_logged"] = True
+            self._save_member(email, member)
+            return "grace", kept
+        member["unreachable_since"] = (new_since or now).isoformat()
+        member["directory_state"] = "paused"
+        if not member["pause_logged"]:
+            self._audit(
+                "directory.paused",
+                {"user": email, "reason": "The directory stayed unreachable past the grace window. Chat is paused.", "actor": "chat-gate"},
+            )
+            member["pause_logged"] = True
+        self._save_member(email, member)
+        return "pause", list(member["groups"])
+
+    def _grace_over(self, member: dict, now: datetime, grace_minutes: int) -> bool:
+        if member.get("directory_state") not in {"grace", "paused"}:
+            return False
+        since = _when(member.get("unreachable_since"))
+        if since is None:
+            return False
+        return now >= since + timedelta(minutes=grace_minutes)
+
+    def _refresh(self, email: str, groups: list[str]) -> RefreshResult:
+        if self.refresher:
+            result = self.refresher(email, groups)
+            if isinstance(result, RefreshResult):
+                return result
+            return RefreshResult(str(getattr(result, "status", "unreachable")), tuple(getattr(result, "groups", ()) or ()))
+        return refresh_directory(
+            email,
+            auth=os.environ.get("LOCALDESK_AUTH", "local"),
+            env=dict(os.environ),
+            transport=self.transport,
+        )
+
+    def _audit(self, event: str, fields: dict) -> None:
+        if not self.audit_dir:
+            return
+        try:
+            from lib.security.auditlog import append_event
+
+            append_event(self.audit_dir, event, fields)
+        except OSError:
+            self._note(f"audit skipped for {event}")
+
+    def _bearer(self, headers: dict) -> str:
+        header = self._header(headers, "authorization")
+        return header.removeprefix("Bearer ").strip()
+
+    def _header(self, headers: dict, name: str) -> str:
+        for key, value in headers.items():
+            if str(key).lower() == name:
+                return str(value)
+        return ""
+
+    def _upgrade(self, headers: dict) -> bool:
+        return "websocket" in self._header(headers, "upgrade").lower()
+
+    def _end(self, detail: str):
+        return 401, [("Content-Type", "application/json"), ("Connection", "close")], json.dumps({"detail": detail}).encode()
+
+    def _pause(self):
+        return 403, [("Content-Type", "application/json"), ("Connection", "close")], json.dumps({"detail": PAUSED}).encode()
 
     def _groups(self, headers: dict, email: str) -> list[str]:
         status, _headers, raw = self._proxy("GET", "/api/v1/auths/", headers, b"")
@@ -399,6 +604,8 @@ class Gate:
 def main() -> None:
     from http.server import ThreadingHTTPServer
 
+    from lib.security.directory import live_transport
+
     state = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk"))
     gate = Gate(
         upstream=os.environ.get("LOCALDESK_UPSTREAM", "http://open-webui:8080"),
@@ -409,6 +616,9 @@ def main() -> None:
         mode=os.environ.get("LOCALDESK_MFA", "totp"),
         admin_email=os.environ.get("WEBUI_ADMIN_EMAIL", ""),
         log=lambda message: print(message, flush=True),
+        audit_dir=Path(os.environ.get("LOCALDESK_AUDIT_DIR", "/audit")),
+        sessions_path=Path(os.environ.get("LOCALDESK_SESSIONS", str(state / "runtime" / "chat-sessions.json"))),
+        transport=live_transport,
     )
     server = ThreadingHTTPServer(("0.0.0.0", 8080), gate.handler())
     server.serve_forever()

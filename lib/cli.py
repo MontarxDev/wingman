@@ -548,6 +548,70 @@ def cmd_evidence(args) -> None:
     print(f"SHA-256: {result['sha256']}")
 
 
+def _session_book():
+    from lib.sessions import SessionBook
+
+    state = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk"))
+    return SessionBook(state / "runtime" / "chat-sessions.json")
+
+
+def _session_audit(event: str, fields: dict) -> None:
+    from lib.security.auditlog import append_event
+
+    audit = Path(os.environ.get("LOCALDESK_AUDIT_DIR", "/srv/localdesk/audit"))
+    try:
+        append_event(audit, event, fields)
+    except OSError as exc:
+        raise SystemExit(f"Could not write the audit log: {exc}") from exc
+
+
+def cmd_sessions_list(_args) -> None:
+    _require_root("sessions list")
+    rows = _session_book().list_users()
+    if not rows:
+        print("No chat sessions are active.")
+        return
+    for user in rows:
+        sessions = user.get("sessions") or []
+        if user.get("disabled") and not sessions:
+            print(f"{user['email']}  disabled")
+            continue
+        for row in sessions:
+            print(f"{user['email']}  {row.get('device') or 'Unknown device'}  {row.get('ip') or 'unknown'}  last seen {row.get('last_seen') or 'unknown'}")
+
+
+def cmd_sessions_revoke(args) -> None:
+    from datetime import datetime, timezone
+
+    from lib.sessions import SessionError
+
+    _require_root("sessions revoke")
+    actor = os.environ.get("SUDO_USER") or "root"
+    try:
+        result = _session_book().revoke_user(args.user, actor=actor, reason=args.reason, now=datetime.now(timezone.utc))
+    except SessionError as exc:
+        raise SystemExit(str(exc)) from exc
+    _session_audit("sessions.revoke", {"actor": actor, "reason": result["reason"], "user": result["email"], "count": result["count"], "outcome": "ok"})
+    print(f"Signed out {result['email']} ({result['count']} session).")
+
+
+def cmd_sessions_revoke_all(args) -> None:
+    from datetime import datetime, timezone
+
+    from lib.sessions import CONFIRM_EVERYONE, SessionError
+
+    _require_root("sessions revoke-all")
+    if args.confirm != CONFIRM_EVERYONE:
+        raise SystemExit("Type sign out everyone with --confirm to sign everyone out.")
+    actor = os.environ.get("SUDO_USER") or "root"
+    try:
+        result = _session_book().revoke_all(actor=actor, reason=args.reason, confirm=args.confirm, now=datetime.now(timezone.utc))
+    except SessionError as exc:
+        raise SystemExit(str(exc)) from exc
+    _session_audit("sessions.revoke_all", {"actor": actor, "reason": result["reason"], "count": result["count"], "outcome": "ok"})
+    print(f"Signed everyone out ({result['count']} session).")
+
+
 def cmd_user_disable(args) -> None:
     from lib.security.auditlog import append_event
     from lib.security.controls import deprovision_actions
@@ -559,8 +623,22 @@ def cmd_user_disable(args) -> None:
         append_event(audit, "user.deprovisioned", {"actor": args.upn, "outcome": "disabled", "actions": actions})
     except OSError as exc:
         raise SystemExit(f"Could not write the audit log: {exc}") from exc
+    from datetime import datetime, timezone
+
+    from lib.sessions import SessionBook, SessionError
+
+    book = SessionBook(Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk")) / "runtime" / "chat-sessions.json")
+    try:
+        book.disable(
+            args.upn,
+            actor=os.environ.get("SUDO_USER") or args.upn,
+            reason="Disabled from the localdesk user command.",
+            now=datetime.now(timezone.utc),
+        )
+    except SessionError as exc:
+        raise SystemExit(str(exc)) from exc
     print("Offboarding recorded: " + ", ".join(actions))
-    print("Directory sync removes access on its 15 minute cycle. This command does not print secrets.")
+    print("Chat sign-in stays off until an admin enables this person. This command does not print secrets.")
 
 
 def cmd_rotate_secrets(_args) -> None:
@@ -717,6 +795,17 @@ def main() -> None:
     install_model.set_defaults(func=cmd_models_install)
     test_model = models_sub.add_parser("test")
     test_model.set_defaults(func=cmd_models_test)
+    sessions_cmd = sub.add_parser("sessions")
+    sessions_sub = sessions_cmd.add_subparsers(dest="sessions_command", required=True)
+    sessions_sub.add_parser("list").set_defaults(func=cmd_sessions_list)
+    revoke_session = sessions_sub.add_parser("revoke")
+    revoke_session.add_argument("user")
+    revoke_session.add_argument("--reason", required=True)
+    revoke_session.set_defaults(func=cmd_sessions_revoke)
+    revoke_everyone = sessions_sub.add_parser("revoke-all")
+    revoke_everyone.add_argument("--reason", required=True)
+    revoke_everyone.add_argument("--confirm", default="")
+    revoke_everyone.set_defaults(func=cmd_sessions_revoke_all)
     help_cmd = sub.add_parser("help")
     help_cmd.add_argument("topic", nargs="?")
     help_cmd.set_defaults(func=cmd_help)

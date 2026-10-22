@@ -321,11 +321,91 @@ function renderKnowledge() {
   });
 }
 
+function chatReason() {
+  return document.getElementById("chat-reason").value.trim();
+}
+
 function loadAccess() {
-  return Promise.all([call("access.policy"), call("sessions.list")]).then(function (parts) {
+  return Promise.all([
+    call("access.policy"),
+    call("sessions.list"),
+    call("chat.sessions"),
+    call("chat.settings"),
+  ]).then(function (parts) {
     knowledge = (parts[0].policy && parts[0].policy.knowledge) || {};
     renderKnowledge();
     renderSessions(parts[1].sessions || []);
+    renderChatSessions(parts[2].users || []);
+    applyChatSettings(parts[3] || {});
+  });
+}
+
+function applyChatSettings(settings) {
+  const values = {
+    "session-hours": String(settings.session_hours || "8"),
+    "idle-minutes": String(settings.idle_minutes || "60"),
+    "grace-minutes": String(settings.grace_minutes || "15"),
+  };
+  Object.keys(values).forEach(function (name) {
+    document.querySelectorAll('input[name="' + name + '"]').forEach(function (input) {
+      input.checked = input.value === values[name];
+    });
+  });
+}
+
+function renderChatSessions(users) {
+  const node = document.getElementById("chat-sessions");
+  clear(node);
+  if (!users.length) {
+    node.appendChild(el("p", "No chat session is active.", "note"));
+    return;
+  }
+  users.forEach(function (user) {
+    const card = el("div", null, "card");
+    card.appendChild(el("p", user.email + (user.disabled ? " (sign-in disabled)" : "")));
+    const sessions = user.sessions || [];
+    if (!sessions.length) card.appendChild(el("p", "No active session.", "note"));
+    sessions.forEach(function (row) {
+      card.appendChild(el("p", (row.device || "Unknown device") + "  " + (row.ip || "unknown") + "  last seen " + (row.last_seen || "unknown"), "note"));
+    });
+    const signout = el("button", "Sign out now");
+    signout.type = "button";
+    signout.className = "danger";
+    signout.setAttribute("data-help", "chat-signout");
+    signout.addEventListener("click", function () {
+      const reason = chatReason();
+      if (reason.length < 3) {
+        showStatus("Give a reason before doing this.", "bad");
+        return;
+      }
+      call("chat.revoke", { email: user.email, reason: reason }).then(function () {
+        showStatus("Signed out " + user.email + ".", "ok");
+        return loadAccess();
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    const toggle = el("button", user.disabled ? "Enable user" : "Disable user");
+    toggle.type = "button";
+    toggle.className = user.disabled ? "secondary" : "danger";
+    toggle.setAttribute("data-help", user.disabled ? "chat-enable" : "chat-disable");
+    toggle.addEventListener("click", function () {
+      const reason = chatReason();
+      if (reason.length < 3) {
+        showStatus("Give a reason before doing this.", "bad");
+        return;
+      }
+      if (user.disabled) {
+        call("chat.enable", { email: user.email, reason: reason }).then(loadAccess).catch(function (error) { showStatus(error.message, "bad"); });
+        return;
+      }
+      confirmed(user.email, "This blocks sign-in for " + user.email + " until you enable them. Type their email.", function () {
+        return call("chat.disable", { email: user.email, confirm: user.email, reason: reason }).then(loadAccess);
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    card.appendChild(signout);
+    card.appendChild(toggle);
+    attachHelp(signout);
+    attachHelp(toggle);
+    node.appendChild(card);
   });
 }
 
@@ -831,8 +911,32 @@ document.getElementById("access-sync").addEventListener("click", function () {
 });
 document.getElementById("access-disable").addEventListener("click", function () {
   const upn = document.getElementById("disable-upn").value.trim().toLowerCase();
+  const reason = chatReason();
+  if (reason.length < 3) {
+    showStatus("Give a reason before doing this.", "bad");
+    return;
+  }
   confirmed(upn, "This disables " + upn + " and plans the offboarding steps. Type their email.", function () {
-    return call("access.disable", { upn: upn, confirm: upn });
+    return call("access.disable", { upn: upn, confirm: upn, reason: reason });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("signout-all").addEventListener("click", function () {
+  const reason = chatReason();
+  if (reason.length < 3) {
+    showStatus("Give a reason before doing this.", "bad");
+    return;
+  }
+  confirmed("sign out everyone", "This signs every chat out. Type sign out everyone.", function () {
+    return call("chat.revoke_all", { confirm: "sign out everyone", reason: reason }).then(loadAccess);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("session-save").addEventListener("click", function () {
+  call("chat.settings_save", {
+    session_hours: selected("session-hours"),
+    idle_minutes: selected("idle-minutes"),
+    grace_minutes: selected("grace-minutes"),
+  }).then(function () {
+    showStatus("Session limits saved. A longer chat token applies after the next restart.", "ok");
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("engine-set").addEventListener("click", function () {

@@ -43,6 +43,18 @@ def apply_security_defaults(answers: dict) -> dict:
     answers["alert_channel"] = answers["alert_channel"] if answers["alert_channel"] in {"dashboard", "smtp"} else "dashboard"
     answers["auto_reboot"] = "sun-03" if answers["auto_reboot"] in {"sun-03", "sunday"} else "off"
     answers["tls_source"] = answers["tls_source"] if answers["tls_source"] in {"acme", "company", "internal"} else "acme"
+    from lib.sessions import normalize_settings
+
+    settings = normalize_settings(
+        {
+            "session_hours": answers.get("session_hours"),
+            "idle_minutes": answers.get("idle_minutes"),
+            "grace_minutes": answers.get("grace_minutes"),
+        }
+    )
+    answers["session_hours"] = str(settings["session_hours"])
+    answers["idle_minutes"] = str(settings["idle_minutes"])
+    answers["grace_minutes"] = str(settings["grace_minutes"])
     return answers
 
 

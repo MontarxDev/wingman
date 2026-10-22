@@ -217,12 +217,16 @@ services:
       LOCALDESK_CATALOG: /etc/localdesk/retrieval-catalog.json
       LOCALDESK_MEMBERSHIP: /etc/localdesk/membership.json
       LOCALDESK_SECRETS: /etc/localdesk/secrets
+      LOCALDESK_SESSIONS: /etc/localdesk/runtime/chat-sessions.json
+      LOCALDESK_AUDIT_DIR: /audit
     volumes:
       - ${LOCALDESK_INSTALL_DIR}:/opt/localdesk:ro
       - ${LOCALDESK_STATE_DIR}/access.yaml:/etc/localdesk/access.yaml:ro
       - ${LOCALDESK_STATE_DIR}/retrieval-catalog.json:/etc/localdesk/retrieval-catalog.json:ro
       - ${LOCALDESK_STATE_DIR}/membership.json:/etc/localdesk/membership.json
       - ${LOCALDESK_STATE_DIR}/secrets:/etc/localdesk/secrets:ro
+      - ${LOCALDESK_STATE_DIR}/runtime:/etc/localdesk/runtime
+      - /srv/localdesk/audit:/audit
     tmpfs:
       - /tmp
       - /run

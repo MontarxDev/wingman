@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/MontarxDev/localdesk-ai/main/instal
 Or build and install the package (GitHub Releases also attaches `localdesk_<version>_amd64.deb` when a `v*` tag is pushed):
 
 ```bash
-sudo apt install ./localdesk_0.2.4_amd64.deb
+sudo apt install ./localdesk_0.2.5_amd64.deb
 ```
 
 The package prints a one-time setup code and this line:
@@ -77,7 +77,9 @@ sudo localdesk models test
 
 Knowledge sources are added in the admin console: a local folder, SMB, NFS, SharePoint, work or school OneDrive, WebDAV, S3, or optional Google Drive. Credentials are encrypted, the audit log does not store them, and access is read-only. `sudo localdesk sources sync` copies sources that are due. Removing a source purges its index entries after the name is typed.
 
-Chat, search, citations, and the knowledge API go through a gate that drops any collection, upload, or model attachment the signed-in person's groups cannot read. A directory check older than 15 minutes is denied until they sign in again. Password sign-in, including LDAP and the emergency admin, needs an authenticator code (`sudo localdesk mfa enroll user@school.edu` writes a root-only secret and shows it once). Entra sign-in is accepted only when Microsoft reports MFA. The authenticator secret for the emergency admin is `/etc/localdesk/secrets/breakglass.totp` and is not printed.
+Chat, search, citations, and the knowledge API go through a gate that drops any collection, upload, or model attachment the signed-in person's groups cannot read. Every 15 minutes the gate re-checks directory groups in the background. People stay signed in through the workday. A brief directory outage keeps the last known groups for a grace window and is written to the audit log. After that window, chat pauses and the person stays signed in. The session ends when the account is disabled or deleted, the refresh is rejected, an administrator signs them out, or the idle or workday limit is reached. Password sign-in, including LDAP and the emergency admin, needs an authenticator code (`sudo localdesk mfa enroll user@school.edu` writes a root-only secret and shows it once). Entra sign-in is accepted only when Microsoft reports MFA. The authenticator is not asked again on a directory refresh. The authenticator secret for the emergency admin is `/etc/localdesk/secrets/breakglass.totp` and is not printed.
+
+An administrator can sign one person out, sign everyone out, or disable sign-in on this server without changing Active Directory or Entra. `sudo localdesk sessions list` shows each active session's device, IP address, and last seen time. `sudo localdesk sessions revoke person@school.edu --reason "Lost laptop"` and `sudo localdesk sessions revoke-all --reason "End of term" --confirm "sign out everyone"` write the administrator and the reason to the audit log. The list does not print the session token. The gate refuses the next request and any new chat connection. It does not hold an already open socket, so it cannot tear that socket down itself.
 
 Each setup choice has a short explanation in the wizard (What is this?, When to pick it, a tip, and Learn more) and on the command line:
 

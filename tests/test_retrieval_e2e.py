@@ -440,12 +440,13 @@ class RetrievalGateTests(unittest.TestCase):
         self.assertNotIn(FINANCE, json.dumps(outlet))
         self.assertIn(STAFF, json.dumps(outlet))
 
-    def test_a_stale_directory_check_blocks_retrieval(self) -> None:
+    def test_a_stale_directory_check_does_not_force_sign_in(self) -> None:
         status, raw = self._signin("staff.user@example.edu", self.staff_secret)
         self.assertEqual(status, 200, raw)
         token = json.loads(raw)["token"]
         stale = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
         (self.root / "membership.json").write_text(json.dumps({"staff.user@example.edu": stale}))
+        before = [item for item in self.upstream.seen if item[1] == "/api/chat/completions"]
         status, raw, _headers = _call(
             self.port,
             "POST",
@@ -453,9 +454,11 @@ class RetrievalGateTests(unittest.TestCase):
             {"model": "qwen", "messages": [{"role": "user", "content": "code"}], "files": [{"type": "collection", "id": "kb-staff"}]},
             token,
         )
+        self.assertEqual(status, 200, raw)
+        self.assertIn(STAFF, raw)
         self.assertNotIn(FINANCE, raw)
-        self.assertNotIn(STAFF, raw)
-        self.assertIn("out of date", raw.lower())
+        self.assertNotIn("sign in again", raw.lower())
+        self.assertGreater(len([item for item in self.upstream.seen if item[1] == "/api/chat/completions"]), len(before))
 
 
 class MfaConfigTests(unittest.TestCase):

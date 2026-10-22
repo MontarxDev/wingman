@@ -216,6 +216,25 @@
         <button id="test-ldap" class="secondary" type="button">Test LDAP connection</button>
         <p id="ldap-result" class="banner" hidden></p>
       </div>
+      <div class="guide" data-guide="sessions"></div>
+      <fieldset>
+        <legend>How long a sign-in lasts</legend>
+        <label class="check"><input type="radio" name="session-hours" value="8" checked> Workday, 8 hours</label>
+        <label class="check"><input type="radio" name="session-hours" value="10"> Long day, 10 hours</label>
+        <label class="check"><input type="radio" name="session-hours" value="12"> Extended day, 12 hours</label>
+      </fieldset>
+      <fieldset>
+        <legend>Idle timeout</legend>
+        <label class="check"><input type="radio" name="idle-minutes" value="30"> 30 minutes</label>
+        <label class="check"><input type="radio" name="idle-minutes" value="60" checked> 60 minutes</label>
+        <label class="check"><input type="radio" name="idle-minutes" value="120"> 120 minutes</label>
+      </fieldset>
+      <fieldset>
+        <legend>If the directory cannot be reached</legend>
+        <label class="check"><input type="radio" name="grace-minutes" value="5"> 5 minutes</label>
+        <label class="check"><input type="radio" name="grace-minutes" value="15" checked> 15 minutes</label>
+        <label class="check"><input type="radio" name="grace-minutes" value="30"> 30 minutes</label>
+      </fieldset>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
@@ -612,7 +631,10 @@
         audit_retention_years: picked("audit-years"),
         alert_channel: picked("alerts"),
         auto_reboot: picked("reboot"),
-        tls_source: picked("tls")
+        tls_source: picked("tls"),
+        session_hours: picked("session-hours") || "8",
+        idle_minutes: picked("idle-minutes") || "60",
+        grace_minutes: picked("grace-minutes") || "15"
       };
     }
 
@@ -628,6 +650,7 @@
         ["Organization", data.org_name],
         ["Admin", data.admin_email],
         ["Sign-in", data.auth === "entra" ? "Microsoft Entra ID" : data.auth === "ldap" ? "Active Directory LDAP" : "Break-glass only for now"],
+        ["Workday sign-in", data.session_hours + " hours, idle " + data.idle_minutes + " minutes, grace " + data.grace_minutes + " minutes"],
         ["Engine", data.engine],
         ["Model", data.model],
         ["People at once", String(data.concurrent_users)],

@@ -179,6 +179,19 @@ _TOPICS: tuple[Topic, ...] = (
         aliases=("active-directory", "ad", "ldaps"),
     ),
     Topic(
+        id="sessions",
+        title="How long people stay signed in",
+        what="People stay signed in for a workday. The directory is checked in the background every 15 minutes, and multi-factor authentication is asked only at sign-in.",
+        when="Set this for every office. Change it when shifts are longer than eight hours or when shared desks should lock sooner.",
+        tip="If the directory cannot be reached, the last known groups stay for the grace window and that delay is written to the audit log.",
+        more=(
+            "The session ends when the account is disabled or deleted, the refresh is rejected, an administrator signs them out, or the idle or workday limit is reached. "
+            "After the grace window, chat pauses and the person stays signed in. "
+            "The gate refuses the next request and any new chat connection. It does not hold an already open socket, so it cannot tear that socket down itself."
+        ),
+        aliases=("session", "idle", "workday"),
+    ),
+    Topic(
         id="groups",
         title="Groups and folders",
         what="Each directory group gets one folder. Files in that folder are searchable only by people in that group.",
@@ -1524,6 +1537,137 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
                 "Every browser warns until you install the CA, which people skip.",
                 "It is a poor fit once staff use the assistant from many computers.",
                 "Replacing it later means another change window.",
+            ),
+        ),
+    ),
+    "sessions": (
+        _opt(
+            "session-8",
+            "Stay signed in for 8 hours",
+            (
+                "Covers a normal workday without a new sign-in at lunch.",
+                "Multi-factor authentication is asked once, at sign-in.",
+                "A shorter day limits a laptop that was left unlocked.",
+            ),
+            (
+                "An evening shift that runs past eight hours must sign in again.",
+                "The directory is still checked every 15 minutes in the background.",
+                "A stolen laptop stays usable until idle time or this limit.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "session-10",
+            "Stay signed in for 10 hours",
+            (
+                "Covers a long office day without another authenticator prompt.",
+                "The background directory check still updates groups during the day.",
+                "People are not sent back to the sign-in page every 15 minutes.",
+            ),
+            (
+                "A lost laptop stays signed in longer than the eight hour default.",
+                "Open WebUI must be restarted before a longer token is issued.",
+                "Idle timeout still signs out a browser that sits unused.",
+            ),
+        ),
+        _opt(
+            "session-12",
+            "Stay signed in for 12 hours",
+            (
+                "Covers a twelve hour shift with one sign-in.",
+                "Groups still refresh in the background while the session lasts.",
+                "The authenticator is not requested on each refresh.",
+            ),
+            (
+                "A stolen session lasts longer if the idle timeout is also long.",
+                "The chat container must restart before new tokens last twelve hours.",
+                "It is a poor fit for a shared computer that many people use.",
+            ),
+        ),
+        _opt(
+            "idle-30",
+            "Sign out after 30 idle minutes",
+            (
+                "A shared desk is locked sooner after someone walks away.",
+                "The workday limit still applies even if they keep moving the mouse.",
+                "The choice is stored with the other session settings.",
+            ),
+            (
+                "Someone reading a long document can be signed out mid thought.",
+                "They must pass multi-factor authentication again after the idle time.",
+                "It does not sign out a session that is still sending requests.",
+            ),
+        ),
+        _opt(
+            "idle-60",
+            "Sign out after 60 idle minutes",
+            (
+                "An hour away from the keyboard ends the session.",
+                "A normal meeting does not force a new sign-in.",
+                "The workday limit still ends the session later the same day.",
+            ),
+            (
+                "A meeting that runs past an hour asks for the authenticator again.",
+                "It does not lock the operating system. It only ends this chat session.",
+                "A person who keeps a tab open and active is not treated as idle.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "idle-120",
+            "Sign out after 120 idle minutes",
+            (
+                "A long workshop does not interrupt the chat session.",
+                "The workday limit still ends the day even if the tab stays active.",
+                "Fewer authenticator prompts for people who step away and come back.",
+            ),
+            (
+                "An unattended browser stays usable for two hours.",
+                "It is a poor fit for a front desk computer.",
+                "A lost laptop has a longer window before idle sign-out.",
+            ),
+        ),
+        _opt(
+            "grace-5",
+            "Keep last groups for 5 minutes",
+            (
+                "A removed person loses chat access sooner when the directory is down.",
+                "The outage is still written to the audit log.",
+                "Last known groups are used only for that short window.",
+            ),
+            (
+                "A brief network blip can pause chat after five minutes.",
+                "People stay signed in, but new answers wait until the directory answers.",
+                "Five minutes is tight for a domain controller reboot.",
+            ),
+        ),
+        _opt(
+            "grace-15",
+            "Keep last groups for 15 minutes",
+            (
+                "A short directory outage does not pause chat during a normal restart.",
+                "Last known groups stay in force and the delay is written to the audit log.",
+                "After the window, chat pauses and the person stays signed in.",
+            ),
+            (
+                "A person removed from a group can keep the old groups for 15 minutes.",
+                "The pause message appears only after the grace window runs out.",
+                "It does not end the session. Only a real rejection or a limit does that.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "grace-30",
+            "Keep last groups for 30 minutes",
+            (
+                "A longer directory outage still lets people finish the chat they started.",
+                "The audit log records that last known groups were kept.",
+                "They are not sent to the sign-in page because the directory is quiet.",
+            ),
+            (
+                "Old groups can remain in force for half an hour.",
+                "A disabled account that cannot be confirmed stays usable during that window.",
+                "After thirty minutes, chat pauses until the directory answers.",
             ),
         ),
     ),

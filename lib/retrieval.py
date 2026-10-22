@@ -415,11 +415,15 @@ def runtime_user(user: dict | None, membership_path: Path | None = None) -> dict
     if user.get("checked_at"):
         return user
     path = membership_path or Path(os.environ.get("LOCALDESK_MEMBERSHIP", "/etc/localdesk/membership.json"))
-    checked = ""
+    raw = None
     if path.is_file():
         try:
-            checked = str((json.loads(path.read_text() or "{}") or {}).get(user["email"].lower()) or "")
+            raw = (json.loads(path.read_text() or "{}") or {}).get(user["email"].lower())
         except json.JSONDecodeError:
-            checked = ""
+            raw = None
+    if isinstance(raw, dict):
+        checked = str(raw.get("checked_at") or "")
+    else:
+        checked = str(raw or "")
     user["checked_at"] = checked
     return user
