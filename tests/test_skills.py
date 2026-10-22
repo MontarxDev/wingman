@@ -18,6 +18,7 @@ from lib.security.controls import totp_code
 from lib.sessions import SessionBook
 from lib.setup import normalize
 from lib.skills import SkillError, create, list_visible, scan, set_approvers, submit, update, use
+from lib.skillspector import sample_runner, set_runner
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 10, 22, 15, 0, tzinfo=timezone.utc)
@@ -31,8 +32,10 @@ class SkillPermissionTests(unittest.TestCase):
         self.store = self.root / "skills.json"
         self.notices = self.root / "skill-notifications.jsonl"
         set_approvers(self.store, "staff", ["lead@example.edu"])
+        set_runner(sample_runner)
 
     def tearDown(self) -> None:
+        set_runner(None)
         self.tmp.cleanup()
 
     def test_personal_skills_stay_hidden_until_the_right_approver_acts(self) -> None:
@@ -251,7 +254,7 @@ class SkillPermissionTests(unittest.TestCase):
         self.assertIn("Skills", html)
         self.assertIn('data-help="skills-pending"', html)
         self.assertNotIn("innerHTML", html + script + user_page)
-        self.assertIn("wingman_0.2.12_amd64.deb", (ROOT / "README.md").read_text())
+        self.assertIn("wingman_0.2.13_amd64.deb", (ROOT / "README.md").read_text())
 
 
 if __name__ == "__main__":

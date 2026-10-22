@@ -27,7 +27,7 @@ from lib.security.controls import (
     deprovision_actions,
     knowledge_allowed,
     dump_policy,
-    load_policy,
+    load_policy as load_access_policy,
     new_advisories,
     offboard_reason,
     place_hold,
@@ -41,14 +41,17 @@ from lib.security.controls import (
 from lib.security.malware import IngestBlocked, gate, signature_status
 from lib.compat import expand_groups
 from lib.skills import SKILL_APPROVER_GROUP, SkillError, approver_groups as skill_approver_groups
+from lib.skills import blocked_for as skill_blocked
 from lib.skills import decide as skill_decide
 from lib.skills import get_approvers as skill_get_approvers
 from lib.skills import history as skill_history
 from lib.skills import library as skill_library
 from lib.skills import pending_for as skill_pending
-from lib.skills import read_notices, revoke as skill_revoke
+from lib.skills import read_notices, reapply_threshold, record_llm_review, rescan_shared, revoke as skill_revoke
 from lib.skills import set_approvers as skill_set_approvers
 from lib.skills import write_notice
+# The scanner helper is also named load_policy. Keep it separate from the access-policy reader.
+from lib.skillspector import ScanError, approve_pin, audit_fields, load_policy as load_scanner_policy, merge_review, policy_path_for, scan_text, set_block
 
 ADMIN_GROUP = "Wingman-Admins"
 AUDITOR_GROUP = "Wingman-Auditors"
@@ -65,6 +68,7 @@ SKILL_REVIEW_COMMANDS = frozenset(
         "skills.reject",
         "skills.changes",
         "skills.approvers.get",
+        "skillspector.policy.get",
     }
 )
 READ_COMMANDS = frozenset(
@@ -100,6 +104,7 @@ READ_COMMANDS = frozenset(
             "connections.list",
             "copilot.policy",
             "branding.get",
+            "skillspector.policy.get",
         }
 )
 HELPDESK_COMMANDS = READ_COMMANDS | frozenset(
@@ -138,6 +143,10 @@ REAUTH = frozenset(
         "skills.approvers.save",
         "connections.save",
         "connections.disconnect",
+        "connections.approve",
+        "skillspector.policy.save",
+        "skillspector.update",
+        "skillspector.review",
         "copilot.save",
         "copilot.template",
         "branding.save",
@@ -272,6 +281,11 @@ class AdminAgent:
             "connections.save": self.connections_save,
             "connections.disconnect": self.connections_disconnect,
             "connections.plan": self.connections_plan,
+            "connections.approve": self.connections_approve,
+            "skillspector.policy.get": self.skillspector_policy_get,
+            "skillspector.policy.save": self.skillspector_policy_save,
+            "skillspector.update": self.skillspector_update,
+            "skillspector.review": self.skillspector_review,
             "copilot.policy": self.copilot_policy,
             "copilot.save": self.copilot_save,
             "copilot.template": self.copilot_template,
@@ -822,7 +836,7 @@ class AdminAgent:
         del args, actor
         path = self.state / "access.yaml"
         text = path.read_text() if path.exists() else access_policy_text([])
-        return {"policy": load_policy(text), "yaml": text}
+        return {"policy": load_access_policy(text), "yaml": text}
 
     def access_save(self, args: dict, actor: str) -> dict:
         del actor
@@ -852,7 +866,7 @@ class AdminAgent:
         if not upn:
             raise AgentError("Name the person to check.")
         groups = self._groups_for(upn)
-        policy = load_policy((self.state / "access.yaml").read_text() if (self.state / "access.yaml").exists() else "knowledge: {}\n")
+        policy = load_access_policy((self.state / "access.yaml").read_text() if (self.state / "access.yaml").exists() else "knowledge: {}\n")
         visible = []
         hidden = []
         for name in (policy.get("knowledge") or {}):
@@ -1041,14 +1055,22 @@ class AdminAgent:
         del args
         groups = self._actor_groups(actor)
         sees_all = bool(groups & {ADMIN_GROUP, AUDITOR_GROUP})
+        groups_for_actor = skill_approver_groups(self._skills_path(), actor)
         rows = self._skill_call(
             lambda: skill_pending(
                 self._skills_path(),
                 is_admin=sees_all,
-                approver_groups_for_actor=skill_approver_groups(self._skills_path(), actor),
+                approver_groups_for_actor=groups_for_actor,
             )
         )
-        return {"skills": rows}
+        blocked = self._skill_call(
+            lambda: skill_blocked(
+                self._skills_path(),
+                is_admin=sees_all,
+                approver_groups_for_actor=groups_for_actor,
+            )
+        )
+        return {"skills": rows, "blocked": blocked}
 
     def skills_library(self, args: dict, actor: str) -> dict:
         del args
@@ -1064,7 +1086,8 @@ class AdminAgent:
 
     def skills_preview(self, args: dict, actor: str) -> dict:
         skill_id = str(args.get("id") or "")
-        for row in self.skills_pending({}, actor)["skills"] + self.skills_library({}, actor)["skills"]:
+        queued = self.skills_pending({}, actor)
+        for row in queued["skills"] + queued["blocked"] + self.skills_library({}, actor)["skills"]:
             if row["id"] == skill_id:
                 return row
         raise AgentError("That skill is not in the queue or the shared library.")
@@ -1624,7 +1647,7 @@ class AdminAgent:
 
     def connections_save(self, args: dict, actor: str) -> dict:
         book = self._connections()
-        return self._connection_call(
+        saved = self._connection_call(
             lambda: book.connect(
                 actor,
                 str(args.get("product") or ""),
@@ -1636,6 +1659,21 @@ class AdminAgent:
                 confirm=str(args.get("confirm") or ""),
             )
         )
+        self._audit_scan("connector", str(saved.get("id") or ""), saved.get("skillspector") or {}, actor)
+        return saved
+
+    def connections_approve(self, args: dict, actor: str) -> dict:
+        book = self._connections()
+        saved = self._connection_call(
+            lambda: book.approve(
+                actor,
+                str(args.get("id") or ""),
+                admin=ADMIN_GROUP in self._actor_groups(actor),
+                confirm=str(args.get("confirm") or ""),
+            )
+        )
+        self._audit_scan("connector", str(saved.get("id") or ""), saved.get("skillspector") or {}, actor)
+        return saved
 
     def connections_disconnect(self, args: dict, actor: str) -> dict:
         book = self._connections()
@@ -1660,6 +1698,89 @@ class AdminAgent:
                 text=str(args.get("text") or ""),
             )
         )
+
+    def _audit_scan(self, kind: str, target: str, report: dict, actor: str) -> None:
+        fields = audit_fields(report)
+        fields["kind"] = kind
+        fields["target"] = target
+        fields["outcome"] = "blocked" if report.get("blocked") else "scanned"
+        self._audit("skillspector.scan", fields, actor)
+
+    def _scanner_policy_path(self) -> Path:
+        return policy_path_for(self.state / "runtime" / "skills.json")
+
+    def skillspector_policy_get(self, args: dict, actor: str) -> dict:
+        del args, actor
+        policy = load_scanner_policy(self._scanner_policy_path())
+        return {
+            "block_at": policy["block_at"],
+            "llm_local": bool(policy.get("llm_local")),
+            "approved_version": policy.get("approved_version") or "",
+            "approved_commit": policy.get("approved_commit") or "",
+        }
+
+    def skillspector_policy_save(self, args: dict, actor: str) -> dict:
+        del actor
+        self._confirm(args, "SAVE")
+        try:
+            policy = set_block(
+                self._scanner_policy_path(),
+                str(args.get("block_at") or "high"),
+                llm_local=bool(args.get("llm_local")),
+            )
+        except ScanError as exc:
+            raise AgentError(str(exc)) from exc
+        self._skill_call(lambda: reapply_threshold(self._skills_path()))
+        return {"block_at": policy["block_at"], "llm_local": bool(policy.get("llm_local"))}
+
+    def skillspector_update(self, args: dict, actor: str) -> dict:
+        self._confirm(args, "UPDATE")
+        try:
+            policy = approve_pin(self._scanner_policy_path())
+        except ScanError as exc:
+            raise AgentError(str(exc)) from exc
+        skills = self._skill_call(lambda: rescan_shared(self._skills_path()))
+        connections = self._connection_call(lambda: self._connections().rescan())
+        for row in skills:
+            report = dict(row.get("skillspector") or {})
+            report["version"] = report.get("version") or policy.get("approved_version")
+            report["commit"] = report.get("commit") or policy.get("approved_commit")
+            self._audit_scan("skill", str(row.get("id") or ""), report, actor)
+        for row in connections:
+            report = dict(row.get("skillspector") or {})
+            report["version"] = report.get("version") or policy.get("approved_version")
+            report["commit"] = report.get("commit") or policy.get("approved_commit")
+            self._audit_scan("connector", str(row.get("id") or ""), report, actor)
+        return {
+            "skills": [row.get("id") for row in skills],
+            "connections": [row.get("id") for row in connections],
+            "approved_commit": policy.get("approved_commit"),
+        }
+
+    def skillspector_review(self, args: dict, actor: str) -> dict:
+        self._confirm(args, "REVIEW")
+        policy = load_scanner_policy(self._scanner_policy_path())
+        if not policy.get("llm_local"):
+            raise AgentError("Local model review is off. Turn it on before asking the server model.")
+        skill_id = str(args.get("id") or "")
+        queued = self.skills_pending({}, actor)
+        found = next((row for row in queued["skills"] + queued["blocked"] if row["id"] == skill_id), None)
+        if found is None:
+            raise AgentError("That skill is not waiting for a review.")
+        try:
+            reviewed = scan_text(
+                str(found.get("body") or ""),
+                kind="skill",
+                llm=True,
+                policy_path=self._scanner_policy_path(),
+                force=True,
+            )
+            merged = merge_review(found.get("skillspector") or {}, reviewed, policy["block_at"])
+            stored = self._skill_call(lambda: record_llm_review(self._skills_path(), skill_id, merged))
+        except ScanError as exc:
+            raise AgentError(str(exc)) from exc
+        self._audit_scan("skill-llm", skill_id, merged, actor)
+        return {"id": skill_id, "skillspector_llm": stored.get("skillspector_llm") or merged, "llm": True, "provider": "ollama"}
 
     def copilot_policy(self, args: dict, actor: str) -> dict:
         del args, actor

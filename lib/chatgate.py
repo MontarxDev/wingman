@@ -35,6 +35,7 @@ from lib.copilot import analyze as analyze_sheet
 from lib.copilot import create_meeting, create_office, mail_help, open_download, status_for
 from lib.skills import SkillError, create as create_skill
 from lib.skills import list_visible, submit as submit_skill, update as update_skill, use as use_skill, write_notice
+from lib.skillspector import audit_fields
 from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
 from lib.security.lockout import locked, note_failure, note_success
 from lib.security.ratelimit import RateWindow
@@ -81,6 +82,15 @@ def _skill_flags(payload: dict) -> dict:
         "web": bool(payload.get("web")),
         "connectors": bool(payload.get("connectors")),
     }
+
+
+def _scan_audit(email: str, result: dict) -> dict:
+    fields = audit_fields(result.get("skillspector") if isinstance(result, dict) else {})
+    fields["user"] = email
+    fields["skill_id"] = result.get("id") or ""
+    fields["kind"] = "skill"
+    fields["outcome"] = "blocked" if result.get("status") == "blocked" else "scanned"
+    return fields
 
 
 def _read_json(path: Path) -> dict:
@@ -780,7 +790,9 @@ class Gate:
                     self.clock(),
                 )
                 write_notice(notices, result.get("notify") or [], result["id"], "A skill is waiting for approval.")
-                self._audit("skills.submit", {"user": email, "skill_id": result["id"], "scope": result.get("scope"), "group": result.get("group"), "outcome": "pending"})
+                outcome = "blocked" if result.get("status") == "blocked" else "pending"
+                self._audit("skills.submit", {"user": email, "skill_id": result["id"], "scope": result.get("scope"), "group": result.get("group"), "outcome": outcome})
+                self._audit("skillspector.scan", _scan_audit(email, result))
             elif method == "POST" and payload.get("action") == "update":
                 result = update_skill(
                     path,
@@ -791,12 +803,14 @@ class Gate:
                     _skill_flags(payload),
                     self.clock(),
                 )
+                self._audit("skillspector.scan", _scan_audit(email, result))
             elif method == "POST" and payload.get("action") == "use":
                 result = use_skill(path, str(payload.get("id") or ""), email, groups, self.clock())
                 self._audit("skills.use", {"user": email, "skill_id": result["id"], "version": result["version"], "outcome": "ok", "grants": []})
             elif method == "POST":
                 result = create_skill(path, email, str(payload.get("title") or ""), str(payload.get("body") or ""), _skill_flags(payload), self.clock())
                 self._audit("skills.create", {"user": email, "skill_id": result["id"], "outcome": "personal"})
+                self._audit("skillspector.scan", _scan_audit(email, result))
             else:
                 return self._json(405, {"detail": "That skill action is not available."})
         except SkillError as exc:

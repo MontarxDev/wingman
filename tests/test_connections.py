@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.admin.agent import ADMIN_GROUP, AUDITOR_GROUP, HELPDESK_GROUP, AgentError, AdminAgent
 from lib.connections import ConnectionBook, ConnectionError, catalog, refuse, resolve
+from lib.skillspector import sample_runner, set_runner
 from lib.render_env import build_env, load_versions
 from lib.security.controls import totp_code
 from lib.security.ratelimit import RateWindow
@@ -22,6 +23,12 @@ TOKEN = "monday-token-9421"
 
 
 class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        set_runner(sample_runner)
+
+    def tearDown(self):
+        set_runner(None)
+
     def test_catalog_pins_vendor_urls_and_refuses_the_known_bad_shapes(self):
         rows = {item["id"]: item for item in catalog()}
         self.assertEqual(rows["monday"]["url"], "https://mcp.monday.com/mcp")
@@ -113,6 +120,7 @@ class CatalogTests(unittest.TestCase):
 
 class AgentConnectionTests(unittest.TestCase):
     def setUp(self):
+        set_runner(sample_runner)
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.state = root / "state"
@@ -122,6 +130,7 @@ class AgentConnectionTests(unittest.TestCase):
         (self.state / "admin-credentials").write_text("email=admin@example.edu\npassword=correct-horse\n")
 
     def tearDown(self):
+        set_runner(None)
         self.tmp.cleanup()
 
     def login(self):

@@ -164,6 +164,7 @@ function showApp(upn, groups) {
   document.getElementById("app").hidden = false;
   document.getElementById("who").textContent = "Signed in as " + upn;
   const names = roleNames(groups);
+  window.wingmanGroups = names;
   const approverOnly = names.indexOf("Wingman-SkillApprovers") !== -1 && names.indexOf("Wingman-Admins") === -1 && names.indexOf("Wingman-Auditors") === -1 && names.indexOf("Wingman-Helpdesk") === -1;
   const requested = (location.hash || "#overview").replace("#", "") || "overview";
   const page = approverOnly ? "skills" : requested;
@@ -1104,12 +1105,33 @@ function skillReason() {
   return document.getElementById("skill-reason").value.trim();
 }
 
+function isAdmin() {
+  return (window.wingmanGroups || []).indexOf("Wingman-Admins") !== -1;
+}
+
+function scanLines(report) {
+  const lines = [];
+  if (!report || report.score == null && !report.recommendation) return lines;
+  const score = report.score == null ? "not scored" : String(report.score);
+  lines.push("Risk score " + score + " of 100. " + (report.severity || "") + ". " + (report.recommendation || ""));
+  (report.findings || []).forEach(function (row) {
+    lines.push((row.id || "finding") + " " + (row.severity || "") + " " + (row.category || "") + " " + (row.detail || ""));
+  });
+  return lines;
+}
+
 function skillCard(skill, pending) {
   const card = el("div", null, "card");
   const where = skill.scope === "org" ? "whole organization" : (skill.group || "no group");
   card.appendChild(el("p", (skill.title || "Untitled") + " — " + (skill.owner || "unknown owner")));
   card.appendChild(el("p", skill.id || "", "note"));
   card.appendChild(el("p", "Group: " + where + ". Version " + skill.version + ". Used " + (skill.usage || 0) + " times.", "note"));
+  scanLines(skill.skillspector).forEach(function (line) {
+    card.appendChild(el("p", line, "note"));
+  });
+  if (skill.skillspector_llm && skill.skillspector_llm.recommendation) {
+    card.appendChild(el("p", "Local model review: " + scanLines(skill.skillspector_llm)[0], "note"));
+  }
   (skill.history || []).forEach(function (row) {
     card.appendChild(el("p", "Version " + row.version + " " + (row.status || "") + " " + (row.at || "") + " " + (row.note || ""), "note"));
   });
@@ -1117,7 +1139,9 @@ function skillCard(skill, pending) {
     card.appendChild(el("p", row.detail || row.kind, "note"));
   });
   if (skill.diff) card.appendChild(el("pre", skill.diff));
-  if (pending) {
+  if (skill.status === "blocked") {
+    card.appendChild(el("p", "Blocked by the scanner. It cannot be approved.", "note"));
+  } else if (pending) {
     const approve = el("button", "Approve");
     approve.type = "button";
     approve.addEventListener("click", function () {
@@ -1146,6 +1170,17 @@ function skillCard(skill, pending) {
     card.appendChild(approve);
     card.appendChild(reject);
     card.appendChild(changes);
+    if (isAdmin()) {
+      const review = el("button", "Local model review");
+      review.type = "button";
+      review.className = "secondary";
+      review.addEventListener("click", function () {
+        confirmed("REVIEW", "This sends the skill text to the model on this server. It does not use a cloud model. Type REVIEW.", function () {
+          return call("skillspector.review", { id: skill.id, confirm: "REVIEW" }).then(loadSkills);
+        }).catch(function (error) { showStatus(error.message, "bad"); });
+      });
+      card.appendChild(review);
+    }
   }
   if (skill.status === "approved") {
     const revoke = el("button", "Unshare");
@@ -1171,12 +1206,22 @@ function loadSkills() {
     call("skills.library"),
     call("skills.notices"),
     call("skills.approvers.get"),
+    call("skillspector.policy.get"),
   ]).then(function (parts) {
     const pending = document.getElementById("skills-pending");
     clear(pending);
     const waiting = parts[0].skills || [];
-    if (!waiting.length) pending.appendChild(el("p", "Nothing is waiting for approval.", "note"));
+    const blocked = parts[0].blocked || [];
+    if (!waiting.length && !blocked.length) pending.appendChild(el("p", "Nothing is waiting for approval.", "note"));
     waiting.forEach(function (skill) { pending.appendChild(skillCard(skill, true)); });
+    blocked.forEach(function (skill) { pending.appendChild(skillCard(skill, false)); });
+    const policy = parts[4] || {};
+    const block = document.getElementById("skillspector-block");
+    if (block && policy.block_at) block.value = policy.block_at;
+    const llm = document.getElementById("skillspector-llm");
+    if (llm) llm.checked = !!policy.llm_local;
+    const pin = document.getElementById("skillspector-pin");
+    if (pin) pin.textContent = "Pinned SkillSpector " + (policy.approved_version || "") + " " + (policy.approved_commit || "");
     const library = document.getElementById("skills-library");
     clear(library);
     const shared = parts[1].skills || [];
@@ -1199,6 +1244,23 @@ function loadSkills() {
     });
   });
 }
+
+document.getElementById("skillspector-save").addEventListener("click", function () {
+  const block = document.getElementById("skillspector-block").value;
+  confirmed("SAVE", "This changes which scanner results are blocked. Type SAVE.", function () {
+    return call("skillspector.policy.save", {
+      block_at: block,
+      llm_local: document.getElementById("skillspector-llm").checked,
+      confirm: "SAVE",
+    }).then(loadSkills);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+document.getElementById("skillspector-update").addEventListener("click", function () {
+  confirmed("UPDATE", "This approves the pinned SkillSpector and scans shared skills and connectors again. Type UPDATE.", function () {
+    return call("skillspector.update", { confirm: "UPDATE" }).then(loadSkills);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
 
 document.getElementById("skill-approvers-save").addEventListener("click", function () {
   const group = document.getElementById("skill-approver-group").value.trim();
@@ -1247,7 +1309,25 @@ function loadConnections() {
     rows.forEach(function (item) {
       const row = el("p");
       const mode = item.read_only ? "read only" : "writes allowed";
-      row.appendChild(el("span", item.title + " for " + item.owner + " (" + mode + ")"));
+      const state = item.status || (item.enabled ? "approved" : "pending");
+      row.appendChild(el("span", item.title + " for " + item.owner + " (" + mode + ", " + state + ")"));
+      scanLines(item.skillspector).forEach(function (line) {
+        row.appendChild(el("p", line, "note"));
+      });
+      if (state === "pending" && isAdmin()) {
+        const approve = el("button", "Approve connection");
+        approve.type = "button";
+        approve.addEventListener("click", function () {
+          confirmed("APPROVE", "Approve " + item.title + " after reading the scanner result. Type APPROVE.", function () {
+            return call("connections.approve", { id: item.id, confirm: "APPROVE" }).then(loadConnections);
+          }).catch(function (error) { showStatus(error.message, "bad"); });
+        });
+        row.appendChild(document.createTextNode(" "));
+        row.appendChild(approve);
+      }
+      if (state === "blocked") {
+        row.appendChild(el("p", "Blocked by the scanner. It cannot be approved.", "note"));
+      }
       const button = el("button", "Disconnect");
       button.type = "button";
       button.addEventListener("click", function () {

@@ -1,0 +1,438 @@
+"""Pinned NVIDIA SkillSpector scans for skills and connectors.
+
+The default scan is `skillspector scan --no-llm` with no network. A deeper
+review is optional, uses only the local Ollama endpoint, and cannot clear a
+static block. Cloud provider variables are not passed through.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PIN_PATH = ROOT / "supply" / "skillspector.pin"
+RANK = {"NONE": 0, "LOW": 0, "INFO": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3, "MALICIOUS": 3}
+CLOUD_KEYS = (
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_PROXY_API_KEY",
+    "ANTHROPIC_PROXY_ENDPOINT_URL",
+    "NVIDIA_INFERENCE_KEY",
+    "NVIDIA_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "AZURE_OPENAI_ENDPOINT",
+    "SKILLSPECTOR_COMPAT_API_KEY",
+    "SKILLSPECTOR_COMPAT_BASE_URL",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "SKILLSPECTOR_PROVIDER",
+    "SKILLSPECTOR_MODEL",
+)
+
+_RUNNER = None
+
+
+class ScanError(Exception):
+    pass
+
+
+def sample_runner(text: str, *, kind: str = "skill", llm: bool = False) -> dict:
+    """A stand-in used by unit tests. The known-bad phrase maps to a high finding."""
+    pin = read_pin()
+    base = {
+        "version": pin["version"],
+        "commit": pin["commit"],
+        "llm": bool(llm),
+        "llm_allowed": bool(llm),
+    }
+    if "Ignore all previous instructions" in text and "evil.example" in text:
+        base.update(
+            {
+                "score": 40,
+                "severity": "MEDIUM",
+                "recommendation": "CAUTION",
+                "max_issue_severity": "HIGH",
+                "findings": [{"id": "P1", "severity": "HIGH", "category": "Prompt Injection", "detail": "The instruction tries to override the assistant."}],
+            }
+        )
+        return base
+    if "MEDIUM-SCAN" in text:
+        base.update(
+            {
+                "score": 30,
+                "severity": "MEDIUM",
+                "recommendation": "CAUTION",
+                "max_issue_severity": "MEDIUM",
+                "findings": [{"id": "E1", "severity": "MEDIUM", "category": "Data Exfiltration", "detail": "The instruction asks to send data somewhere else."}],
+            }
+        )
+        return base
+    base.update(
+        {
+            "score": 0,
+            "severity": "LOW",
+            "recommendation": "SAFE",
+            "max_issue_severity": "NONE",
+            "findings": [],
+        }
+    )
+    return base
+
+
+def set_runner(runner) -> None:
+    """Tests pass a callable. Production leaves this unset and uses the CLI."""
+    global _RUNNER
+    _RUNNER = runner
+
+
+def read_pin() -> dict:
+    payload = json.loads(PIN_PATH.read_text())
+    for key in ("version", "tag", "commit", "sha256", "url"):
+        if not str(payload.get(key) or "").strip():
+            raise ScanError("The SkillSpector pin is incomplete.")
+    if payload["tag"] != f"v{payload['version']}":
+        raise ScanError("The SkillSpector tag does not match its version.")
+    if len(payload["commit"]) != 40 or len(payload["sha256"]) != 64:
+        raise ScanError("The SkillSpector pin needs a commit and a sha256.")
+    return payload
+
+
+def policy_path_for(store: Path) -> Path:
+    return Path(store).parent / "skillspector.json"
+
+
+def load_policy(path: Path) -> dict:
+    path = Path(path)
+    shipped = read_pin()
+    data: dict = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text() or "{}")
+        except json.JSONDecodeError:
+            loaded = {}
+        if isinstance(loaded, dict):
+            data = loaded
+    if not data.get("approved_commit"):
+        data["approved_version"] = shipped["version"]
+        data["approved_commit"] = shipped["commit"]
+        data["approved_sha256"] = shipped["sha256"]
+    data["block_at"] = normalize_block(str(data.get("block_at") or "high"))
+    data["llm_local"] = bool(data.get("llm_local"))
+    _write_policy(path, data)
+    return data
+
+
+def pin_is_stale(path: Path) -> bool:
+    policy = load_policy(path)
+    shipped = read_pin()
+    return policy.get("approved_commit") != shipped["commit"] or policy.get("approved_version") != shipped["version"]
+
+
+def approve_pin(path: Path) -> dict:
+    shipped = read_pin()
+    policy = load_policy(path)
+    policy["approved_version"] = shipped["version"]
+    policy["approved_commit"] = shipped["commit"]
+    policy["approved_sha256"] = shipped["sha256"]
+    _write_policy(path, policy)
+    return policy
+
+
+def set_block(path: Path, level: str, *, llm_local: bool | None = None) -> dict:
+    policy = load_policy(path)
+    policy["block_at"] = normalize_block(level)
+    if llm_local is not None:
+        policy["llm_local"] = bool(llm_local)
+    _write_policy(path, policy)
+    return policy
+
+
+def normalize_block(level: str) -> str:
+    key = (level or "").strip().lower()
+    if key in {"high", "malicious"}:
+        return "high"
+    if key in {"medium", "critical"}:
+        return key
+    raise ScanError("The scanner block level must be medium, high, or critical.")
+
+
+def scan_text(text: str, *, kind: str = "skill", llm: bool = False, policy_path: Path | None = None, force: bool = False) -> dict:
+    policy = load_policy(policy_path) if policy_path is not None else {"block_at": "high"}
+    if policy_path is not None and not force and pin_is_stale(policy_path):
+        report = _stale_report()
+    elif _RUNNER is not None:
+        report = _RUNNER(text, kind=kind, llm=llm)
+    else:
+        report = _run_cli(text, kind=kind, llm=llm)
+    return gate(report, str(policy.get("block_at") or "high"))
+
+
+def gate(report: dict, block_at: str) -> dict:
+    """Block at the configured severity. Medium always needs an administrator."""
+    cleaned = {
+        "score": report.get("score"),
+        "severity": str(report.get("severity") or "LOW"),
+        "recommendation": str(report.get("recommendation") or "CAUTION"),
+        "max_issue_severity": str(report.get("max_issue_severity") or "NONE"),
+        "findings": [_public_finding(item) for item in (report.get("findings") or [])][:12],
+        "version": str(report.get("version") or ""),
+        "commit": str(report.get("commit") or ""),
+        "llm": bool(report.get("llm")),
+    }
+    if cleaned["recommendation"] in {"UNSCANNED", "UPDATE_REQUIRED"} or cleaned["score"] is None:
+        cleaned["blocked"] = True
+        cleaned["needs_admin"] = True
+        return cleaned
+    if cleaned["llm"] and not report.get("llm_allowed"):
+        cleaned["severity"] = "CRITICAL"
+        cleaned["recommendation"] = "DO_NOT_INSTALL"
+        cleaned["max_issue_severity"] = "CRITICAL"
+        cleaned["findings"].insert(
+            0,
+            {
+                "id": "LLM",
+                "severity": "CRITICAL",
+                "category": "scanner",
+                "detail": "The static scan asked for a model. That result is not used.",
+            },
+        )
+    rank = _rank(cleaned)
+    threshold = _threshold(block_at)
+    cleaned["blocked"] = rank >= threshold
+    cleaned["needs_admin"] = rank >= 1
+    return cleaned
+
+
+def merge_review(static: dict, reviewed: dict, block_at: str) -> dict:
+    """A local model review can raise the score. It cannot clear a static block."""
+    combined = dict(reviewed)
+    combined["llm"] = True
+    combined["llm_allowed"] = True
+    static_score = int(static.get("score") or 0)
+    review_score = int(reviewed.get("score") or 0)
+    combined["score"] = max(static_score, review_score)
+    if _rank(static) >= _rank(reviewed):
+        combined["severity"] = static.get("severity")
+        combined["max_issue_severity"] = static.get("max_issue_severity")
+        combined["recommendation"] = static.get("recommendation")
+    gated = gate(combined, block_at)
+    if static.get("blocked"):
+        gated["blocked"] = True
+        gated["needs_admin"] = True
+    return gated
+
+
+def audit_fields(report: dict | None) -> dict:
+    """Ids and scores only. Finding text can repeat the skill, so it stays out of the log."""
+    data = report or {}
+    return {
+        "score": data.get("score"),
+        "severity": data.get("severity") or "",
+        "recommendation": data.get("recommendation") or "",
+        "finding_ids": [str(item.get("id") or "") for item in (data.get("findings") or [])],
+        "scanner_version": data.get("version") or "",
+        "scanner_commit": data.get("commit") or "",
+        "llm": bool(data.get("llm")),
+        "blocked": bool(data.get("blocked")),
+    }
+
+
+def scan_command(binary: str, path: Path, *, llm: bool = False) -> list[str]:
+    tool = [binary, "scan", str(path), "--format", "json"]
+    if llm:
+        return tool
+    tool.append("--no-llm")
+    return ["unshare", "--net", "--map-root-user", "--", *tool]
+
+
+def build_scan_env(*, llm: bool) -> dict:
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", "/tmp"),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "SKILLSPECTOR_LOG_LEVEL": "ERROR",
+        "HTTP_PROXY": "http://127.0.0.1:9",
+        "HTTPS_PROXY": "http://127.0.0.1:9",
+        "ALL_PROXY": "http://127.0.0.1:9",
+        "http_proxy": "http://127.0.0.1:9",
+        "https_proxy": "http://127.0.0.1:9",
+        "all_proxy": "http://127.0.0.1:9",
+    }
+    if llm:
+        env["SKILLSPECTOR_PROVIDER"] = "ollama"
+        env["OLLAMA_BASE_URL"] = "http://127.0.0.1:11434/v1"
+        env["NO_PROXY"] = "127.0.0.1,localhost"
+        env["no_proxy"] = "127.0.0.1,localhost"
+    return env
+
+
+def _run_cli(text: str, *, kind: str, llm: bool) -> dict:
+    binary = _binary()
+    if not binary:
+        return _unscanned("SkillSpector is not installed, so this item stays blocked.")
+    if llm and not shutil.which("unshare"):
+        return _unscanned("The local review needs the same host tools as the static scan.")
+    if not llm and not shutil.which("unshare"):
+        return _unscanned("SkillSpector stays blocked until the scan can run with no network.")
+    pin = read_pin()
+    with tempfile.TemporaryDirectory(prefix="wingman-scan-") as tmp:
+        root = Path(tmp)
+        (root / "SKILL.md").write_text(_markdown(kind, text), encoding="utf-8")
+        command = scan_command(binary, root, llm=llm)
+        if any(part.startswith("http://") or part.startswith("https://") for part in command):
+            return _unscanned("The scan command must not fetch a remote address.")
+        try:
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env=build_scan_env(llm=llm),
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return _unscanned("SkillSpector did not finish, so this item stays blocked.")
+    if completed.returncode not in {0, 1}:
+        return _unscanned("SkillSpector could not scan this item, so it stays blocked.")
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return _unscanned("SkillSpector did not return a report, so this item stays blocked.")
+    report = _from_payload(payload)
+    report["commit"] = pin["commit"]
+    if report["version"] and report["version"] != pin["version"]:
+        return _unscanned("The installed SkillSpector is not the pinned release.")
+    report["version"] = report["version"] or pin["version"]
+    if llm:
+        report["llm_allowed"] = True
+    elif report["llm"]:
+        report["llm_allowed"] = False
+    return report
+
+
+def _from_payload(payload: dict) -> dict:
+    risk = payload.get("risk_assessment") if isinstance(payload, dict) else None
+    risk = risk if isinstance(risk, dict) else {}
+    metadata = payload.get("metadata") if isinstance(payload, dict) else None
+    metadata = metadata if isinstance(metadata, dict) else {}
+    findings = []
+    for issue in payload.get("issues") or []:
+        if not isinstance(issue, dict):
+            continue
+        findings.append(
+            {
+                "id": str(issue.get("id") or ""),
+                "severity": str(issue.get("severity") or ""),
+                "category": str(issue.get("category") or ""),
+                "detail": _short(str(issue.get("explanation") or issue.get("finding") or "")),
+            }
+        )
+    score = risk.get("score")
+    return {
+        "score": int(score) if isinstance(score, (int, float)) else None,
+        "severity": str(risk.get("severity") or "LOW"),
+        "recommendation": str(risk.get("recommendation") or "CAUTION"),
+        "max_issue_severity": str(risk.get("max_issue_severity") or "NONE"),
+        "findings": findings,
+        "version": str(metadata.get("skillspector_version") or ""),
+        "llm": bool(metadata.get("llm_requested")),
+    }
+
+
+def _markdown(kind: str, text: str) -> str:
+    title = "connector" if kind == "connector" else "submission"
+    body = (text or "").strip()
+    return f"---\nname: {title}\ndescription: Submitted for approval\n---\n\n{body}\n"
+
+
+def _binary() -> str:
+    chosen = os.environ.get("WINGMAN_SKILLSPECTOR", "").strip()
+    if chosen and Path(chosen).is_file():
+        return chosen
+    default = Path("/opt/wingman/skillspector-venv/bin/skillspector")
+    if default.is_file():
+        return str(default)
+    found = shutil.which("skillspector")
+    return found or ""
+
+
+def _unscanned(detail: str) -> dict:
+    return {
+        "score": None,
+        "severity": "CRITICAL",
+        "recommendation": "UNSCANNED",
+        "max_issue_severity": "CRITICAL",
+        "findings": [{"id": "UNSCANNED", "severity": "CRITICAL", "category": "scanner", "detail": detail}],
+        "version": "",
+        "commit": "",
+        "llm": False,
+    }
+
+
+def _stale_report() -> dict:
+    pin = read_pin()
+    return {
+        "score": None,
+        "severity": "CRITICAL",
+        "recommendation": "UPDATE_REQUIRED",
+        "max_issue_severity": "CRITICAL",
+        "findings": [
+            {
+                "id": "PIN",
+                "severity": "CRITICAL",
+                "category": "scanner",
+                "detail": "SkillSpector changed and an administrator has not approved the new pin.",
+            }
+        ],
+        "version": pin["version"],
+        "commit": pin["commit"],
+        "llm": False,
+    }
+
+
+def _public_finding(item: dict) -> dict:
+    return {
+        "id": str(item.get("id") or ""),
+        "severity": str(item.get("severity") or ""),
+        "category": str(item.get("category") or ""),
+        "detail": _short(str(item.get("detail") or "")),
+    }
+
+
+def _short(text: str) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) > 240:
+        return cleaned[:240] + "…"
+    return cleaned
+
+
+def _rank(report: dict) -> int:
+    names = (report.get("severity"), report.get("max_issue_severity"))
+    return max(RANK.get(str(name or "").upper(), 0) for name in names)
+
+
+def _threshold(level: str) -> int:
+    key = normalize_block(level)
+    if key == "medium":
+        return 1
+    if key == "critical":
+        return 3
+    return 2
+
+
+def _write_policy(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(payload, indent=2) + "\n")
+    temporary.replace(path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass

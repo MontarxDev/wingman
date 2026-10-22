@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh 
 Or build and install the package (GitHub Releases also attaches `wingman_<version>_amd64.deb` when a `v*` tag is pushed):
 
 ```bash
-sudo apt install ./wingman_0.2.12_amd64.deb
+sudo apt install ./wingman_0.2.13_amd64.deb
 ```
 
 The package prints a one-time setup code and this line:

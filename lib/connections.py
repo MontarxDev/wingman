@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from lib.reuse import fence_untrusted
 from lib.security.ratelimit import RateWindow
+from lib.skillspector import ScanError, policy_path_for, scan_text
 
 TIMEOUT_SECONDS = 20
 WRITE_CONFIRM = "ALLOW WRITE"
@@ -234,11 +235,70 @@ class ConnectionBook:
         }
         if set(row["allow_groups"]) & set(row["deny_groups"]):
             raise ConnectionError("A group cannot be both allowed and denied.")
+        try:
+            report = scan_text(_descriptor(row), kind="connector", policy_path=policy_path_for(self.path))
+        except ScanError as exc:
+            raise ConnectionError(str(exc)) from exc
+        row["skillspector"] = report
+        row["token_stored"] = False
+        row["enabled"] = False
+        if report.get("blocked"):
+            row["status"] = "blocked"
+        elif report.get("needs_admin"):
+            row["status"] = "pending"
+            row["token_stored"] = True
+        else:
+            row["status"] = "approved"
+            row["enabled"] = True
+            row["token_stored"] = True
         rows = [item for item in self._read() if item.get("id") != row["id"]]
         rows.append(row)
         self._write(rows)
-        self._seal(row["id"], secret)
+        if row["token_stored"]:
+            self._seal(row["id"], secret)
         return _view(row)
+
+    def approve(self, actor: str, ident: str, *, admin: bool, confirm: str) -> dict:
+        if confirm != "APPROVE":
+            raise ConnectionError("Type APPROVE after you have read the scanner result.")
+        if not admin:
+            raise ConnectionError("This connection needs an administrator.")
+        target = (ident or "").strip()
+        rows = self._read()
+        found = next((item for item in rows if item.get("id") == target), None)
+        if found is None:
+            raise ConnectionError("That connection is not on this server.")
+        if found.get("status") == "blocked" or (found.get("skillspector") or {}).get("blocked"):
+            raise ConnectionError("This connection is blocked by the scanner and cannot be approved.")
+        if found.get("status") != "pending":
+            raise ConnectionError("This connection is not waiting for approval.")
+        if not found.get("token_stored"):
+            raise ConnectionError("This connection has no token. Connect it again.")
+        found["status"] = "approved"
+        found["enabled"] = True
+        self._write(rows)
+        return _view(found)
+
+    def rescan(self) -> list[str]:
+        rows = self._read()
+        rescanned = []
+        for row in rows:
+            report = scan_text(
+                _descriptor(row),
+                kind="connector",
+                policy_path=policy_path_for(self.path),
+                force=True,
+            )
+            row["skillspector"] = report
+            if report.get("blocked"):
+                row["status"] = "blocked"
+                row["enabled"] = False
+            elif report.get("needs_admin") or row.get("status") == "blocked":
+                row["status"] = "pending"
+                row["enabled"] = False
+            rescanned.append(_view(row))
+        self._write(rows)
+        return rescanned
 
     def disconnect(self, actor: str, ident: str, *, confirm: str, admin: bool = False) -> dict:
         if confirm != DISCONNECT_CONFIRM:
@@ -274,7 +334,7 @@ class ConnectionBook:
         """Describe one call. Nothing is sent to the app."""
         address = _owner(owner)
         found = next((item for item in self._read() if item.get("id") == ident and item.get("owner") == address), None)
-        if found is None or not found.get("enabled"):
+        if found is None or not found.get("enabled") or found.get("status") in {"pending", "blocked"}:
             raise ConnectionError("That connection is not available for this person.")
         if write:
             if found.get("read_only", True):
@@ -364,7 +424,20 @@ def _file_id(ident: str) -> str:
     return "".join(ch if ch.isalnum() else "-" for ch in ident)
 
 
+def _descriptor(row: dict) -> str:
+    mode = "read only" if row.get("read_only", True) else "writes allowed"
+    return "\n".join(
+        [
+            f"name: {row.get('title') or ''}",
+            f"product: {row.get('product') or ''}",
+            f"url: {row.get('url') or ''}",
+            f"mode: {mode}",
+            "This is a remote MCP connector. It is not a local skill.",
+        ]
+    )
+
+
 def _view(row: dict) -> dict:
     shown = {key: value for key, value in row.items() if key != "token"}
-    shown["has_token"] = True
+    shown["has_token"] = bool(row.get("token_stored", True))
     return shown

@@ -38,6 +38,10 @@ function render(payload) {
     card.appendChild(el("p", skill.id, "note"));
     const where = skill.scope === "org" ? "whole organization" : (skill.group || "only you");
     card.appendChild(el("p", "Visible to: " + where + ". Version " + skill.version + ". Used " + (skill.usage || 0) + " times.", "note"));
+    if (skill.skillspector && (skill.skillspector.score != null || skill.skillspector.recommendation)) {
+      const score = skill.skillspector.score == null ? "not scored" : String(skill.skillspector.score);
+      card.appendChild(el("p", "Risk score " + score + " of 100. " + (skill.skillspector.recommendation || ""), "note"));
+    }
     (skill.findings || []).forEach(function (row) {
       card.appendChild(el("p", row.detail || "", "note"));
     });

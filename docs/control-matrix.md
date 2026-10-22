@@ -33,7 +33,7 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | Chat history retention | existing | The retention values are saved into the env file. A purge job still has to run on the office server. | `tests/test_admin.py` |
 | DLP-style warning | built | SSN and Luhn-valid card patterns from the audit redactor. Header `X-Wingman-DLP`. The body is not rewritten. The matched text is not stored. | `tests/test_sessions.py` |
 | Block external sharing | existing | Community sharing, public chat links, and Open WebUI user skill publishing stay off. | `tests/test_reuse.py` |
-| Skill sharing with approval | built | Personal skills stay private. Group share needs an admin or a named team lead. Organization-wide skills, and any skill that uses tools, code, web search, a connector, or an outside URL, need an administrator. A skill does not add a retrieval grant. | `tests/test_skills.py` |
+| Skill sharing with approval | built | Personal skills stay private. Group share needs an admin or a named team lead. Organization-wide skills, and any skill that uses tools, code, web search, a connector, or an outside URL, need an administrator. SkillSpector runs first. A skill does not add a retrieval grant. | `tests/test_skills.py` |
 
 ## Model and tools
 
@@ -126,6 +126,10 @@ Wingman pages, alerts, and generated documents take the institution record. The 
 ## Product name 0.2.12
 
 The command, package, pages, paths, and environment variables are Wingman. An existing `/etc/localdesk` tree is moved, a symlink is left behind, and a file that already exists on both sides is kept with the old bytes saved beside it. `localdesk` still runs and prints a notice. `LOCALDESK_*` still reads and warns. `LocalDesk-Admins` and the other previous role groups still authorize. The clone address is `https://github.com/MontarxDev/wingman`; `https://github.com/MontarxDev/localdesk-ai` redirects there. The Compose project name and the Postgres role stay so volumes and database logins do not change. Test: `tests/test_migration.py`.
+
+## SkillSpector 0.2.13
+
+Submitted and edited skills, and each connector, are scanned with NVIDIA SkillSpector v2.13.0 before an approver can accept them. The scan is `skillspector scan --no-llm` with no network. The approval screen shows the score from 0 to 100, the findings, and the recommendation. High and malicious results are blocked. Medium results need an administrator. The older checks for tools, code, web search, connectors, and outside addresses still apply. A deeper review uses only the local model and cannot clear a static block. An administrator approves a scanner pin before shared skills and connectors are scanned again. Scan scores and finding ids are written to the audit log. The skill text and the connector token are not. Test: `tests/test_skillspector.py`.
 
 ## Still true after 0.2.6
 

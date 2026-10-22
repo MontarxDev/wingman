@@ -18,6 +18,7 @@ from difflib import unified_diff
 from pathlib import Path
 
 from lib.compat import in_group
+from lib.skillspector import ScanError, load_policy, policy_path_for, scan_text
 from urllib.parse import urlsplit
 
 SKILL_APPROVER_GROUP = "Wingman-SkillApprovers"
@@ -100,6 +101,7 @@ def create(path: Path, owner: str, title: str, body: str, flags: dict | None = N
     skill = _blank(address, _title(title), _body(body), _flags(flags), now)
     skill["status"] = "personal"
     skill["scope"] = "personal"
+    _apply_scan(skill, path)
 
     def change(data: dict) -> dict:
         data["skills"].append(skill)
@@ -116,12 +118,13 @@ def update(path: Path, skill_id: str, owner: str, title: str, body: str, flags: 
         skill["title"] = _title(title)
         skill["body"] = _body(body)
         skill["flags"] = _flags(flags)
-        checked = scan(skill["body"], skill["flags"])
-        skill["findings"] = checked["findings"]
-        skill["needs_admin"] = checked["needs_admin"]
         skill["version"] = int(skill.get("version") or 1) + 1
         skill["updated_at"] = _stamp(now)
-        if skill["status"] == "approved":
+        _apply_scan(skill, path)
+        if skill.get("scan_blocked") and skill["status"] in {"approved", "pending", "changes"}:
+            skill["status"] = "blocked"
+            _history(skill, address, "The scanner blocked this edit before approval.")
+        elif skill["status"] == "approved":
             skill["status"] = "pending"
             _history(skill, address, "An edit sent this shared skill back through approval.")
         elif skill["status"] == "revoked":
@@ -165,12 +168,14 @@ def submit(
             raise SkillError("This skill is already waiting for approval.")
         skill["scope"] = wanted
         skill["group"] = target
-        skill["status"] = "pending"
         skill["updated_at"] = _stamp(now)
-        checked = scan(skill["body"], skill.get("flags") or {})
-        skill["findings"] = checked["findings"]
-        skill["needs_admin"] = checked["needs_admin"]
-        _history(skill, address, "Submitted for approval.")
+        _apply_scan(skill, path)
+        if skill.get("scan_blocked"):
+            skill["status"] = "blocked"
+            _history(skill, address, "The scanner blocked this skill before approval.")
+        else:
+            skill["status"] = "pending"
+            _history(skill, address, "Submitted for approval.")
         view = _owner_view(skill)
         view["notify"] = _recipients(data, skill, admin_email)
         return view
@@ -198,6 +203,8 @@ def decide(
 
     def change(data: dict) -> dict:
         skill = _find(data, skill_id)
+        if skill.get("scan_blocked") or skill["status"] == "blocked":
+            raise SkillError("This skill is blocked by the scanner and cannot be approved.")
         if skill["status"] != "pending":
             raise SkillError("This skill is not waiting for approval.")
         _can_decide(skill, is_admin, approver_groups_for_actor)
@@ -206,6 +213,7 @@ def decide(
         skill["decision_reason"] = reason.strip()
         if choice == "approve":
             skill["status"] = "approved"
+            skill["share_suspended"] = False
             skill["published_title"] = skill["title"]
             skill["published_body"] = skill["body"]
             _history(skill, address, "Approved.")
@@ -300,6 +308,88 @@ def pending_for(path: Path, *, is_admin: bool, approver_groups_for_actor: list[s
     return rows
 
 
+def blocked_for(path: Path, *, is_admin: bool, approver_groups_for_actor: list[str]) -> list[dict]:
+    rows = []
+    for skill in _read(path).get("skills") or []:
+        if skill.get("status") != "blocked":
+            continue
+        if is_admin or _covers(skill, approver_groups_for_actor):
+            rows.append(review_view(skill))
+    return rows
+
+
+def rescan_shared(path: Path, now: datetime | None = None) -> list[str]:
+    """Scan shared and waiting skills again after an approved scanner pin."""
+
+    def change(data: dict) -> list[str]:
+        rescanned = []
+        for skill in data.get("skills") or []:
+            if skill.get("status") == "personal":
+                continue
+            text = skill.get("published_body") or skill.get("body") or ""
+            if skill.get("status") == "approved":
+                skill["body"] = text
+            _apply_scan(skill, path, force=True)
+            skill["updated_at"] = _stamp(now)
+            if skill.get("scan_blocked"):
+                skill["share_suspended"] = True
+                skill["status"] = "blocked"
+                _history(skill, "scanner", "A SkillSpector update blocked this shared skill.")
+            elif skill.get("needs_admin") and skill.get("status") == "approved":
+                skill["share_suspended"] = True
+                skill["status"] = "pending"
+                _history(skill, "scanner", "A SkillSpector update sent this skill back to an administrator.")
+            elif skill.get("status") == "blocked":
+                skill["status"] = "pending"
+                _history(skill, "scanner", "A SkillSpector update cleared the block. It waits for approval.")
+            rescanned.append({"id": skill["id"], "skillspector": dict(skill.get("skillspector") or {})})
+        return rescanned
+
+    return _update(path, change)
+
+
+def record_llm_review(path: Path, skill_id: str, reviewed: dict) -> dict:
+    def change(data: dict) -> dict:
+        skill = _find(data, skill_id)
+        skill["skillspector_llm"] = reviewed
+        if reviewed.get("blocked"):
+            skill["scan_blocked"] = True
+            skill["needs_admin"] = True
+            if skill.get("status") == "approved":
+                skill["share_suspended"] = True
+            if skill.get("status") in {"pending", "approved", "changes"}:
+                skill["status"] = "blocked"
+        return review_view(skill)
+
+    return _update(path, change)
+
+
+def reapply_threshold(path: Path) -> dict:
+    """Use the saved scores under a new block level. This does not run the scanner."""
+
+    def change(data: dict) -> dict:
+        policy = load_policy(policy_path_for(path))
+        for skill in data.get("skills") or []:
+            saved = skill.get("skillspector")
+            if not isinstance(saved, dict):
+                continue
+            from lib.skillspector import gate
+
+            gated = gate(saved, policy["block_at"])
+            local = scan(skill.get("body") or "", skill.get("flags") or {})
+            skill["skillspector"] = gated
+            skill["findings"] = local["findings"]
+            skill["scan_blocked"] = bool(gated.get("blocked"))
+            skill["needs_admin"] = bool(local["needs_admin"] or gated.get("needs_admin"))
+            if skill["scan_blocked"] and skill.get("status") == "pending":
+                skill["status"] = "blocked"
+            elif not skill["scan_blocked"] and skill.get("status") == "blocked":
+                skill["status"] = "pending"
+        return policy
+
+    return _update(path, change)
+
+
 def library(path: Path, *, is_admin: bool = True, groups: list[str] | None = None) -> list[dict]:
     allowed = set(groups or [])
     rows = []
@@ -378,7 +468,10 @@ def review_view(skill: dict) -> dict:
         "version": skill["version"],
         "usage": skill.get("usage") or 0,
         "needs_admin": bool(skill.get("needs_admin")),
+        "scan_blocked": bool(skill.get("scan_blocked")),
         "findings": list(skill.get("findings") or []),
+        "skillspector": dict(skill.get("skillspector") or {}),
+        "skillspector_llm": dict(skill.get("skillspector_llm") or {}),
         "diff": diff_text(skill.get("published_body") or "", skill.get("body") or ""),
         "decision_reason": skill.get("decision_reason") or "",
         "history": [
@@ -396,7 +489,10 @@ def review_view(skill: dict) -> dict:
 
 
 def _reader(skill: dict, email: str, groups: list[str]) -> bool:
-    if skill.get("status") not in {"approved", "pending", "changes"} or not skill.get("published_body"):
+    if skill.get("share_suspended"):
+        return False
+    visible = {"approved", "pending", "changes", "blocked"}
+    if skill.get("status") not in visible or not skill.get("published_body"):
         return False
     if skill.get("scope") == "org":
         return True
@@ -451,8 +547,25 @@ def _shared_view(skill: dict) -> dict:
     }
 
 
+def _apply_scan(skill: dict, store: Path, *, force: bool = False) -> dict:
+    try:
+        external = scan_text(
+            skill.get("body") or "",
+            kind="skill",
+            policy_path=policy_path_for(store),
+            force=force,
+        )
+    except ScanError as exc:
+        raise SkillError(str(exc)) from exc
+    local = scan(skill.get("body") or "", skill.get("flags") or {})
+    skill["findings"] = local["findings"]
+    skill["skillspector"] = external
+    skill["scan_blocked"] = bool(external.get("blocked"))
+    skill["needs_admin"] = bool(local["needs_admin"] or external.get("needs_admin") or external.get("blocked"))
+    return external
+
+
 def _blank(owner: str, title: str, body: str, flags: dict, now: datetime | None) -> dict:
-    checked = scan(body, flags)
     stamp = _stamp(now)
     skill = {
         "id": "sk_" + secrets.token_hex(8),
@@ -466,9 +579,11 @@ def _blank(owner: str, title: str, body: str, flags: dict, now: datetime | None)
         "status": "personal",
         "version": 1,
         "usage": 0,
-        "findings": checked["findings"],
+        "findings": [],
+        "skillspector": {},
+        "scan_blocked": False,
         "flags": dict(flags),
-        "needs_admin": checked["needs_admin"],
+        "needs_admin": False,
         "decision_reason": "",
         "decided_by": "",
         "updated_at": stamp,

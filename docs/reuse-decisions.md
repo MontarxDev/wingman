@@ -19,12 +19,15 @@ Internal business use is the license bar. MIT, BSD, and the Python Software Foun
 | python-pptx 1.0.2 | MIT. Published 2024-08-07. No known advisory on this release in the 2026-10-22 check. | Writes pptx. The code runner pin includes it. This change does not rebuild that image. |
 | defusedxml 0.7.1 | Python Software Foundation license. sdist sha256 `1bb3032db185915b62d7c6209c5a8792be6a32ab2fedacc84e01b52c51aa3e69` | Parses XML for openpyxl without the unsafe stdlib defaults. |
 | Open Terminal | `ghcr.io/open-webui/open-terminal:0.14.2@sha256:b3a8f4bfb649824e686c3c7d60ab928553466023aba8ef46056d7deafc7a9392` | The code runner those libraries install into. gVisor, no outbound network, memory and pid limits stay as they were. |
+| NVIDIA SkillSpector | tag `v2.13.0`, commit `091a509b3d6ba8ff5be528966e1f43c2e68cf214`, wheel sha256 `41e097b4127c0aa0732ad31cc909f8aee0b907d97816c866a55b8e782a6ca6dc` | Offline scan of a skill or connector before approval. Apache-2.0. NVIDIA maintains it. The pin does not float. |
 
 `sandbox/Dockerfile` pins the Python packages, including `python-pptx==1.0.2`. This change does not build that image, so a runner that was built earlier still lacks the new pin until the office rebuilds it. `--require-hashes` is not set: the wheel hashes for every platform were not collected, and a partial hash list would fail the build. matplotlib 3.11.2 may need a newer Python than the Open Terminal base. If the office build fails on that pin, keep the image on the last build that succeeded and do not float the tag.
 
 The chat image is the slim Python image and does not import those libraries. Office files are built with python-docx, openpyxl, and python-pptx when the process has them, and with a small local Open XML writer when it does not. PDF is a text-only writer in this tree: no JavaScript and no external address. Neither path phones out.
 
 `HF_HUB_OFFLINE=1` is already set. The Whisper weights will not download. Transcription is configured and stays unusable until an administrator places the `base` model in the cache.
+
+SkillSpector 2.13.0 can send file contents to a cloud model, and its dependency check can send package names to osv.dev. Wingman does not use those paths. The approval scan is `skillspector scan --no-llm` inside a network namespace, with proxy variables pointed at a closed local port, and the command is a local directory rather than a URL. A deeper review is off until an administrator turns it on. That review sets `SKILLSPECTOR_PROVIDER=ollama` and `OLLAMA_BASE_URL=http://127.0.0.1:11434/v1`, strips cloud credentials, and cannot lower a static block. The scanner does not run the skill. `scripts/install_skillspector.sh` installs only the pinned wheel after the sha256 matches. An administrator approves a later pin before shared skills are scanned again.
 
 ## Open WebUI branding
 

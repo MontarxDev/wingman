@@ -1,0 +1,10 @@
+{
+  "name": "NVIDIA SkillSpector",
+  "license": "Apache-2.0",
+  "version": "2.13.0",
+  "tag": "v2.13.0",
+  "commit": "091a509b3d6ba8ff5be528966e1f43c2e68cf214",
+  "wheel": "skillspector-2.13.0-py3-none-any.whl",
+  "sha256": "41e097b4127c0aa0732ad31cc909f8aee0b907d97816c866a55b8e782a6ca6dc",
+  "url": "https://github.com/NVIDIA/SkillSpector/releases/download/v2.13.0/skillspector-2.13.0-py3-none-any.whl"
+}

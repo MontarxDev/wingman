@@ -197,7 +197,23 @@
 
       <section id="page-skills" data-page-panel="skills" hidden>
         <h2>Skills</h2>
-        <p class="note">A skill is an instruction a person wrote for the assistant. It is private until they submit it. A group share needs you or a team lead you named for that group. An organization-wide skill, and any skill that uses tools, the code runner, web search, a connector, or an outside address, needs an administrator. A skill never opens a file or a group the reader cannot already use.</p>
+        <p class="note">A skill is an instruction a person wrote for the assistant. It is private until they submit it. SkillSpector scans it offline before anyone can approve it. A high or malicious result is blocked. A medium result needs an administrator. A group share of a low result needs you or a team lead you named for that group. An organization-wide skill, and any skill that uses tools, the code runner, web search, a connector, or an outside address, still needs an administrator. A skill never opens a file or a group the reader cannot already use.</p>
+        <h3 data-help="skillspector-policy">Scanner</h3>
+        <p id="skillspector-pin" class="note"></p>
+        <label for="skillspector-block">Block at</label>
+        <select id="skillspector-block" data-help="skillspector-policy">
+          <option value="high">High and malicious</option>
+          <option value="critical">Critical only</option>
+          <option value="medium">Medium and above</option>
+        </select>
+        <label class="check" data-help="skillspector-review">
+          <input id="skillspector-llm" type="checkbox">
+          Allow a deeper review on this server's model
+        </label>
+        <div class="actions">
+          <button type="button" id="skillspector-save" data-help="skillspector-policy">Save scanner policy</button>
+          <button type="button" id="skillspector-update" data-help="skillspector-update">Approve scanner update and rescan</button>
+        </div>
         <h3 data-help="skills-pending">Waiting for approval</h3>
         <div id="skills-pending"></div>
         <h3 data-help="skills-library">Shared library</h3>
@@ -238,7 +254,8 @@
           Allow this connection to change data
         </label>
         <button type="button" id="connection-save">Save connection</button>
-        <h3 data-help="connections-disconnect">Connected accounts</h3>
+        <h3 data-help="connections-approve">Connected accounts</h3>
+        <p class="note" data-help="connections-disconnect">The scanner result is attached before this list is shown.</p>
         <div id="connections-list"></div>
       </section>
       <section id="page-copilot" data-page-panel="copilot" hidden>

@@ -1033,6 +1033,66 @@ ADMIN_HELP: tuple[Help, ...] = (
         ),
     ),
     _help(
+        "skillspector-policy",
+        "SkillSpector block level",
+        "Chooses which offline scan results are blocked before anyone can approve them. High and malicious is the default.",
+        (
+            "A high result never reaches an approver.",
+            "A medium result stays in the queue for an administrator.",
+            "A low result can still use the existing group approver.",
+        ),
+        (
+            "The scanner does not replace the checks for tools, code, search, or outside addresses.",
+            "Lowering the block level does not approve a skill by itself.",
+            "Saving this needs the authenticator code and the word SAVE.",
+        ),
+    ),
+    _help(
+        "skillspector-update",
+        "Approve a SkillSpector update",
+        "Records the pinned scanner release and scans shared skills and connectors again. The pin is a version, a commit, and a hash.",
+        (
+            "Shared skills are checked with the scanner you just approved.",
+            "A result that is now high is blocked and stops being shared.",
+            "A connector that is now high is turned off.",
+        ),
+        (
+            "The update does not download an unpinned release.",
+            "People cannot use a shared skill that the new scan blocks.",
+            "This needs the authenticator code and the word UPDATE.",
+        ),
+    ),
+    _help(
+        "skillspector-review",
+        "Local model review",
+        "Asks the model on this server to look at one skill after the static scan. The review cannot call a cloud model.",
+        (
+            "A deeper review can add findings the static scan missed.",
+            "The text stays on this server.",
+            "A static block remains even if the model sounds calm.",
+        ),
+        (
+            "The review is off until you save that choice.",
+            "It needs the authenticator code and the word REVIEW.",
+            "The model can be wrong, so the static score still counts.",
+        ),
+    ),
+    _help(
+        "connections-approve",
+        "Approve a scanned connector",
+        "Shows the offline risk score before a connector can be used. High results stay blocked. Medium results need an administrator.",
+        (
+            "You see the score, the findings, and the recommendation first.",
+            "A low result can be stored after the scan.",
+            "A blocked connector does not keep the access token.",
+        ),
+        (
+            "Approving a medium result needs the authenticator code and the word APPROVE.",
+            "The catalog check still refuses servers that are not on the list.",
+            "The scan does not call the outside app.",
+        ),
+    ),
+    _help(
         "branding-exception",
         "Open WebUI license exception",
         "Records one of the three exceptions in the Open WebUI license before the chat name is changed. Wingman does not verify it.",
