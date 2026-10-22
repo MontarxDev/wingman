@@ -5,7 +5,7 @@ LocalDesk turns an Ubuntu 24.04 server into a private chat assistant for a team 
 Two installers share one setup program (`lib/setup.py`):
 
 - `curl … | sudo bash`, or `sudo localdesk install --config answers.json`
-- `sudo apt install ./localdesk_<version>_amd64.deb`, then a browser wizard at `http://<server-ip>:8790/setup`
+- `sudo apt install ./localdesk_<version>_amd64.deb`, then a browser wizard at `http://127.0.0.1:8790/setup` on the server (SSH tunnel from another computer)
 
 ## Quick start
 
@@ -18,16 +18,16 @@ curl -fsSL https://raw.githubusercontent.com/MontarxDev/localdesk-ai/main/instal
 Or build and install the package (GitHub Releases also attaches `localdesk_<version>_amd64.deb` when a `v*` tag is pushed):
 
 ```bash
-sudo apt install ./localdesk_0.1.0_amd64.deb
+sudo apt install ./localdesk_0.2.0_amd64.deb
 ```
 
 The package prints a one-time setup code and this line:
 
 ```text
-Open http://<server-ip>:8790/setup
+Open http://127.0.0.1:8790/setup
 ```
 
-The wizard uses port 8790. Set `LOCALDESK_SETUP_PORT` before install (for example in `/etc/localdesk/setup.env`) to choose another one. If the port is already taken, setup stops and names the port instead of continuing.
+The wizard listens on localhost port 8790 and is not opened in the firewall. From another computer, forward that port with SSH. Set `LOCALDESK_SETUP_PORT` before install (for example in `/etc/localdesk/setup.env`) to choose another one. If the port is already taken, setup stops and names the port instead of continuing. ClamAV is installed from the Ubuntu packages. Only virus signatures and operating-system security patches update themselves.
 
 The code is also written to `/etc/localdesk/setup-code` (root can read it; other users cannot). If the server has a desktop, the page opens on its own. The wizard asks for the organization, a break-glass admin, Entra ID or on-premises LDAP, group folders, optional Microsoft 365, and optional add-ons. When setup finishes, the wizard turns itself off.
 

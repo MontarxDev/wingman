@@ -43,6 +43,13 @@ REQUIRED = (
     "kuma",
     "reranker",
     "updates",
+    "luks",
+    "offbox",
+    "content-log",
+    "retention",
+    "alerts",
+    "reboot",
+    "tls-source",
 )
 
 

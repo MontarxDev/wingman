@@ -202,6 +202,7 @@
           <div><label for="ldap-port">Port</label><input id="ldap-port" inputmode="numeric" value="636" readonly></div>
         </div>
         <label class="check"><input id="ldap-tls" type="checkbox" checked disabled> LDAPS only (TLS on port 636)</label>
+        <p class="note">LDAP-only has no multi-factor sign-in here. That misses the CIS and 800-171 MFA check. Entra ID is the recommended directory.</p>
         <label for="ldap-bind">Bind DN</label>
         <input id="ldap-bind" spellcheck="false" placeholder="CN=localdesk,OU=Service,DC=example,DC=edu">
         <label for="ldap-password">Bind password</label>
@@ -258,6 +259,63 @@
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
+    <section id="step-security" hidden>
+      <h2>Security choices</h2>
+      <p class="note">Entra ID on the sign-in step is the recommended directory. LDAP-only has no multi-factor sign-in in this version. The badge on each card marks the choice recommended for most offices.</p>
+      <fieldset>
+        <legend>Disk unlock</legend>
+        <label class="check"><input type="radio" name="luks" value="tpm2" checked> TPM unlock at boot</label>
+        <label class="check"><input type="radio" name="luks" value="passphrase"> Passphrase at the console</label>
+      </fieldset>
+      <div class="guide" data-guide="luks"></div>
+      <fieldset>
+        <legend>Logs and backups off this server</legend>
+        <label class="check"><input type="radio" name="offbox" value="local" checked> Keep them on this server</label>
+        <label class="check"><input type="radio" name="offbox" value="syslog"> Also forward logs to a syslog server</label>
+        <label class="check"><input type="radio" name="offbox" value="sftp"> Also store backups on SFTP</label>
+      </fieldset>
+      <div class="guide" data-guide="offbox"></div>
+      <fieldset>
+        <legend>Prompt and answer text in the audit log</legend>
+        <label class="check"><input type="radio" name="content" value="off" checked> Off</label>
+        <label class="check"><input type="radio" name="content" value="on"> On for groups you name later</label>
+      </fieldset>
+      <div class="guide" data-guide="content-log"></div>
+      <fieldset>
+        <legend>How long chats are kept</legend>
+        <label class="check"><input type="radio" name="chats" value="30"> 30 days</label>
+        <label class="check"><input type="radio" name="chats" value="90"> 90 days</label>
+        <label class="check"><input type="radio" name="chats" value="365" checked> 365 days</label>
+        <label class="check"><input type="radio" name="chats" value="never"> Do not delete on a schedule</label>
+      </fieldset>
+      <fieldset>
+        <legend>How long audit logs are kept</legend>
+        <label class="check"><input type="radio" name="audit-years" value="6" checked> 6 years</label>
+        <label class="check"><input type="radio" name="audit-years" value="1"> 1 year (minimum)</label>
+      </fieldset>
+      <div class="guide" data-guide="retention"></div>
+      <fieldset>
+        <legend>Alerts</legend>
+        <label class="check"><input type="radio" name="alerts" value="dashboard" checked> Dashboard banner</label>
+        <label class="check"><input type="radio" name="alerts" value="smtp"> Also email an SMTP relay</label>
+      </fieldset>
+      <div class="guide" data-guide="alerts"></div>
+      <fieldset>
+        <legend>Reboot after a kernel patch</legend>
+        <label class="check"><input type="radio" name="reboot" value="off" checked> Off, and show a reboot-required alert</label>
+        <label class="check"><input type="radio" name="reboot" value="sun-03"> Sunday at 3:00 if a reboot is required</label>
+      </fieldset>
+      <div class="guide" data-guide="reboot"></div>
+      <fieldset>
+        <legend>HTTPS certificate</legend>
+        <label class="check"><input type="radio" name="tls" value="acme" checked> Public Let's Encrypt certificate</label>
+        <label class="check"><input type="radio" name="tls" value="company"> Company certificate authority</label>
+        <label class="check"><input type="radio" name="tls" value="internal"> Certificate signed by this server</label>
+      </fieldset>
+      <div class="guide" data-guide="tls-source"></div>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
     <section id="step-review" hidden>
       <h2>Review</h2>
       <div class="guide" data-guide="review"></div>
@@ -287,8 +345,8 @@
     </section>
   </main>
   <script>
-    const steps = ["welcome", "hardware", "org", "auth", "groups", "m365", "addons", "review"];
-    const labels = ["Welcome", "Hardware", "Organization", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Review"];
+    const steps = ["welcome", "hardware", "org", "auth", "groups", "m365", "addons", "security", "review"];
+    const labels = ["Welcome", "Hardware", "Organization", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Security", "Review"];
     let index = 0;
     let mode = "setup";
     let modelChoices = [];
@@ -487,6 +545,11 @@
       $("ldap-fields").hidden = mode !== "ldap";
     }
 
+    function picked(name) {
+      const node = document.querySelector('input[name="' + name + '"]:checked');
+      return node ? node.value : "";
+    }
+
     function collect() {
       const groups = $("groups").value.split(/\n+/).map((line) => line.trim()).filter(Boolean);
       const addons = [];
@@ -517,7 +580,15 @@
         engine: engineMode(),
         concurrent_users: Number($("users").value || "4"),
         vision: $("vision").checked,
-        addons
+        addons,
+        luks_unlock: picked("luks"),
+        offbox: picked("offbox"),
+        content_logging: picked("content"),
+        chat_retention_days: picked("chats"),
+        audit_retention_years: picked("audit-years"),
+        alert_channel: picked("alerts"),
+        auto_reboot: picked("reboot"),
+        tls_source: picked("tls")
       };
     }
 
@@ -538,7 +609,15 @@
         ["People at once", String(data.concurrent_users)],
         ["Groups", data.groups.join(", ")],
         ["Microsoft 365", data.m365 ? "Read-only, per user" : "Off"],
-        ["Add-ons", data.addons.length ? data.addons.join(", ") : "None"]
+        ["Add-ons", data.addons.length ? data.addons.join(", ") : "None"],
+        ["Disk unlock", data.luks_unlock],
+        ["Off-box logs", data.offbox],
+        ["Prompt logging", data.content_logging],
+        ["Chat retention", data.chat_retention_days],
+        ["Audit retention", data.audit_retention_years + " years"],
+        ["Alerts", data.alert_channel],
+        ["Auto reboot", data.auto_reboot],
+        ["Certificate", data.tls_source]
       ];
       const root = $("review");
       root.replaceChildren();
@@ -599,9 +678,10 @@
         const security = await api("/api/security");
         const securityNote = $("security-note");
         if (securityNote) {
-          securityNote.textContent = security.scanned_at
+          const sig = security.signatures && security.signatures.level ? " ClamAV signatures: " + security.signatures.level + "." : "";
+          securityNote.textContent = (security.scanned_at
             ? "Last scan " + security.scanned_at + "."
-            : (security.note || "No scan yet.");
+            : (security.note || "No scan yet.")) + sig;
         }
         if (state.answers.org_name) $("org-name").value = state.answers.org_name;
         if (state.answers.admin_email) $("admin-email").value = state.answers.admin_email;

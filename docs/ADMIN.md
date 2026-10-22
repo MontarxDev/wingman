@@ -89,7 +89,7 @@ Register the redirect against `https://<your hostname>/m365` as the public URL s
 
 1. Create a DNS A record from the hostname to the server's LAN or public IP.
 2. Run `sudo localdesk domain assistant.example.edu`.
-3. Open ports 80 and 443. The installer denies other inbound traffic with ufw. SSH is allowed only from private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). Port 80 stays open so Caddy can answer the certificate challenge and redirect to HTTPS; it is not a second application port. Port 8790 (or `LOCALDESK_SETUP_PORT`) is allowed only while the wizard is running, then removed. Open WebUI itself is not published on 5173, 8787, or 8790. Set `LOCALDESK_SKIP_FIREWALL=1` to leave ufw alone.
+3. Open ports 80 and 443 when you use a public certificate. The installer denies other inbound traffic with ufw. SSH is allowed only from private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). Port 80 stays open for the certificate challenge when the certificate source is public, then redirects to HTTPS. The setup wizard binds to localhost and is not allowed through the firewall. Open WebUI itself is not published on 5173, 8787, or 8790. Set `LOCALDESK_SKIP_FIREWALL=1` to leave ufw alone. ClamAV is `clamav-daemon` and `clamav-freshclam` from Ubuntu. `freshclam` updates signatures about every two hours. Container images do not auto-update.
 4. Caddy obtains a certificate. Update the Entra redirect URI to `https://assistant.example.edu/oauth/microsoft/callback`.
 
 ## Add-ons

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from lib.models import CONCURRENCY_NOTE, describe, detect_hardware, plan_install, probe_body, run_capability_suite
 from lib.render_env import build_env, format_env, load_versions, parse_env, render_caddy
+from lib.security.controls import access_policy_text, apply_security_defaults, syslog_snippet
 
 ROOT = Path(os.environ.get("LOCALDESK_ROOT", Path(__file__).resolve().parents[1]))
 STATE = Path(os.environ.get("LOCALDESK_STATE_DIR", "/etc/localdesk"))
@@ -86,7 +87,7 @@ def normalize(raw: dict) -> dict:
         if engine not in {"ollama", "vllm", "both"}:
             raise ValueError("engine must be ollama, vllm, or both")
         answers["engine"] = engine
-    return answers
+    return apply_security_defaults(answers)
 
 
 def hardware(users: int = 4, vision: bool = False, engine: str | None = None) -> dict:
@@ -225,6 +226,9 @@ def prepare_host(answers: dict, log=log_print) -> None:
         env["LOCALDESK_SKIP_FIREWALL"] = "1"
     if answers.get("skip_gpu") or answers.get("e2e"):
         env["LOCALDESK_SKIP_GPU"] = "1"
+    env["LOCALDESK_TLS_SOURCE"] = answers.get("tls_source") or "acme"
+    env["LOCALDESK_AUTO_REBOOT"] = answers.get("auto_reboot") or "off"
+    env["LOCALDESK_OFFBOX"] = answers.get("offbox") or "local"
     if answers.get("e2e"):
         env["LOCALDESK_SKIP_SUPPLY"] = "1"
         env["LOCALDESK_SKIP_EGRESS"] = "1"
@@ -239,7 +243,6 @@ def profiles_for(env: dict) -> list[str]:
         selected.append("docling")
     if not e2e:
         selected.append("code")
-        selected.append("clamav")
         selected.append("kuma")
     for addon in env.get("LOCALDESK_ADDONS", "").split(","):
         if addon and addon != "vllm" and not (e2e and addon == "laya"):
@@ -250,11 +253,20 @@ def profiles_for(env: dict) -> list[str]:
     return selected
 
 
-def _compose(env: dict, log, *args: str, extra_profiles: tuple[str, ...] = (), check: bool = True) -> int:
+def _compose(
+    env: dict,
+    log,
+    *args: str,
+    extra_profiles: tuple[str, ...] = (),
+    extra_files: tuple[str, ...] = (),
+    check: bool = True,
+) -> int:
     command = ["docker", "compose", "--env-file", str(STATE / "env"), "-f", str(COMPOSE)]
     gpu = STATE / "gpu.yml"
     if gpu.exists():
         command.extend(["-f", str(gpu)])
+    for extra in extra_files:
+        command.extend(["-f", extra])
     profiles = profiles_for(env)
     for name in extra_profiles:
         if name not in profiles:
@@ -288,6 +300,34 @@ def _write_htpasswd(env: dict) -> None:
     path = STATE / "oauth2.htpasswd"
     path.write_text(f"{email}:{completed.stdout.decode().strip()}\n")
     path.chmod(0o600)
+
+
+def _write_secrets(env: dict) -> None:
+    secret_dir = STATE / "secrets"
+    secret_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(secret_dir, 0o700)
+    for key in (
+        "WEBUI_SECRET_KEY",
+        "POSTGRES_PASSWORD",
+        "RESTIC_PASSWORD",
+        "WEBUI_ADMIN_PASSWORD",
+        "OAUTH2_PROXY_COOKIE_SECRET",
+    ):
+        value = env.get(key)
+        if not value:
+            continue
+        path = secret_dir / key.lower()
+        path.write_text(value + "\n")
+        path.chmod(0o600)
+
+
+def _write_access_policy(answers: dict) -> None:
+    path = STATE / "access.yaml"
+    path.write_text(access_policy_text(list(answers.get("groups") or [])))
+    path.chmod(0o600)
+    note = STATE / "rsyslog-localdesk.conf"
+    note.write_text(syslog_snippet(answers.get("offbox") or "local", answers.get("syslog_host") or ""))
+    note.chmod(0o600)
 
 
 def assert_groups_private(answers: dict, env: dict) -> None:
@@ -349,6 +389,10 @@ def apply(raw: dict, log=log_print) -> dict:
         f"email={env['WEBUI_ADMIN_EMAIL']}\npassword={env['WEBUI_ADMIN_PASSWORD']}\n"
     )
     (STATE / "admin-credentials").chmod(0o600)
+    _write_secrets(env)
+    _write_access_policy(answers)
+    if answers.get("auth") == "ldap":
+        log("Warning: LDAP-only sign-in has no MFA. Entra ID is recommended. LDAPS is port 636 only.")
     for name in answers["groups"]:
         folder = SHARED / name
         folder.mkdir(parents=True, exist_ok=True)
@@ -357,12 +401,19 @@ def apply(raw: dict, log=log_print) -> dict:
     if "laya" in answers["addons"]:
         _ensure_laya(env, log)
     log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
-    _compose(env, log, "up", "-d", "--remove-orphans")
-    if answers.get("e2e") or answers.get("skip_firewall"):
-        log("Leaving container egress unchanged for this run.")
-    else:
-        log("Limiting container egress to the allowlist.")
+    hold_updates = not answers.get("e2e") and not answers.get("skip_firewall")
+    online = STATE / "hf-online.yml"
+    updates = STATE / "egress-updates-open"
+    if hold_updates:
+        online.write_text('services:\n  vllm:\n    environment:\n      HF_HUB_OFFLINE: "0"\n')
+        updates.write_text("open\n")
+        updates.chmod(0o600)
+        log("Opening registry and model-host egress for this install.")
         _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
+        _compose(env, log, "up", "-d", "--remove-orphans", extra_files=(str(online),))
+    else:
+        log("Leaving container egress unchanged for this run.")
+        _compose(env, log, "up", "-d", "--remove-orphans")
     engine = env.get("LOCALDESK_ENGINE", "ollama")
     if engine == "ollama":
         # The vLLM container is stopped, not removed, and its weight cache stays.
@@ -386,6 +437,14 @@ def apply(raw: dict, log=log_print) -> dict:
     if engine in {"vllm", "both"}:
         log("Waiting for vLLM to load its AWQ or GPTQ weights.")
         _wait_vllm(env, log)
+    if hold_updates:
+        if updates.exists():
+            updates.unlink()
+        if online.exists():
+            online.unlink()
+        log("Closing registry egress. Signature and OS security updates stay allowed.")
+        _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
+        _compose(env, log, "up", "-d")
     if not answers.get("e2e"):
         _capability_check(env, log)
     log("Restricting models to the selected groups.")

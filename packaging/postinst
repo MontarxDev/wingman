@@ -49,4 +49,5 @@ fi
 
 echo "Open $(tr -d '[:space:]' < /etc/localdesk/setup-url)"
 echo "Setup code: $(tr -d '[:space:]' < /etc/localdesk/setup-code)"
+echo "The wizard listens on localhost. From another computer, SSH-forward that port to 127.0.0.1."
 echo "The code is also in /etc/localdesk/setup-code (root only)."

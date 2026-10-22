@@ -1,0 +1,5 @@
+# Deny by default. A knowledge base with no entry is closed.
+# deny_groups win over allow_groups. Names match Entra or the Active Directory CN.
+users_group: LocalDesk-Users
+admins_group: LocalDesk-Admins
+knowledge: {}

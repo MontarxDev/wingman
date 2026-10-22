@@ -1,0 +1,10 @@
+[Unit]
+Description=Sunday reboot window
+
+[Timer]
+Unit=localdesk-job@reboot.service
+OnCalendar=Sun *-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,19 @@
+# Open only during an admin install or update. Docling is not on this network.
+registry-1.docker.io
+auth.docker.io
+production.cloudflare.docker.com
+ghcr.io
+pkg-containers.githubusercontent.com
+quay.io
+ollama.com
+registry.ollama.ai
+huggingface.co
+cdn-lfs.huggingface.co
+cas-bridge.xethub.hf.co
+github.com
+objects.githubusercontent.com
+codeload.github.com
+pypi.org
+files.pythonhosted.org
+download.docker.com
+nvidia.github.io

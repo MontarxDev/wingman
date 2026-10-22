@@ -169,6 +169,7 @@ _TOPICS: tuple[Topic, ...] = (
         tip="Directory connections use LDAPS on port 636. The bind account only needs to look up users and groups.",
         more=(
             "Plain LDAP on port 389 is not offered. The host is a domain controller. The search base is the folder in the directory where staff accounts live, such as OU=Staff. "
+            "LDAP-only sign-in does not add MFA. That misses the CIS and 800-171 multi-factor check. Entra ID is the recommended directory. "
             "The test button checks that the server is reachable and, when ldapsearch is installed, that the bind account can see that folder. "
             "Use the group's common name (CN) as the folder name on the next step."
         ),
@@ -298,10 +299,11 @@ _TOPICS: tuple[Topic, ...] = (
         title="Virus scan",
         what="Every file dropped in a shared folder is scanned for malware before it is read for search. Infected files are not indexed.",
         when="This is always on. You do not pick it. Leave the drop folder for office documents, not for programs.",
-        tip="A file that fails the scan stays where it was and is listed in the security report. Delete it from the server if you do not recognize it.",
+        tip="A blocked file is moved to /srv/localdesk/quarantine and an admin alert is recorded. It is not sent to Docling.",
         more=(
-            "ClamAV is the scanner. It needs to download signature updates from the ClamAV mirror, and that is one of the few outbound connections this server allows. "
-            "The scan happens before Docling reads the file. A file over 20 MB, or a document over 100 pages, is refused. "
+            "ClamAV comes from the Ubuntu packages clamav-daemon and clamav-freshclam, not from a container. "
+            "freshclam checks the signature mirror about every two hours. Only those signatures and Ubuntu security patches update themselves. "
+            "The scan happens before Docling reads the file. Files over 100 MB, nested zip files, and macro documents are refused. "
             "The scanner does not send the file anywhere except to the local scan service."
         ),
         aliases=("antivirus", "malware"),
@@ -356,6 +358,97 @@ _TOPICS: tuple[Topic, ...] = (
             "Hugging Face models are pinned to a revision and loaded as safetensors, without remote code."
         ),
         aliases=("trivy", "cosign", "update", "lockfile"),
+    ),
+    Topic(
+        id="luks",
+        title="Disk encryption unlock",
+        what="The document, database, and log folders should sit on an encrypted disk. This choice is how that disk unlocks after a reboot.",
+        when="Use the TPM choice when the server should come back by itself after a power cut. Use a passphrase when someone can type it at the console.",
+        tip="The installer prints a recovery key once. Store it offline. It is not written into the chat logs.",
+        more=(
+            "If the data directory is not already on an encrypted disk, the installer plans a LUKS2 volume for /srv/localdesk. "
+            "It does not encrypt the disk it is running from during a test. On the office server, confirm the health check says the data directory is on dm-crypt. "
+            "TPM unlock is convenient and is the usual office choice. A passphrase is stronger against someone who has the machine and the TPM, and it needs a person on site."
+        ),
+        aliases=("encryption", "disk"),
+    ),
+    Topic(
+        id="offbox",
+        title="Logs and backups leaving the server",
+        what="Audit logs and encrypted backups can stay on this machine, or you can also send them to a syslog server or an SFTP folder you name.",
+        when="Leave them local until the security office names a SIEM or a backup share. Nothing is sent off the box before that.",
+        tip="A second copy is worth it once you have a place you trust. The local copy remains either way.",
+        more=(
+            "Local is the default because a wrong hostname would leak audit records. "
+            "Syslog uses TLS once you provide the host. SFTP is for the restic repository, and the repository password is separate from the disk key. "
+            "Nightly backups keep 7 days, 4 weeks, and 12 months. A weekly restore test checks that a snapshot can be listed."
+        ),
+        aliases=("syslog", "siem", "sftp"),
+    ),
+    Topic(
+        id="content-log",
+        title="Saving prompt text",
+        what="The audit log records who asked and which document was used. It does not keep the prompt or the answer unless you turn that on.",
+        when="Leave it off. FERPA disclosure records need who and which record, not the wording of the chat.",
+        tip="Social security numbers, dates of birth, and card numbers are stripped from the log even if some text is stored.",
+        more=(
+            "Turning content logging on for a group stores more sensitive text on this server. "
+            "That can help an investigation and it also creates a larger disclosure record. "
+            "The default is off for every group."
+        ),
+        aliases=("prompts", "content"),
+    ),
+    Topic(
+        id="retention",
+        title="How long chats and audit logs are kept",
+        what="Chats are deleted on a schedule you pick. Audit logs are kept for years, because disclosure records have to outlast the chat.",
+        when="Keep chats for 365 days and audit logs for 6 years unless your records officer names a different schedule. Audit logs cannot be kept for less than 1 year.",
+        tip="A legal hold stops deletion for the person, group, or library you flag. Releasing a hold requires a reason.",
+        more=(
+            "Choices for chats are 30, 90, or 365 days, or never. Never means the nightly job skips those chats. "
+            "People can delete their own chats. A deleted chat is removed for good after 30 days unless it is on hold. "
+            "The purge log stores counts, not the text that was deleted."
+        ),
+        aliases=("retention-policy", "legal-hold"),
+    ),
+    Topic(
+        id="alerts",
+        title="Where alerts show up",
+        what="Security alerts cover a virus hit, a failed restore, a stale signature, a break-glass login, and a full disk.",
+        when="Start with the banner on the admin dashboard. Add email only when you have an SMTP relay the server is allowed to use.",
+        tip="The banner is on this server, so it still works when mail is down. Mail is useful when nobody is watching the page.",
+        more=(
+            "The dashboard is the default because it needs no outside account. "
+            "SMTP sends the same alerts through your relay. The relay hostname is not guessed. "
+            "A break-glass login and a quarantined file always raise an alert, whichever channel you pick."
+        ),
+        aliases=("email", "smtp", "banner"),
+    ),
+    Topic(
+        id="reboot",
+        title="Reboot after a kernel patch",
+        what="Ubuntu can install security patches on its own. A kernel patch does nothing until the machine reboots.",
+        when="Leave automatic reboot off. The dashboard says when a reboot is required, and you pick the time. Choose Sunday at 3:00 only if an unattended reboot is acceptable.",
+        tip="Container images do not reboot themselves and do not update themselves. Only operating-system security patches and ClamAV signatures do.",
+        more=(
+            "The default is off so a lab or a shared server is not restarted while people are using it. "
+            "Sunday at 3:00 is the window if you opt in. Other days are not used. "
+            "If a reboot is waiting and the window is off, the alert stays until someone restarts the machine."
+        ),
+        aliases=("reboot-window",),
+    ),
+    Topic(
+        id="tls-source",
+        title="HTTPS certificate",
+        what="The lock icon comes from a certificate. It can be a public Let's Encrypt certificate, a certificate from your company CA, or one this server signs for itself.",
+        when="Use the public certificate when the hostname is on the internet and ports 80 and 443 can answer the challenge. Use the company CA when a private hostname must be trusted by office computers.",
+        tip="TLS is limited to versions 1.2 and 1.3. The setup wizard itself stays on localhost and is not the staff certificate.",
+        more=(
+            "A public certificate renews by itself while port 80 is reachable. "
+            "A company certificate is a file you place at /etc/localdesk/tls. An internal certificate is trusted only by browsers you configure. "
+            "Staff chat is the service on 443. The wizard port is not published to the office network."
+        ),
+        aliases=("certificate-source", "acme"),
     ),
 )
 
@@ -1122,6 +1215,308 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
                 "A bad or compromised publish becomes the running image.",
                 "Watchtower is not installed, on purpose. It would skip the backup and the advisory list.",
                 "LocalDesk refuses this path. Operating-system patches stay on. Container tags do not float.",
+            ),
+        ),
+    ),
+    "luks": (
+        _opt(
+            "luks-tpm2",
+            "Unlock with the TPM at boot",
+            (
+                "The server comes back after a power cut without someone at the console.",
+                "The disk is still encrypted at rest, which is the safe-harbor control.",
+                "A recovery key is printed once, so a dead TPM does not throw the data away.",
+            ),
+            (
+                "Someone with the machine and a working TPM can boot it without a typed secret.",
+                "TPM setup fails on a virtual machine that does not expose one.",
+                "You still have to store the recovery key offline and not in the chat log.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "luks-passphrase",
+            "Type a passphrase at boot",
+            (
+                "The disk stays locked until a person who knows the phrase is present.",
+                "A stolen server does not unlock just because the TPM chip is still inside.",
+                "The same recovery key exists, printed once, for a forgotten phrase.",
+            ),
+            (
+                "A reboot waits until someone is on site or on the console.",
+                "A shared passphrase is easy to leak if it is stored in a ticket.",
+                "Night patches that need a reboot will sit until that person arrives.",
+            ),
+        ),
+    ),
+    "offbox": (
+        _opt(
+            "offbox-local",
+            "Keep logs and backups on this server",
+            (
+                "Nothing leaves until you name a SIEM or a backup share.",
+                "There is no hostname to get wrong on the first day.",
+                "The encrypted backup and the audit chain are still here for the evidence pack.",
+            ),
+            (
+                "A dead disk takes the only copy of the backup with it.",
+                "A security office cannot see alerts until they open this machine.",
+                "You should add a second copy once a destination exists.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "offbox-syslog",
+            "Also forward audit logs to syslog",
+            (
+                "A SIEM can keep a copy you do not control on this disk.",
+                "Tampering with the local file does not erase the remote copy.",
+                "The forward uses TLS on port 6514 once you set the host.",
+            ),
+            (
+                "A wrong host, or a host you do not run, receives staff audit records.",
+                "You have to name the server. LocalDesk does not guess one.",
+                "The local chain still has to verify. Syslog is a copy, not a replacement.",
+            ),
+        ),
+        _opt(
+            "offbox-sftp",
+            "Also store backups on SFTP",
+            (
+                "The encrypted repository can live on a NAS you already have.",
+                "The repository password is separate from the disk encryption key.",
+                "A weekly restore test can read that copy.",
+            ),
+            (
+                "The SFTP account is another secret to store and rotate.",
+                "A wide-open share would put the backup where more people can read it.",
+                "The host is not guessed. Until you name it, backups stay local.",
+            ),
+        ),
+    ),
+    "content-log": (
+        _opt(
+            "content-off",
+            "Do not store prompts and answers",
+            (
+                "The log shows who accessed which record, which is what a disclosure record needs.",
+                "Chat wording is not copied into a second archive.",
+                "Less sensitive text sits on disk if the log is exported.",
+            ),
+            (
+                "You cannot replay the exact words later during an investigation.",
+                "A complaint about an answer needs the person and the document, not a transcript.",
+                "Turning it on later does not recover chats that were never stored.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "content-on",
+            "Store prompts for some groups",
+            (
+                "Investigators can read what was asked, not only which file was opened.",
+                "It can be limited to groups you name, rather than the whole office.",
+                "Redaction still strips social security numbers, dates of birth, and card numbers.",
+            ),
+            (
+                "The log becomes a second copy of student or staff writing.",
+                "Exports and backups now carry that text, so hold them more tightly.",
+                "It is more than FERPA asks for, and it is easy to leave on too wide.",
+            ),
+        ),
+    ),
+    "retention": (
+        _opt(
+            "chats-365",
+            "Keep chats for 365 days",
+            (
+                "A year covers a school year and the questions people still look up.",
+                "The nightly job deletes older chats and records the count, not the text.",
+                "Legal hold can stop that deletion for a person or a library.",
+            ),
+            (
+                "A year of chats is a year of sensitive text if content logging is also on.",
+                "Your records officer may require a shorter or longer schedule.",
+                "Disk use grows until the first purge catches up.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "chats-90",
+            "Keep chats for 90 days",
+            (
+                "A shorter window reduces how much chat text you hold.",
+                "People still have a season of history.",
+                "The same legal hold can freeze a chat that must stay.",
+            ),
+            (
+                "Staff lose older answers they expected to find.",
+                "It may be shorter than the records schedule you have to follow.",
+                "You will be asked to explain the choice to the records officer.",
+            ),
+        ),
+        _opt(
+            "chats-30",
+            "Keep chats for 30 days",
+            (
+                "The smallest practical history for a pilot.",
+                "Less text to include in a disclosure or a backup.",
+                "A hold still overrides the clock.",
+            ),
+            (
+                "People lose a conversation they needed a month later.",
+                "It is often shorter than an education-records schedule.",
+                "Support questions become harder because the chat is already gone.",
+            ),
+        ),
+        _opt(
+            "chats-never",
+            "Do not delete chats on a schedule",
+            (
+                "Nothing is purged by the nightly job.",
+                "A long project can keep its thread.",
+                "You can still delete one chat by hand, or place a hold.",
+            ),
+            (
+                "Disk and backup size grow without a cap.",
+                "You keep data you may have been required to delete.",
+                "A records request gets larger every month.",
+            ),
+        ),
+        _opt(
+            "audit-6",
+            "Keep audit logs for 6 years",
+            (
+                "Six years covers a HIPAA-style log schedule and a long disclosure record.",
+                "The hash chain is what an auditor samples.",
+                "Logs compress after 30 days so the disk stays smaller.",
+            ),
+            (
+                "You are storing security logs for a long time, and they must stay access-controlled.",
+                "A shorter state schedule has to be a deliberate change, not an accident.",
+                "The floor is one year. Six is the default, not a legal opinion.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "audit-1",
+            "Keep audit logs for 1 year",
+            (
+                "The shortest retention the installer will accept.",
+                "Less log disk than the six-year default.",
+                "The chain and the daily seal work the same way.",
+            ),
+            (
+                "A disclosure record may need to last as long as the education record.",
+                "You will likely be asked to justify the short window.",
+                "Extending it later does not restore logs you already purged.",
+            ),
+        ),
+    ),
+    "alerts": (
+        _opt(
+            "alerts-dashboard",
+            "Show alerts on the admin dashboard",
+            (
+                "Alerts stay on this server and need no mail account.",
+                "A virus hit, a stale signature, and a break-glass login show up in one place.",
+                "It still works when the mail relay is down.",
+            ),
+            (
+                "Nobody sees it unless an admin opens the page.",
+                "An overnight failure can wait until morning.",
+                "Add mail later if the security office wants a push.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "alerts-smtp",
+            "Also email an SMTP relay",
+            (
+                "The security office gets the same alerts without signing in.",
+                "A full disk or a failed restore is harder to miss.",
+                "The dashboard banner remains, so mail is an extra channel.",
+            ),
+            (
+                "You must provide a relay you control. LocalDesk does not pick one.",
+                "Alert text can mention a file name, so the mailbox is sensitive.",
+                "A broken relay looks like a quiet system unless the banner is checked.",
+            ),
+        ),
+    ),
+    "reboot": (
+        _opt(
+            "reboot-off",
+            "Do not reboot by itself",
+            (
+                "A kernel patch cannot restart the office in the middle of the day.",
+                "The dashboard says when a reboot is waiting.",
+                "You choose a maintenance window that fits the building.",
+            ),
+            (
+                "A patched kernel is not running until someone restarts the server.",
+                "The alert can be ignored, and the old kernel stays exposed.",
+                "You need a person who is allowed to reboot.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "reboot-sun",
+            "Reboot on Sunday at 3:00 if a patch needs it",
+            (
+                "Kernel security patches actually start running.",
+                "Sunday at 3:00 is a quiet hour for many offices.",
+                "The reboot happens only when the system says one is required.",
+            ),
+            (
+                "Anyone working at that hour loses the assistant until it boots.",
+                "A disk passphrase, if you picked one, will wait at the console.",
+                "A failed boot is an after-hours problem.",
+            ),
+        ),
+    ),
+    "tls-source": (
+        _opt(
+            "tls-acme",
+            "Public certificate from Let's Encrypt",
+            (
+                "Browsers trust it without extra setup on each computer.",
+                "Caddy renews it while port 80 can answer the challenge.",
+                "TLS is limited to versions 1.2 and 1.3.",
+            ),
+            (
+                "The hostname must be reachable on the internet for the challenge.",
+                "Port 80 stays open for that renewal, then redirects to HTTPS.",
+                "A private-only name cannot get this certificate.",
+            ),
+            recommended=True,
+        ),
+        _opt(
+            "tls-company",
+            "Certificate from the company CA",
+            (
+                "Office computers that already trust the company CA get a lock icon.",
+                "The name does not have to be on the public internet.",
+                "You control issuance and revocation.",
+            ),
+            (
+                "Someone has to renew the file before it expires.",
+                "A computer that does not trust the CA shows a warning.",
+                "The certificate and key are files you must place and protect.",
+            ),
+        ),
+        _opt(
+            "tls-internal",
+            "Certificate signed by this server",
+            (
+                "Works before a company CA or a public name exists.",
+                "No account with a certificate vendor.",
+                "Still limits TLS to versions 1.2 and 1.3.",
+            ),
+            (
+                "Every browser warns until you install the CA, which people skip.",
+                "It is a poor fit once staff use the assistant from many computers.",
+                "Replacing it later means another change window.",
             ),
         ),
     ),

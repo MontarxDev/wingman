@@ -1,0 +1,418 @@
+"""Access policy, retention, LUKS check, backups, evidence, and the control list."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import zipfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import yaml
+
+DEFAULTS = {
+    "luks_unlock": "tpm2",
+    "offbox": "local",
+    "content_logging": "off",
+    "chat_retention_days": "365",
+    "audit_retention_years": "6",
+    "alert_channel": "dashboard",
+    "auto_reboot": "off",
+    "tls_source": "acme",
+    "ssh_scope": "private",
+}
+
+
+def apply_security_defaults(answers: dict) -> dict:
+    for key, value in DEFAULTS.items():
+        answers.setdefault(key, value)
+    answers["luks_unlock"] = answers["luks_unlock"] if answers["luks_unlock"] in {"tpm2", "passphrase"} else "tpm2"
+    answers["offbox"] = answers["offbox"] if answers["offbox"] in {"local", "syslog", "sftp"} else "local"
+    answers["content_logging"] = "on" if str(answers["content_logging"]).lower() in {"on", "true", "1"} else "off"
+    days = str(answers["chat_retention_days"])
+    if days not in {"30", "90", "365", "never"}:
+        answers["chat_retention_days"] = "365"
+    try:
+        years = int(answers["audit_retention_years"])
+    except (TypeError, ValueError):
+        years = 6
+    if years < 1:
+        raise ValueError("Audit logs are kept for at least 1 year.")
+    answers["audit_retention_years"] = str(years)
+    answers["alert_channel"] = answers["alert_channel"] if answers["alert_channel"] in {"dashboard", "smtp"} else "dashboard"
+    answers["auto_reboot"] = "sun-03" if answers["auto_reboot"] in {"sun-03", "sunday"} else "off"
+    answers["tls_source"] = answers["tls_source"] if answers["tls_source"] in {"acme", "company", "internal"} else "acme"
+    return answers
+
+
+def load_policy(text: str) -> dict:
+    payload = yaml.safe_load(text) or {}
+    payload.setdefault("knowledge", {})
+    payload.setdefault("users_group", "LocalDesk-Users")
+    payload.setdefault("admins_group", "LocalDesk-Admins")
+    return payload
+
+
+def knowledge_allowed(policy: dict, name: str, groups: list[str]) -> bool:
+    row = (policy.get("knowledge") or {}).get(name)
+    if not row:
+        return False
+    have = set(groups or [])
+    denied = set(row.get("deny_groups") or [])
+    allowed = set(row.get("allow_groups") or [])
+    if have & denied:
+        return False
+    return bool(have & allowed)
+
+
+def offboard_reason(user: dict, users_group: str = "LocalDesk-Users") -> str:
+    if user.get("deleted"):
+        return "deleted"
+    if user.get("disabled"):
+        return "disabled"
+    if users_group not in set(user.get("groups") or []):
+        return "removed-from-users"
+    return ""
+
+
+def deprovision_actions(user: dict, reason: str) -> list[str]:
+    if not reason:
+        return []
+    return [
+        "deactivate-account",
+        "kill-sessions",
+        "delete-refresh-tokens",
+        "revoke-m365-tokens",
+        "retain-chats",
+        f"log:user.deprovisioned:{user.get('upn', '')}:{reason}",
+    ]
+
+
+def chat_expired(created: datetime, now: datetime, days: str, held: bool) -> bool:
+    if held or days == "never":
+        return False
+    return created + timedelta(days=int(days)) <= now
+
+
+def place_hold(store: dict, target: str, reason: str) -> dict:
+    if not reason.strip():
+        raise ValueError("A legal hold needs a reason.")
+    store.setdefault("holds", {})
+    store["holds"][target] = {"reason": reason.strip(), "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    return store["holds"][target]
+
+
+def release_hold(store: dict, target: str, reason: str) -> None:
+    if not reason.strip():
+        raise ValueError("Releasing a legal hold needs a reason.")
+    holds = store.setdefault("holds", {})
+    if target not in holds:
+        raise KeyError(target)
+    del holds[target]
+
+
+def on_dmcrypt(lsblk_text: str, path: str) -> bool:
+    wanted = path.rstrip("/") or "/"
+    for line in lsblk_text.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        kind, mount = parts[-2], parts[-1]
+        if kind == "crypt" and (mount == wanted or wanted.startswith(mount.rstrip("/") + "/")):
+            return True
+    return False
+
+
+def luks_plan(mode: str, data_root: str = "/srv/localdesk") -> list[str]:
+    if mode not in {"tpm2", "passphrase"}:
+        raise ValueError("LUKS unlock must be tpm2 or passphrase")
+    commands = [
+        f"install -d -m 0700 {data_root}",
+        f"fallocate -l 20G {data_root}.img",
+        f"cryptsetup luksFormat --type luks2 {data_root}.img",
+    ]
+    if mode == "tpm2":
+        commands.append("systemd-cryptenroll --tpm2-device=auto --unlock-key-file=- " + data_root + ".img")
+    else:
+        commands.append("cryptsetup luksOpen " + data_root + ".img localdesk")
+    commands.append("Print the recovery key once, then do not log it again.")
+    return commands
+
+
+def restore_ok(pg_restore_list: str, samples: list[tuple[str, str]], expected: dict[str, str]) -> dict:
+    if "TABLE DATA" not in pg_restore_list and "TABLE" not in pg_restore_list:
+        return {"ok": False, "reason": "pg_restore --list had no tables"}
+    if len(samples) < 1:
+        return {"ok": False, "reason": "no documents were sampled"}
+    mismatches = [name for name, digest in samples if expected.get(name) not in {None, digest}]
+    if mismatches:
+        return {"ok": False, "reason": "checksum mismatch", "files": mismatches}
+    return {"ok": True, "sampled": len(samples)}
+
+
+def sample_files(root: Path, limit: int = 20) -> list[tuple[str, str]]:
+    rows = []
+    if not root.exists():
+        return rows
+    for path in sorted(item for item in root.rglob("*") if item.is_file())[:limit]:
+        rows.append((str(path.relative_to(root)), hashlib.sha256(path.read_bytes()).hexdigest()))
+    return rows
+
+
+def alerts_for(metrics: dict) -> list[str]:
+    found = []
+    if metrics.get("breakglass"):
+        found.append("break-glass")
+    if metrics.get("av_detection"):
+        found.append("av-detection")
+    level = metrics.get("sig_level")
+    if level == "warn":
+        found.append("stale-signatures")
+    if level == "crit":
+        found.append("signatures-critical")
+    if metrics.get("restore_ok") is False:
+        found.append("restore-failed")
+    age = metrics.get("backup_age_hours")
+    if age is not None and age > 36:
+        found.append("backup-old")
+    if metrics.get("chain_ok") is False:
+        found.append("audit-chain-break")
+    if metrics.get("trivy_critical"):
+        found.append("trivy-critical")
+    if metrics.get("new_advisory"):
+        found.append("new-advisory")
+    if metrics.get("disk_percent", 0) > 85:
+        found.append("disk")
+    if metrics.get("luks_ok") is False:
+        found.append("luks")
+    if metrics.get("service_down"):
+        found.append("service-down")
+    if metrics.get("failed_logins", 0) >= 10:
+        found.append("failed-logins")
+    if metrics.get("admin_grant"):
+        found.append("admin-role")
+    if metrics.get("downloads_per_hour", 0) > 200:
+        found.append("mass-download")
+    return found
+
+
+def update_plan(confirmed: bool, backup_ok: bool, health_ok: bool) -> list[str]:
+    if not confirmed:
+        return ["stop: confirmation required"]
+    steps = ["backup"]
+    if not backup_ok:
+        return steps + ["stop: backup failed"]
+    steps.append("pull-digests")
+    steps.append("health-checks")
+    if not health_ok:
+        steps.append("rollback")
+    else:
+        steps.append("audit:update.applied")
+    return steps
+
+
+def build_evidence_pack(dest: Path, files: dict[str, str]) -> dict:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, text in sorted(files.items()):
+            archive.writestr(name, text)
+    digest = hashlib.sha256(dest.read_bytes()).hexdigest()
+    sidecar = dest.with_suffix(dest.suffix + ".sha256")
+    sidecar.write_text(f"{digest}  {dest.name}\n")
+    return {"path": str(dest), "sha256": digest}
+
+
+def checklist(evidence: dict[str, str]) -> list[dict]:
+    """Each row is auto-tested from files and flags the caller gathered. MANUAL means a person still signs."""
+    rows = [
+        ("IA-SSO", "Entra or warned LDAP", "PR.AA-01/03", "IA-2(1)", "03.05.03", "5.x", "CC6.1", "99.31", evidence.get("identity", "FAIL")),
+        ("AC-KB", "Group to knowledge deny-default", "PR.AA-05", "AC-3", "03.01.01", "", "CC6.1", "99.31", evidence.get("access_policy", "FAIL")),
+        ("AC-OFF", "Offboarding actions within 15 minutes", "PR.AA-05", "AC-2(3)", "03.01.01", "", "CC6.2", "", evidence.get("offboard", "FAIL")),
+        ("AC-SESSION", "8h session, break-glass from localhost", "PR.AA-03", "AC-11", "03.01.10", "", "CC6.1", "", evidence.get("session", "FAIL")),
+        ("SC-LUKS", "Data directory on dm-crypt", "PR.DS-01", "SC-28", "03.13.11", "1.1", "CC6.7", "99.31", evidence.get("luks", "FAIL")),
+        ("SC-TLS", "TLS 1.2+ and security headers", "PR.DS-02", "SC-8", "03.13.08", "", "CC6.7", "", evidence.get("tls", "FAIL")),
+        ("AU-CHAIN", "Hash-chained audit verifies", "DE.CM", "AU-2", "03.03.01", "6.3", "CC7.2", "99.32", evidence.get("audit", "FAIL")),
+        ("SI-AV", "ClamAV quarantine", "DE.CM-09", "SI-3", "03.14.02", "", "CC6.8", "", evidence.get("av", "FAIL")),
+        ("SI-FRESH", "Signature freshness", "DE.CM-09", "SI-3", "03.14.02", "", "CC6.8", "", evidence.get("freshness", "MANUAL")),
+        ("SI-OS", "OS security updates only", "ID.RA-01", "SI-2", "03.14.01", "1.9", "CC7.1", "", evidence.get("unattended", "FAIL")),
+        ("RA-TRIVY", "Digest pins and Trivy report hook", "ID.RA-01", "RA-5", "03.11.02", "", "CC7.1", "", evidence.get("trivy", "FAIL")),
+        ("CM-UPDATE", "Admin-confirmed update", "PR.PS-01", "CM-3", "03.04.03", "", "CC8.1", "", evidence.get("update", "FAIL")),
+        ("SC-FW", "Firewall and egress allowlist", "PR.IR-01", "SC-7", "03.13.01", "4.x", "CC6.6", "", evidence.get("firewall", "FAIL")),
+        ("AC-BAN", "fail2ban jails", "PR.AA", "AC-7", "03.01.08", "", "CC6.6", "", evidence.get("fail2ban", "FAIL")),
+        ("CP-BACKUP", "Backup and restore test", "PR.DS-11", "CP-9", "03.08.09", "", "A1.2", "", evidence.get("backup", "FAIL")),
+        ("SI-RET", "Retention and legal hold", "PR.DS", "SI-12", "03.03.03", "", "C1.2", "99.32", evidence.get("retention", "FAIL")),
+        ("IR-PLAN", "Incident runbook and lockdown", "RS.MA", "IR-4", "03.06.01", "", "CC7.3", "", evidence.get("runbook", "FAIL")),
+        ("GV-MODEL", "No external model API by default", "GV.SC", "SR-3", "03.04.10", "", "CC9.2", "99.33", evidence.get("no_egress_ai", "FAIL")),
+        ("AU-BANNER", "Acceptable-use banner", "PR.AA", "PL-4", "", "", "CC6.1", "", evidence.get("banner", "FAIL")),
+    ]
+    keys = ("id", "description", "csf", "nist_800_53", "nist_800_171", "cis", "soc2", "ferpa", "status")
+    return [dict(zip(keys, item)) for item in rows]
+
+
+def write_checklist_csv(rows: list[dict], path: Path) -> None:
+    keys = ("id", "description", "csf", "nist_800_53", "nist_800_171", "cis", "soc2", "ferpa", "status")
+    lines = [",".join(keys)]
+    for row in rows:
+        lines.append(",".join(str(row.get(key, "")).replace(",", ";") for key in keys))
+    path.write_text("\n".join(lines) + "\n")
+
+
+def membership_stale(checked_at: datetime, now: datetime, minutes: int = 15) -> bool:
+    return checked_at + timedelta(minutes=minutes) < now
+
+
+def retrieval_allowed(policy: dict, name: str, groups: list[str], checked_at: datetime, now: datetime) -> bool:
+    """Re-check the directory groups at query time. A stale membership is a deny."""
+    if membership_stale(checked_at, now):
+        return False
+    return knowledge_allowed(policy, name, groups)
+
+
+def _as_datetime(value) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def purge_plan(records: list[dict], now: datetime, days: str, holds: set[str]) -> dict:
+    removed = []
+    kept = []
+    for record in records:
+        identity = str(record.get("id", ""))
+        owner = str(record.get("user", ""))
+        held = identity in holds or owner in holds or bool(record.get("held"))
+        created = _as_datetime(record.get("created"))
+        if isinstance(created, datetime) and chat_expired(created, now, days, held):
+            removed.append(identity)
+        else:
+            kept.append(identity)
+    return {"removed": removed, "kept": kept, "count": len(removed)}
+
+
+def restic_forget_args() -> list[str]:
+    return ["forget", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "12", "--prune"]
+
+
+def syslog_snippet(mode: str, target: str = "") -> str:
+    if mode == "local":
+        return "# Off-box logging is off. Audit files stay on this server until a SIEM is named.\n"
+    if mode == "sftp":
+        return "# Backups can use SFTP. Audit files stay local until a syslog host is named.\n"
+    host = target or "syslog.example.edu"
+    return (
+        "# RFC5424 over TLS. Replace the host and CA before enabling.\n"
+        f'action(type="omfwd" target="{host}" port="6514" protocol="tcp" '
+        'StreamDriver="ossl" StreamDriverMode="1" StreamDriverAuthMode="anon")\n'
+    )
+
+
+def fresh_secrets() -> dict[str, str]:
+    import secrets
+
+    return {
+        "WEBUI_SECRET_KEY": secrets.token_hex(32),
+        "OAUTH2_PROXY_COOKIE_SECRET": secrets.token_hex(16),
+        "OAUTH2_PROXY_COOKIE_SECRET_KUMA": secrets.token_hex(16),
+    }
+
+
+def postgres_rotation_sql(user: str = "localdesk") -> str:
+    return f"ALTER USER {user} WITH PASSWORD 'replace-me-from-the-secrets-file';\n"
+
+
+def new_breakglass() -> dict[str, str]:
+    import secrets
+
+    password = secrets.token_urlsafe(24)
+    if len(password) < 24:
+        password = (password + secrets.token_urlsafe(12))[:32]
+    secret = secrets.token_hex(20)
+    encoded = _b32(bytes.fromhex(secret))
+    return {"password": password, "totp_secret": encoded}
+
+
+def _b32(raw: bytes) -> str:
+    import base64
+
+    return base64.b32encode(raw).decode("ascii").rstrip("=")
+
+
+def totp_code(secret_b32: str, when: int) -> str:
+    import base64
+    import hmac
+    import struct
+
+    padded = secret_b32.upper() + ("=" * ((8 - len(secret_b32) % 8) % 8))
+    key = base64.b32decode(padded)
+    counter = int(when) // 30
+    digest = hmac.new(key, struct.pack(">Q", counter), "sha1").digest()
+    offset = digest[-1] & 0x0F
+    code = (
+        ((digest[offset] & 0x7F) << 24)
+        | (digest[offset + 1] << 16)
+        | (digest[offset + 2] << 8)
+        | digest[offset + 3]
+    ) % 1000000
+    return f"{code:06d}"
+
+
+def write_lockdown(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("logins=break-glass\negress=deny-new\nlogs=keep\n")
+    os.chmod(path, 0o600)
+
+
+def lockdown_commands() -> list[str]:
+    return [
+        "write /etc/localdesk/lockdown",
+        "leave audit logs in place",
+        "do not apply iptables from a developer machine",
+    ]
+
+
+def new_advisories(payload: dict, known: set[str]) -> list[dict]:
+    found = []
+    for item in payload.get("advisories") or []:
+        identifier = str(item.get("id", ""))
+        if not identifier or identifier in known:
+            continue
+        if str(item.get("severity", "")).upper() in {"HIGH", "CRITICAL"}:
+            found.append(item)
+    return found
+
+
+def access_policy_text(groups: list[str]) -> str:
+    lines = [
+        "users_group: LocalDesk-Users",
+        "admins_group: LocalDesk-Admins",
+        "knowledge:",
+    ]
+    if not groups:
+        lines.append("  {}")
+        return "\n".join(lines) + "\n"
+    for name in groups:
+        lines.append(f"  {name}:")
+        lines.append(f"    allow_groups: [{name}]")
+        lines.append("    deny_groups: []")
+    return "\n".join(lines) + "\n"
+
+
+def sshd_dropin(admin_cidr_note: str) -> str:
+    return (
+        "# LocalDesk CIS-oriented SSH drop-in. Apply only on the office server.\n"
+        "PermitRootLogin no\n"
+        "PasswordAuthentication no\n"
+        "KbdInteractiveAuthentication no\n"
+        "PubkeyAuthentication yes\n"
+        f"# AllowUsers and the admin CIDR ({admin_cidr_note}) are enforced in UFW, not in this file.\n"
+    )

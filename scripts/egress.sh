@@ -13,6 +13,8 @@ fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 allow="${LOCALDESK_EGRESS_ALLOWLIST:-${ROOT}/supply/egress-allowlist.txt}"
+updates="${LOCALDESK_EGRESS_UPDATES:-${ROOT}/supply/egress-updates.txt}"
+flag="${LOCALDESK_EGRESS_UPDATES_FLAG:-/etc/localdesk/egress-updates-open}"
 extra="/etc/localdesk/egress-extra.txt"
 if ! command -v iptables >/dev/null 2>&1; then
   echo "iptables is not installed, so the egress allowlist was not applied." >&2
@@ -44,21 +46,25 @@ allow_one() {
   done
 }
 
-while IFS= read -r line; do
-  line="${line%%#*}"
-  line="${line#"${line%%[![:space:]]*}"}"
-  line="${line%"${line##*[![:space:]]}"}"
-  [[ -z "${line}" ]] && continue
-  allow_one "${line}"
-done < "${allow}"
-if [[ -f "${extra}" ]]; then
+read_list() {
+  local file="$1"
+  local line
+  [[ -f "${file}" ]] || return 0
   while IFS= read -r line; do
     line="${line%%#*}"
     line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
     [[ -z "${line}" ]] && continue
     allow_one "${line}"
-  done < "${extra}"
+  done < "${file}"
+}
+
+read_list "${allow}"
+if [[ -f "${flag}" ]]; then
+  echo "Registry and model hosts are open for this admin update."
+  read_list "${updates}"
 fi
+read_list "${extra}"
 
 iptables -A LOCALDESK-EGRESS -j DROP
 echo "Container egress is limited to the allowlist."

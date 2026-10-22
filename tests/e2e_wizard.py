@@ -82,6 +82,8 @@ def main() -> None:
         page.click("#step-groups [data-next]")
         page.click("#step-m365 [data-next]")
         page.click("#step-addons [data-next]")
+        page.wait_for_selector("#step-security", state="visible")
+        page.click("#step-security [data-next]")
         page.wait_for_selector("#review")
         if "Example University" not in page.locator("#review").inner_text():
             raise SystemExit("Review did not show the organization")

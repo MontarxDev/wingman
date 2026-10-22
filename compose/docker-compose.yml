@@ -2,6 +2,8 @@ name: localdesk
 
 # Only Caddy is on the office network. Admin UIs stay on 127.0.0.1.
 # private and sandbox have no route out. egress is filtered by the host allowlist.
+# Registries and Hugging Face are allowed only while /etc/localdesk/egress-updates-open exists.
+# Docling has no standing egress. ClamAV is the Ubuntu package, not a container.
 # Image names come from VERSIONS and include a digest. No Docker socket is mounted.
 
 networks:
@@ -22,7 +24,6 @@ volumes:
   n8n:
   searxng:
   hf-cache:
-  clamav:
   kuma:
 
 x-lockdown: &lockdown
@@ -176,13 +177,21 @@ services:
       LOCALDESK_INGEST_STATE: /state/ingested.json
       LOCALDESK_WEBUI_INTERNAL: http://open-webui:8080
       CLAMD_HOST: ${CLAMD_HOST}
+      CLAMD_SOCKET: ${CLAMD_SOCKET:-/run/clamav/clamd.ctl}
       CLAMD_REQUIRED: ${CLAMD_REQUIRED}
-      LOCALDESK_MAX_UPLOAD_BYTES: ${LOCALDESK_MAX_UPLOAD_BYTES:-20971520}
+      LOCALDESK_MAX_UPLOAD_BYTES: ${LOCALDESK_MAX_UPLOAD_BYTES:-104857600}
+      LOCALDESK_QUARANTINE: /quarantine
+      LOCALDESK_AUDIT_DIR: /audit
       PYTHONPATH: /opt/localdesk
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ${LOCALDESK_INSTALL_DIR}:/opt/localdesk:ro
-      - ${LOCALDESK_SHARED_DIR}:/shared:ro
+      - ${LOCALDESK_SHARED_DIR}:/shared
       - ${LOCALDESK_STATE_DIR}/ingest:/state
+      - /srv/localdesk/quarantine:/quarantine
+      - /srv/localdesk/audit:/audit
+      - /run/clamav:/run/clamav:ro
     tmpfs:
       - /tmp
       - /run
@@ -205,15 +214,16 @@ services:
       DOCLING_SERVE_ENABLE_UI: "0"
       DOCLING_SERVE_API_KEY: ${DOCLING_API_KEY}
       DOCLING_SERVE_MAX_NUM_PAGES: "100"
-      DOCLING_SERVE_MAX_FILE_SIZE: "20971520"
+      DOCLING_SERVE_MAX_FILE_SIZE: "104857600"
       DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT: "600"
       HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_HUB_OFFLINE: "1"
     tmpfs:
       - /tmp:size=2g
       - /run
     mem_limit: 4g
     pids_limit: 256
-    networks: [private, egress]
+    networks: [private]
 
   code-runner:
     <<: *lockdown
@@ -364,22 +374,6 @@ services:
     pids_limit: 64
     networks: [web]
 
-  clamav:
-    <<: *lockdown
-    profiles: ["clamav"]
-    image: ${CLAMAV_IMAGE}
-    restart: unless-stopped
-    env_file:
-      - ./telemetry.env
-    volumes:
-      - clamav:/var/lib/clamav
-    tmpfs:
-      - /tmp
-      - /run
-    mem_limit: 2g
-    pids_limit: 128
-    networks: [private, egress]
-
   ms365:
     <<: *lockdown
     profiles: ["m365"]
@@ -419,6 +413,7 @@ services:
       - ./telemetry.env
     environment:
       HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
       VLLM_NO_USAGE_STATS: "1"
       VLLM_API_KEY: ${VLLM_API_KEY:-localdesk}
     command:

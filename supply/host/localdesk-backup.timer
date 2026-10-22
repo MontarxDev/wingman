@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly encrypted backup
+
+[Timer]
+Unit=localdesk-job@backup.service
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

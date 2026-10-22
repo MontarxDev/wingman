@@ -11,8 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import socket
-import struct
 import sys
 import time
 from pathlib import Path
@@ -20,6 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.access import group_grants, is_public_grant, public_grants
+from lib.security.malware import IngestBlocked, clam_scan, gate, interpret_clam
 from lib.webui import WebUI, WebUIError
 
 SHARED = Path(os.environ.get("LOCALDESK_SHARED", "/shared"))
@@ -105,49 +104,8 @@ def ensure_knowledge(client: WebUI, group: dict) -> dict:
     return created
 
 
-def interpret_clam(reply: str) -> str:
-    text = reply.strip()
-    if text.endswith("OK"):
-        return "ok"
-    if text.endswith("FOUND"):
-        return "infected"
-    raise RuntimeError(f"ClamAV reply was not understood: {text}")
-
-
-def clam_scan(path: Path) -> str:
-    """Scan a dropped file before Docling sees it. Fail closed when a scanner is required."""
-    host = os.environ.get("CLAMD_HOST", "").strip()
-    required = os.environ.get("CLAMD_REQUIRED", "1") == "1"
-    if not host:
-        if required:
-            raise RuntimeError("ClamAV is required, but CLAMD_HOST is empty.")
-        return "skipped"
-    limit = int(os.environ.get("LOCALDESK_MAX_UPLOAD_BYTES", str(20 * 1024 * 1024)))
-    payload = path.read_bytes()
-    if len(payload) > limit:
-        raise RuntimeError(f"{path.name} is larger than the {limit} byte limit.")
-    port = int(os.environ.get("CLAMD_PORT", "3310"))
-    with socket.create_connection((host, port), timeout=60) as sock:
-        sock.sendall(b"zINSTREAM\0")
-        view = memoryview(payload)
-        offset = 0
-        chunk = 1024 * 64
-        while offset < len(view):
-            piece = view[offset : offset + chunk]
-            sock.sendall(struct.pack("!I", len(piece)) + piece.tobytes())
-            offset += chunk
-        sock.sendall(struct.pack("!I", 0))
-        reply = b""
-        while b"\0" not in reply:
-            block = sock.recv(4096)
-            if not block:
-                break
-            reply += block
-    return interpret_clam(reply.split(b"\0", 1)[0].decode("utf-8", "replace"))
-
-
 def ingest_file(client: WebUI, knowledge_id: str, path: Path) -> None:
-    verdict = clam_scan(path)
+    verdict = gate(path)
     if verdict == "infected":
         raise RuntimeError(f"{path.name} was blocked by the virus scan and was not sent to Docling.")
     uploaded = client.upload_file(path)
@@ -173,7 +131,7 @@ def scan_once(client: WebUI, state: dict) -> None:
                 continue
             try:
                 ingest_file(client, knowledge["id"], file_path)
-            except (WebUIError, RuntimeError, TimeoutError) as exc:
+            except (WebUIError, RuntimeError, TimeoutError, IngestBlocked) as exc:
                 print(f"ingest: {key} failed: {exc}", flush=True)
                 continue
             state["files"][key] = digest

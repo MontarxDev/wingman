@@ -102,11 +102,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"topics": as_dicts()})
             return
         if path == "/api/security":
+            from lib.security.malware import signature_status
+
             report = STATE_DIR / "security-report.json"
             if report.exists():
-                self._json(200, json.loads(report.read_text()))
+                payload = json.loads(report.read_text())
             else:
-                self._json(200, {"scanned_at": "", "images": [], "note": "No scan yet. Run sudo localdesk security."})
+                payload = {"scanned_at": "", "images": [], "note": "No scan yet. Run sudo localdesk security."}
+            payload["signatures"] = signature_status()
+            self._json(200, payload)
             return
         if path == "/api/progress":
             with self.server.state.lock:
@@ -241,7 +245,12 @@ def parse_credentials(path: Path) -> dict[str, str]:
 
 
 def _announce(url: str, code: str) -> None:
-    message = f"LocalDesk setup\n  Open {url}\n  Setup code: {code}\n  The code is also in {STATE_DIR / 'setup-code'}\n"
+    message = (
+        f"LocalDesk setup\n  Open {url}\n  Setup code: {code}\n"
+        "  The wizard listens on localhost only.\n"
+        "  From another computer, forward that port to 127.0.0.1 with SSH.\n"
+        f"  The code is also in {STATE_DIR / 'setup-code'}\n"
+    )
     print(message, flush=True)
     url_path = STATE_DIR / "setup-url"
     url_path.write_text(url + "\n")
@@ -296,7 +305,7 @@ def serve(mode: str = "setup", host: str | None = None, port: int | None = None)
     code = _setup_code(mode)
     if not code:
         raise SystemExit("No admin password is available for settings.")
-    address = host or ("0.0.0.0" if mode == "setup" else "127.0.0.1")
+    address = host or "127.0.0.1"
     try:
         server = WizardServer((address, port), WizardState(mode, code))
     except OSError as exc:
@@ -305,8 +314,7 @@ def serve(mode: str = "setup", host: str | None = None, port: int | None = None)
             "That port is already in use. Stop the other program, or set LOCALDESK_SETUP_PORT "
             "to a free port and run sudo localdesk setup again."
         ) from exc
-    ip = setup.lan_ip() if mode == "setup" else "127.0.0.1"
-    url = f"http://{ip}:{port}/{'setup' if mode == 'setup' else 'settings'}"
+    url = f"http://{address}:{port}/{'setup' if mode == 'setup' else 'settings'}"
     if mode == "setup":
         _announce(url, code)
     else:

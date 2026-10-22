@@ -1,0 +1,10 @@
+[Unit]
+Description=ClamAV signature freshness
+
+[Timer]
+Unit=localdesk-job@freshness.service
+OnCalendar=*:0/30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

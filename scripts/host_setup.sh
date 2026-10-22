@@ -139,11 +139,21 @@ else
   ufw allow from 10.0.0.0/8 to any port 22 proto tcp
   ufw allow from 172.16.0.0/12 to any port 22 proto tcp
   ufw allow from 192.168.0.0/16 to any port 22 proto tcp
-  ufw allow 80/tcp
-  ufw allow 443/tcp
-  ufw allow "${setup_port}/tcp" comment "localdesk-setup"
+  ufw deny 3310/tcp comment "clamd-local-only" || true
+  tls_source="${LOCALDESK_TLS_SOURCE:-acme}"
+  if [[ "${tls_source}" == "acme" ]]; then
+    ufw allow 80/tcp
+    ufw allow 443/tcp
+  else
+    ufw allow from 10.0.0.0/8 to any port 80 proto tcp
+    ufw allow from 172.16.0.0/12 to any port 80 proto tcp
+    ufw allow from 192.168.0.0/16 to any port 80 proto tcp
+    ufw allow from 10.0.0.0/8 to any port 443 proto tcp
+    ufw allow from 172.16.0.0/12 to any port 443 proto tcp
+    ufw allow from 192.168.0.0/16 to any port 443 proto tcp
+  fi
   ufw --force enable
-  echo "Firewall allows SSH, HTTP, and HTTPS."
+  echo "Firewall allows SSH, HTTP, and HTTPS. Wizard port ${setup_port} stays on localhost."
 fi
 
 if ! getent group localdesk >/dev/null; then
@@ -151,9 +161,17 @@ if ! getent group localdesk >/dev/null; then
 fi
 install -d -m 2770 -o root -g localdesk /srv/localdesk/shared /srv/localdesk/backups /etc/localdesk /etc/localdesk/ingest
 chmod 750 /etc/localdesk
+install -d -m 0700 /srv/localdesk/quarantine /srv/localdesk/audit /srv/localdesk/evidence /etc/localdesk/secrets
+chmod 0700 /srv/localdesk/quarantine /srv/localdesk/audit /srv/localdesk/evidence /etc/localdesk/secrets
 if [[ "${LOCALDESK_SKIP_SUPPLY:-}" != "1" ]]; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get install -y unattended-upgrades auditd fail2ban bzip2
+  apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam
+  install -D -m 0644 "$(dirname "$0")/../supply/host/clamav/freshclam.conf" /etc/clamav/freshclam.conf
+  if [[ -f /etc/clamav/clamd.conf ]] && ! grep -q '^TCPSocket ' /etc/clamav/clamd.conf; then
+    printf '\nTCPSocket 3310\nTCPAddr 127.0.0.1\n' >> /etc/clamav/clamd.conf
+  fi
+  systemctl enable --now clamav-freshclam || true
+  systemctl enable --now clamav-daemon || true
   install -D -m 0644 "$(dirname "$0")/../supply/host/apt/52localdesk-unattended" /etc/apt/apt.conf.d/52localdesk-unattended
   printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
   install -D -m 0644 "$(dirname "$0")/../supply/host/audit/localdesk.rules" /etc/audit/rules.d/localdesk.rules
@@ -168,8 +186,13 @@ if [[ "${LOCALDESK_SKIP_SUPPLY:-}" != "1" ]]; then
     install -m 0644 "$(dirname "$0")/../supply/host/localdesk-security.timer" /etc/systemd/system/localdesk-security.timer
     install -m 0644 "$(dirname "$0")/../supply/host/localdesk-egress.service" /etc/systemd/system/localdesk-egress.service
     install -m 0644 "$(dirname "$0")/../supply/host/localdesk-egress.timer" /etc/systemd/system/localdesk-egress.timer
+    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-job@.service" /etc/systemd/system/localdesk-job@.service
+    for timer in freshness identity retention restore advisory backup reboot; do
+      install -m 0644 "$(dirname "$0")/../supply/host/localdesk-${timer}.timer" "/etc/systemd/system/localdesk-${timer}.timer"
+    done
     systemctl daemon-reload
     systemctl enable --now localdesk-security.timer localdesk-egress.timer || true
+    systemctl enable --now localdesk-freshness.timer localdesk-identity.timer localdesk-retention.timer localdesk-restore.timer localdesk-advisory.timer localdesk-backup.timer localdesk-reboot.timer || true
   fi
 fi
 

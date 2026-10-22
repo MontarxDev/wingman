@@ -1,21 +1,7 @@
-# Hostnames a container may reach. Everything else is denied.
-# SearXNG is off until you add the search sites you accept, one per line.
-registry-1.docker.io
-auth.docker.io
-production.cloudflare.docker.com
-ghcr.io
-pkg-containers.githubusercontent.com
-quay.io
-ollama.com
-registry.ollama.ai
-huggingface.co
-cdn-lfs.huggingface.co
-cas-bridge.xethub.hf.co
-github.com
-objects.githubusercontent.com
-codeload.github.com
-pypi.org
-files.pythonhosted.org
+# Standing egress. Registries and model hosts are in egress-updates.txt
+# and are included only while /etc/localdesk/egress-updates-open exists.
+# SearXNG stays blocked until you add the search sites you accept, one per line,
+# in /etc/localdesk/egress-extra.txt.
 login.microsoftonline.com
 graph.microsoft.com
 database.clamav.net
@@ -23,5 +9,3 @@ db.local.clamav.net
 acme-v02.api.letsencrypt.org
 archive.ubuntu.com
 security.ubuntu.com
-download.docker.com
-nvidia.github.io

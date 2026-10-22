@@ -175,6 +175,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "WEBUI_ADMIN_NAME": answers.get("admin_name") or "Break-glass admin",
             "ENABLE_SIGNUP": "false",
             "ENABLE_LOGIN_FORM": "true",
+            "JWT_EXPIRES_IN": "8h",
             "ENABLE_PASSWORD_AUTH": "true",
             "ENABLE_PASSWORD_CHANGE_FORM": "true",
             "DEFAULT_USER_ROLE": "user",
@@ -209,7 +210,9 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS": "false",
             "ENABLE_OAUTH_ID_TOKEN_COOKIE": "false",
             "OAUTH_MERGE_ACCOUNTS_BY_EMAIL": "false",
-            "ENABLE_OAUTH_ROLE_MANAGEMENT": "false",
+            "ENABLE_OAUTH_ROLE_MANAGEMENT": "true",
+            "OAUTH_ROLES_CLAIM": "groups",
+            "OAUTH_ADMIN_ROLES": "LocalDesk-Admins",
             "AUDIT_LOG_LEVEL": "METADATA",
             "ENABLE_AUDIT_STDOUT": "true",
             "ENABLE_AUDIT_LOGS_FILE": "true",
@@ -240,9 +243,22 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "VLLM_API_KEY": "localdesk",
             "VLLM_REVISION": answers.get("vllm_revision") or "b25037543e9394b818fdfca67ab2a00ecc7dd641",
             "VLLM_NO_USAGE_STATS": "1",
-            "CLAMD_HOST": "" if answers.get("e2e") else "clamav",
+            "CLAMD_HOST": "" if answers.get("e2e") else "host.docker.internal",
+            "CLAMD_SOCKET": "" if answers.get("e2e") else "/run/clamav/clamd.ctl",
             "CLAMD_REQUIRED": "0" if answers.get("e2e") else "1",
-            "LOCALDESK_MAX_UPLOAD_BYTES": "20971520",
+            "LOCALDESK_MAX_UPLOAD_BYTES": "104857600",
+            "LOCALDESK_AUDIT_DIR": "/srv/localdesk/audit",
+            "LOCALDESK_QUARANTINE": "/srv/localdesk/quarantine",
+            "LOCALDESK_AUP": "1",
+            "LOCALDESK_LUKS_UNLOCK": answers.get("luks_unlock") or "tpm2",
+            "LOCALDESK_OFFBOX": answers.get("offbox") or "local",
+            "LOCALDESK_CONTENT_LOGGING": answers.get("content_logging") or "off",
+            "LOCALDESK_CHAT_RETENTION_DAYS": str(answers.get("chat_retention_days") or "365"),
+            "LOCALDESK_AUDIT_RETENTION_YEARS": str(answers.get("audit_retention_years") or "6"),
+            "LOCALDESK_ALERT_CHANNEL": answers.get("alert_channel") or "dashboard",
+            "LOCALDESK_AUTO_REBOOT": answers.get("auto_reboot") or "off",
+            "LOCALDESK_TLS_SOURCE": answers.get("tls_source") or "acme",
+            "HF_HUB_OFFLINE": "1",
             "LOCALDESK_RERANKER_REVISION": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e" if reranker else "",
             "RAG_FULL_CONTEXT": _flag(bool(answers.get("e2e") or small_model)),
             "VECTOR_DB": "pgvector",
@@ -364,13 +380,14 @@ def render_caddy(env: dict[str, str]) -> str:
     security = """
 	encode gzip
 	request_body {
-		max_size 20MB
+		max_size 100MB
 	}
 	header {
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
-		Content-Security-Policy "frame-ancestors 'none'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; object-src 'none'"
 		-Server
 	}
 	log {
@@ -380,6 +397,34 @@ def render_caddy(env: dict[str, str]) -> str:
 		}
 	}
 """
+    breakglass = ""
+    if env.get("LOCALDESK_SSO") == "true":
+        breakglass = """
+	@breakglass {
+		path /api/v1/auths/signin /api/v1/auths/signin/* /auth /auth/*
+		not remote_ip 127.0.0.1/32 ::1/128
+	}
+	respond @breakglass "Break-glass sign-in is only available from this server." 403
+"""
+    tls = ""
+    if env.get("LOCALDESK_TLS_SOURCE") == "company":
+        tls = """
+	tls /etc/localdesk/tls/cert.pem /etc/localdesk/tls/key.pem {
+		protocols tls1.2 tls1.3
+	}
+"""
+    elif env.get("LOCALDESK_TLS_SOURCE") == "internal":
+        tls = """
+	tls internal {
+		protocols tls1.2 tls1.3
+	}
+"""
+    elif domain:
+        tls = """
+	tls {
+		protocols tls1.2 tls1.3
+	}
+"""
     if domain:
         email = env.get("WEBUI_ADMIN_EMAIL", "admin@localhost")
         return f"""{{
@@ -387,12 +432,13 @@ def render_caddy(env: dict[str, str]) -> str:
 	admin off
 	servers {{
 		max_header_size 16kb
+		protocols h1 h2
 	}}
 }}
 
 {domain} {{
-{security}	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
-{m365}	reverse_proxy open-webui:8080
+{security}{tls}	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+{breakglass}{m365}	reverse_proxy open-webui:8080
 }}
 """
     return f"""{{
@@ -404,7 +450,7 @@ def render_caddy(env: dict[str, str]) -> str:
 }}
 
 :80 {{
-{security}{m365}	reverse_proxy open-webui:8080
+{security}{breakglass}{m365}	reverse_proxy open-webui:8080
 }}
 """
 

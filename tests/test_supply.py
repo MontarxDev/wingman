@@ -104,7 +104,8 @@ class SupplyTests(unittest.TestCase):
 
     def test_default_profiles_add_the_scanners(self):
         profiles = profiles_for({"CONTENT_EXTRACTION_ENGINE": "docling", "LOCALDESK_E2E": "0", "LOCALDESK_ENGINE": "ollama"})
-        self.assertIn("clamav", profiles)
+        self.assertNotIn("clamav", profiles)
+        self.assertIn("docling", profiles)
         self.assertIn("kuma", profiles)
         skipped = profiles_for({"CONTENT_EXTRACTION_ENGINE": "docling", "LOCALDESK_E2E": "1", "LOCALDESK_ENGINE": "ollama"})
         self.assertNotIn("clamav", skipped)
@@ -139,6 +140,7 @@ class SupplyTests(unittest.TestCase):
         os.environ["CLAMD_HOST"] = "127.0.0.1"
         os.environ["CLAMD_PORT"] = str(port)
         os.environ["CLAMD_REQUIRED"] = "1"
+        os.environ["LOCALDESK_CLAMSCAN"] = "socket"
         os.environ.pop("LOCALDESK_MAX_UPLOAD_BYTES", None)
         try:
             self.assertEqual(clam_scan(path), "ok")
@@ -146,6 +148,7 @@ class SupplyTests(unittest.TestCase):
             os.environ.pop("CLAMD_HOST", None)
             os.environ.pop("CLAMD_PORT", None)
             os.environ.pop("CLAMD_REQUIRED", None)
+            os.environ.pop("LOCALDESK_CLAMSCAN", None)
             thread.join(timeout=2)
             server.close()
             path.unlink(missing_ok=True)

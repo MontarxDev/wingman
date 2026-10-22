@@ -70,7 +70,10 @@ def update_briefing(lock: dict | None = None) -> str:
         "Type yes to back up and apply these versions.",
         "",
     ]
+    lines.append("ClamAV runs from the Ubuntu packages. Its container image is not started.")
     for row in lock["images"]:
+        if row.get("enabled") is False:
+            continue
         lines.append(f"- {row['id']}: {row['reference']}")
         if row.get("changelog"):
             lines.append(f"  notes: {row['changelog']}")
@@ -156,6 +159,8 @@ def verify_live_digests(lock: dict | None = None, inspect=None, cosign_run=None)
             raise RuntimeError("docker is required to confirm image digests before an update")
         inspect = _docker_manifest_digest
     for row in lock["images"]:
+        if row.get("enabled") is False:
+            continue
         image, _digest = reference_parts(row["reference"])
         assert_registry_digest(row["reference"], inspect(image))
         if row.get("signature") == "cosign":

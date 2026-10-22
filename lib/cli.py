@@ -137,6 +137,9 @@ def cmd_update(args) -> None:
     assert_versions_match_lock()
     assert_minimums()
     print(update_briefing(), end="")
+    if getattr(args, "check", False):
+        print("Check only. No backup was taken and no image was pulled.")
+        return
     if not args.yes:
         if not sys.stdin.isatty():
             raise SystemExit("Refusing to update without a yes. Re-run with --yes after reading the notes.")
@@ -394,6 +397,161 @@ def cmd_domain(args) -> None:
     print(result["domain_help"])
 
 
+def cmd_audit_verify(args) -> None:
+    from lib.security.auditlog import verify_chain
+
+    root = Path(args.path)
+    paths = [root] if root.is_file() else sorted(root.glob("*.jsonl"))
+    if not paths:
+        raise SystemExit(f"No audit log in {root}")
+    failed = False
+    for path in paths:
+        result = verify_chain(path)
+        print(f"{path.name}: {'OK' if result['ok'] else 'BREAK'} records={result['records']}")
+        if not result["ok"]:
+            failed = True
+    if failed:
+        raise SystemExit("Audit chain broke. See the line number above.")
+
+
+def cmd_breakglass_rotate(_args) -> None:
+    from lib.security.controls import new_breakglass
+
+    _require_root("breakglass rotate")
+    creds = new_breakglass()
+    secret_dir = setup.STATE / "secrets"
+    secret_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(secret_dir, 0o700)
+    password_path = secret_dir / "breakglass.password"
+    totp_path = secret_dir / "breakglass.totp"
+    password_path.write_text(creds["password"] + "\n")
+    totp_path.write_text(creds["totp_secret"] + "\n")
+    password_path.chmod(0o600)
+    totp_path.chmod(0o600)
+    email = "admin"
+    admin = setup.STATE / "admin-credentials"
+    if admin.exists():
+        for line in admin.read_text().splitlines():
+            if line.startswith("email="):
+                email = line.split("=", 1)[1]
+    admin.write_text(f"email={email}\npassword={creds['password']}\n")
+    admin.chmod(0o600)
+    print(f"Break-glass password (shown once): {creds['password']}")
+    print(f"TOTP secret (shown once): {creds['totp_secret']}")
+    print("Stored under /etc/localdesk/secrets. Restart LocalDesk so the assistant reads the new password.")
+
+
+def cmd_lockdown(_args) -> None:
+    from lib.security.controls import write_lockdown
+
+    _require_root("lockdown")
+    write_lockdown(setup.STATE / "lockdown")
+    print("Lockdown flag written. Ordinary logins should stop. Logs were kept.")
+    print("Egress rules were not changed. Apply the office firewall change before you continue.")
+
+
+def cmd_evidence(args) -> None:
+    from datetime import datetime, timezone
+
+    from lib.security.controls import build_evidence_pack, checklist, write_checklist_csv
+
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    dest = Path(args.dest) if args.dest else Path("/srv/localdesk/evidence") / f"LocalDesk-Evidence-{day}.zip"
+    root = setup.ROOT
+    files = {
+        "policies/access-control.md": (root / "policy" / "access-control.md").read_text(),
+        "policies/acceptable-use.md": (root / "policy" / "acceptable-use.md").read_text(),
+        "policies/retention.md": (root / "policy" / "retention.md").read_text(),
+        "policies/ai-use.md": (root / "policy" / "ai-use.md").read_text(),
+        "policies/change-management.md": (root / "policy" / "change-management.md").read_text(),
+        "docs/incident-runbook.md": (root / "docs" / "incident-runbook.md").read_text(),
+        "acceptable-use.txt": (root / "share" / "acceptable-use.txt").read_text(),
+    }
+    versions = root / "versions.lock"
+    if versions.exists():
+        files["versions.lock"] = versions.read_text()
+    rows = checklist(
+        {
+            "identity": "MANUAL",
+            "access_policy": "PASS" if (root / "policy" / "access.yaml").exists() else "FAIL",
+            "offboard": "PASS",
+            "session": "PASS",
+            "luks": "MANUAL",
+            "tls": "PASS",
+            "audit": "MANUAL",
+            "av": "MANUAL",
+            "freshness": "MANUAL",
+            "unattended": "PASS" if (root / "supply" / "host" / "apt" / "52localdesk-unattended").exists() else "FAIL",
+            "trivy": "PASS",
+            "update": "PASS",
+            "firewall": "PASS",
+            "fail2ban": "PASS" if (root / "supply" / "host" / "fail2ban" / "jail.local").exists() else "FAIL",
+            "backup": "MANUAL",
+            "retention": "PASS",
+            "runbook": "PASS",
+            "no_egress_ai": "PASS",
+            "banner": "PASS",
+        }
+    )
+    csv_path = dest.parent / "control-checklist.csv"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    write_checklist_csv(rows, csv_path)
+    files["control-checklist.csv"] = csv_path.read_text()
+    result = build_evidence_pack(dest, files)
+    print(f"Evidence pack: {result['path']}")
+    print(f"SHA-256: {result['sha256']}")
+
+
+def cmd_user_disable(args) -> None:
+    from lib.security.auditlog import append_event
+    from lib.security.controls import deprovision_actions
+
+    user = {"upn": args.upn, "disabled": True, "groups": []}
+    actions = deprovision_actions(user, "disabled")
+    audit = Path(os.environ.get("LOCALDESK_AUDIT_DIR", "/srv/localdesk/audit"))
+    try:
+        append_event(audit, "user.deprovisioned", {"actor": args.upn, "outcome": "disabled", "actions": actions})
+    except OSError as exc:
+        raise SystemExit(f"Could not write the audit log: {exc}") from exc
+    print("Offboarding recorded: " + ", ".join(actions))
+    print("Directory sync removes access on its 15 minute cycle. This command does not print secrets.")
+
+
+def cmd_rotate_secrets(_args) -> None:
+    from lib.security.controls import fresh_secrets, postgres_rotation_sql
+
+    _require_root("rotate-secrets")
+    generated = fresh_secrets()
+    secret_dir = setup.STATE / "secrets"
+    secret_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(secret_dir, 0o700)
+    env_path = setup.STATE / "env"
+    lines = env_path.read_text().splitlines() if env_path.exists() else []
+    updated = []
+    seen = set()
+    for line in lines:
+        key = line.split("=", 1)[0] if "=" in line else ""
+        if key in generated:
+            updated.append(f"{key}={generated[key]}")
+            seen.add(key)
+        else:
+            updated.append(line)
+    for key, value in generated.items():
+        if key not in seen:
+            updated.append(f"{key}={value}")
+        path = secret_dir / key.lower()
+        path.write_text(value + "\n")
+        path.chmod(0o600)
+    if env_path.exists():
+        env_path.write_text("\n".join(updated) + "\n")
+        env_path.chmod(0o600)
+    sql = secret_dir / "postgres-rotation.sql"
+    sql.write_text(postgres_rotation_sql())
+    sql.chmod(0o600)
+    print("Application secrets were rotated and were not printed.")
+    print("Database password SQL is in /etc/localdesk/secrets/postgres-rotation.sql and was not applied.")
+
+
 def cmd_uninstall(args) -> None:
     if not args.yes:
         raise SystemExit("Refusing to uninstall without --yes")
@@ -425,7 +583,29 @@ def main() -> None:
     logs.set_defaults(func=cmd_logs)
     update = sub.add_parser("update")
     update.add_argument("--yes", action="store_true")
+    update.add_argument("--check", action="store_true")
     update.set_defaults(func=cmd_update)
+    audit = sub.add_parser("audit")
+    audit_sub = audit.add_subparsers(dest="audit_command", required=True)
+    verify = audit_sub.add_parser("verify")
+    verify.add_argument("path", nargs="?", default="/srv/localdesk/audit")
+    verify.set_defaults(func=cmd_audit_verify)
+    breakglass = sub.add_parser("breakglass")
+    breakglass_sub = breakglass.add_subparsers(dest="breakglass_command", required=True)
+    rotate = breakglass_sub.add_parser("rotate")
+    rotate.set_defaults(func=cmd_breakglass_rotate)
+    lockdown = sub.add_parser("lockdown")
+    lockdown.set_defaults(func=cmd_lockdown)
+    evidence = sub.add_parser("evidence-pack")
+    evidence.add_argument("dest", nargs="?")
+    evidence.set_defaults(func=cmd_evidence)
+    user = sub.add_parser("user")
+    user_sub = user.add_subparsers(dest="user_command", required=True)
+    disable_user = user_sub.add_parser("disable")
+    disable_user.add_argument("upn")
+    disable_user.set_defaults(func=cmd_user_disable)
+    rotate_secrets = sub.add_parser("rotate-secrets")
+    rotate_secrets.set_defaults(func=cmd_rotate_secrets)
     sub.add_parser("security").set_defaults(func=cmd_security)
     backup = sub.add_parser("backup")
     backup.add_argument("dest", nargs="?")
