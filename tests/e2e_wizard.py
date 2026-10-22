@@ -69,7 +69,6 @@ def main() -> None:
             raise SystemExit(f"Entra test did not report a result: {entra}")
         page.click('input[name="auth"][value="ldap"]')
         page.fill("#ldap-host", "127.0.0.1")
-        page.fill("#ldap-port", "9")
         page.fill("#ldap-bind", "CN=localdesk,DC=example,DC=edu")
         page.fill("#ldap-password", "unused")
         page.fill("#ldap-base", "DC=example,DC=edu")

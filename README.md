@@ -55,8 +55,9 @@ Caddy requests a certificate by itself. Leave ports 80 and 443 open.
 - Docling for office documents, and a code runner with no outbound network
 - A drop folder per group at `/srv/localdesk/shared/<group>`
 - Optional SearXNG, n8n, Microsoft 365 (read-only, each person's own sign-in), and Laya
+- ClamAV in front of document conversion, encrypted restic backups, and Uptime Kuma on localhost
 
-Laya is off unless you enable it. It cannot attach a knowledge base outside the signed-in person's groups.
+n8n and Laya are off unless you enable them. n8n's license is for internal use, not for reselling or hosting it for others. Laya is experimental. It cannot attach a knowledge base outside the signed-in person's groups.
 
 The installer reads the GPU count, VRAM, compute capability, CPU, memory, and free disk, then ranks models that fit. A model is offered only when it can call tools, hold at least a 32k context for document search, and follow instructions well enough to draft a report. Ollama is the GGUF 4-bit default. vLLM (AWQ or GPTQ 4-bit) is the better engine when many people chat at once. Either engine, or both, can be selected in the wizard and changed later without reinstalling or deleting chats:
 
@@ -92,10 +93,13 @@ sudo localdesk group Admissions
 sudo localdesk grant Admissions model
 sudo localdesk enable searxng
 sudo localdesk backup
+sudo localdesk security
 sudo localdesk logs open-webui
 sudo localdesk update
 sudo localdesk uninstall --yes
 ```
+
+`localdesk update` prints the pinned changelog, checks registry digests, asks you to type `yes`, and takes an encrypted backup before it pulls. `localdesk help clamav` (and `restic`, `kuma`, `n8n`, `laya`) explains the optional pieces.
 
 `sudo localdesk sync-groups --map snapshot.json` replaces managed group membership from a JSON object of email to group names. An empty list removes that person from every managed group.
 
@@ -105,7 +109,7 @@ Everyday use is in [docs/USER.md](docs/USER.md). Directory setup, folders, Micro
 
 ```bash
 python3 -m unittest discover -s tests -t . -p 'test_*.py'
-shellcheck install.sh scripts/host_setup.sh bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm
+shellcheck install.sh scripts/host_setup.sh scripts/egress.sh bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm
 bash packaging/build-deb.sh
 sudo bash tests/e2e_deb.sh
 ```

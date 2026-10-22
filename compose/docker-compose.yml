@@ -1,12 +1,17 @@
 name: localdesk
 
-# Internal services have no host port. Only Caddy is on the office network,
-# and n8n stays on 127.0.0.1. Image names come from VERSIONS and include a digest.
+# Only Caddy is on the office network. Admin UIs stay on 127.0.0.1.
+# private and sandbox have no route out. egress is filtered by the host allowlist.
+# Image names come from VERSIONS and include a digest. No Docker socket is mounted.
 
 networks:
   web:
+  private:
+    internal: true
+  egress:
   sandbox:
     internal: true
+  automation:
 
 volumes:
   pgdata:
@@ -17,6 +22,8 @@ volumes:
   n8n:
   searxng:
   hf-cache:
+  clamav:
+  kuma:
 
 x-lockdown: &lockdown
   security_opt:
@@ -43,9 +50,12 @@ services:
       - ${LOCALDESK_STATE_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
+      - ${LOCALDESK_STATE_DIR}/caddy-log:/var/log/caddy
     tmpfs:
       - /tmp
       - /run
+    mem_limit: 256m
+    pids_limit: 128
     networks: [web]
     depends_on:
       - open-webui
@@ -71,7 +81,9 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
-    networks: [web]
+    mem_limit: 1g
+    pids_limit: 128
+    networks: [private]
 
   ollama:
     <<: *lockdown
@@ -87,13 +99,34 @@ services:
     tmpfs:
       - /tmp
       - /run
-    networks: [web]
+    mem_limit: 8g
+    pids_limit: 512
+    networks: [private, egress]
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 15s
       timeout: 10s
       retries: 20
       start_period: 20s
+
+  ollama-proxy:
+    <<: *lockdown
+    image: ${CADDY_IMAGE}
+    restart: unless-stopped
+    environment:
+      # Create, push, and delete are answered here and never reach Ollama.
+      XDG_DATA_HOME: /tmp
+      XDG_CONFIG_HOME: /tmp
+    volumes:
+      - ${LOCALDESK_INSTALL_DIR}/compose/ollama-proxy.Caddyfile:/etc/caddy/Caddyfile:ro
+    tmpfs:
+      - /tmp
+      - /run
+    mem_limit: 128m
+    pids_limit: 64
+    networks: [private]
+    depends_on:
+      - ollama
 
   open-webui:
     <<: *lockdown
@@ -112,12 +145,12 @@ services:
       - /tmp
       - /run
       - /root/.cache
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    mem_limit: 2g
+    pids_limit: 256
     depends_on:
       db:
         condition: service_healthy
-    networks: [web, sandbox]
+    networks: [web, private, sandbox]
     healthcheck:
       test:
         [
@@ -142,6 +175,9 @@ services:
       LOCALDESK_SHARED: /shared
       LOCALDESK_INGEST_STATE: /state/ingested.json
       LOCALDESK_WEBUI_INTERNAL: http://open-webui:8080
+      CLAMD_HOST: ${CLAMD_HOST}
+      CLAMD_REQUIRED: ${CLAMD_REQUIRED}
+      LOCALDESK_MAX_UPLOAD_BYTES: ${LOCALDESK_MAX_UPLOAD_BYTES:-20971520}
       PYTHONPATH: /opt/localdesk
     volumes:
       - ${LOCALDESK_INSTALL_DIR}:/opt/localdesk:ro
@@ -154,7 +190,9 @@ services:
     depends_on:
       open-webui:
         condition: service_healthy
-    networks: [web]
+    mem_limit: 1g
+    pids_limit: 128
+    networks: [private]
 
   docling:
     <<: *lockdown
@@ -166,20 +204,23 @@ services:
     environment:
       DOCLING_SERVE_ENABLE_UI: "0"
       DOCLING_SERVE_API_KEY: ${DOCLING_API_KEY}
+      DOCLING_SERVE_MAX_NUM_PAGES: "100"
+      DOCLING_SERVE_MAX_FILE_SIZE: "20971520"
+      DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT: "600"
+      HF_HUB_DISABLE_TELEMETRY: "1"
     tmpfs:
       - /tmp:size=2g
       - /run
-    networks: [web]
+    mem_limit: 4g
+    pids_limit: 256
+    networks: [private, egress]
 
   code-runner:
     <<: *lockdown
     profiles: ["code"]
-    # The runner writes a workspace, so the root filesystem stays writable.
-    # The base image is still digest-pinned. NET_ADMIN lets it install a
-    # firewall, then the image drops that capability itself.
-    read_only: false
-    cap_add:
-      - NET_ADMIN
+    # gVisor wraps this runner. The root stays read-only; the workspace is a tmpfs.
+    # A new container per calculation would need the Docker socket, which is not mounted.
+    runtime: runsc
     build:
       context: ${LOCALDESK_INSTALL_DIR}/sandbox
       args:
@@ -192,9 +233,14 @@ services:
       OPEN_TERMINAL_API_KEY: ${OPEN_TERMINAL_API_KEY}
       # Empty and set: the image blocks every new outbound connection.
       OPEN_TERMINAL_ALLOWED_DOMAINS: ""
+    tmpfs:
+      - /tmp
+      - /run
+      - /workspace
     networks: [sandbox]
     mem_limit: 2g
-    pids_limit: 256
+    cpus: "1.0"
+    pids_limit: 128
 
   searxng:
     <<: *lockdown
@@ -227,16 +273,112 @@ services:
       N8N_DIAGNOSTICS_ENABLED: "false"
       N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
       N8N_TEMPLATES_ENABLED: "false"
+      N8N_HIRING_BANNER_ENABLED: "false"
+      NODES_EXCLUDE: '["n8n-nodes-base.code","n8n-nodes-base.git","n8n-nodes-base.ssh","n8n-nodes-base.executeCommand"]'
       WEBHOOK_URL: http://127.0.0.1:5678/
-    ports:
-      - "127.0.0.1:5678:5678"
     volumes:
       - n8n:/home/node/.n8n
     tmpfs:
       - /tmp
       - /run
       - /home/node/.cache
+    mem_limit: 1g
+    pids_limit: 256
+    networks: [automation]
+
+  oauth2-proxy:
+    <<: *lockdown
+    profiles: ["n8n"]
+    image: ${OAUTH2_PROXY_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      OAUTH2_PROXY_HTTP_ADDRESS: "0.0.0.0:5678"
+      OAUTH2_PROXY_UPSTREAMS: "http://n8n:5678/"
+      OAUTH2_PROXY_PROVIDER: "oidc"
+      OAUTH2_PROXY_OIDC_ISSUER_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/v2.0"
+      OAUTH2_PROXY_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-localdesk}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_HTPASSWD_FILE: "/etc/oauth2/htpasswd"
+      OAUTH2_PROXY_DISPLAY_HTPASSWD_FORM: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+    ports:
+      - "127.0.0.1:5678:5678"
+    volumes:
+      - ${LOCALDESK_STATE_DIR}/oauth2.htpasswd:/etc/oauth2/htpasswd:ro
+    tmpfs:
+      - /tmp
+      - /run
+    mem_limit: 128m
+    pids_limit: 64
+    networks: [web, automation]
+
+  kuma:
+    <<: *lockdown
+    profiles: ["kuma"]
+    image: ${KUMA_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    volumes:
+      - kuma:/app/data
+    tmpfs:
+      - /tmp
+      - /run
+    mem_limit: 512m
+    pids_limit: 128
     networks: [web]
+
+  oauth2-kuma:
+    <<: *lockdown
+    profiles: ["kuma"]
+    image: ${OAUTH2_PROXY_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      OAUTH2_PROXY_HTTP_ADDRESS: "0.0.0.0:3001"
+      OAUTH2_PROXY_UPSTREAMS: "http://kuma:3001/"
+      OAUTH2_PROXY_PROVIDER: "oidc"
+      OAUTH2_PROXY_OIDC_ISSUER_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/v2.0"
+      OAUTH2_PROXY_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-localdesk}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_HTPASSWD_FILE: "/etc/oauth2/htpasswd"
+      OAUTH2_PROXY_DISPLAY_HTPASSWD_FORM: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - ${LOCALDESK_STATE_DIR}/oauth2.htpasswd:/etc/oauth2/htpasswd:ro
+    tmpfs:
+      - /tmp
+      - /run
+    mem_limit: 128m
+    pids_limit: 64
+    networks: [web]
+
+  clamav:
+    <<: *lockdown
+    profiles: ["clamav"]
+    image: ${CLAMAV_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    volumes:
+      - clamav:/var/lib/clamav
+    tmpfs:
+      - /tmp
+      - /run
+    mem_limit: 2g
+    pids_limit: 128
+    networks: [private, egress]
 
   ms365:
     <<: *lockdown
@@ -264,7 +406,9 @@ services:
     tmpfs:
       - /tmp
       - /run
-    networks: [web]
+    mem_limit: 256m
+    pids_limit: 64
+    networks: [private, egress]
 
   vllm:
     <<: *lockdown
@@ -275,10 +419,15 @@ services:
       - ./telemetry.env
     environment:
       HF_HUB_DISABLE_TELEMETRY: "1"
+      VLLM_NO_USAGE_STATS: "1"
       VLLM_API_KEY: ${VLLM_API_KEY:-localdesk}
     command:
       - --model
       - ${VLLM_MODEL:-Qwen/Qwen2.5-7B-Instruct-AWQ}
+      - --revision
+      - ${VLLM_REVISION:-b25037543e9394b818fdfca67ab2a00ecc7dd641}
+      - --load-format
+      - safetensors
       - --served-model-name
       - ${VLLM_SERVED_NAME:-qwen2.5:7b}
       - --quantization
@@ -297,7 +446,7 @@ services:
       - /tmp
       - /run
     shm_size: 8gb
-    networks: [web]
+    networks: [private, egress]
     deploy:
       resources:
         reservations:

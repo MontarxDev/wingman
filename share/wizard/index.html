@@ -144,6 +144,7 @@
       </select>
       <p class="note" id="model-note"></p>
       <div class="guide" data-guide="model-picker"></div>
+      <div class="guide" data-guide="reranker"></div>
       <ul id="alternatives" class="alts"></ul>
       <h3 class="quiet" id="rejected-title" hidden>Not suggested</h3>
       <ul id="rejected" class="alts"></ul>
@@ -169,7 +170,7 @@
       <fieldset>
         <legend>Directory</legend>
         <label class="check"><input type="radio" name="auth" value="entra" checked> Microsoft Entra ID (work accounts, including AD synced with Entra Connect)</label>
-        <label class="check"><input type="radio" name="auth" value="ldap"> On-premises Active Directory (LDAP or LDAPS)</label>
+        <label class="check"><input type="radio" name="auth" value="ldap"> On-premises Active Directory (LDAPS on port 636)</label>
         <label class="check"><input type="radio" name="auth" value="later"> Not yet — break-glass admin only, connect the directory later</label>
       </fieldset>
       <div id="entra-fields">
@@ -187,9 +188,9 @@
         <div class="guide" data-guide="ldap"></div>
         <div class="row">
           <div><label for="ldap-host">Domain controller</label><input id="ldap-host" spellcheck="false"></div>
-          <div><label for="ldap-port">Port</label><input id="ldap-port" inputmode="numeric" value="636"></div>
+          <div><label for="ldap-port">Port</label><input id="ldap-port" inputmode="numeric" value="636" readonly></div>
         </div>
-        <label class="check"><input id="ldap-tls" type="checkbox" checked> Use LDAPS (TLS on port 636)</label>
+        <label class="check"><input id="ldap-tls" type="checkbox" checked disabled> LDAPS only (TLS on port 636)</label>
         <label for="ldap-bind">Bind DN</label>
         <input id="ldap-bind" spellcheck="false" placeholder="CN=localdesk,OU=Service,DC=example,DC=edu">
         <label for="ldap-password">Bind password</label>
@@ -234,10 +235,14 @@
       <div class="guide" data-guide="code-runner"></div>
       <label class="check"><input id="addon-searxng" type="checkbox"> Private web search (SearXNG). Off for everyone until you grant a group.</label>
       <div class="guide" data-guide="searxng"></div>
-      <label class="check"><input id="addon-n8n" type="checkbox"> Workflows (n8n), bound to this server only, on port 5678 of localhost.</label>
+      <label class="check"><input id="addon-n8n" type="checkbox"> Workflows (n8n). Off by default. The license is for internal use, not for reselling or hosting it for others. An admin password is required on this server only.</label>
       <div class="guide" data-guide="n8n"></div>
-      <label class="check"><input id="addon-laya" type="checkbox"> Laya router. Off by default. It may only pick a knowledge base the person's groups already allow.</label>
+      <label class="check"><input id="addon-laya" type="checkbox"> Laya (experimental). Off by default. It may only pick a knowledge base the person's groups already allow.</label>
       <div class="guide" data-guide="laya"></div>
+      <div class="guide" data-guide="clamav"></div>
+      <div class="guide" data-guide="restic"></div>
+      <div class="guide" data-guide="kuma"></div>
+      <div class="guide" data-guide="updates"></div>
       <p class="note">The code runner is included and has no outbound network. It is admin-only until you grant a group with <code>sudo localdesk grant &lt;group&gt; code</code>.</p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
@@ -246,6 +251,8 @@
       <h2>Review</h2>
       <div class="guide" data-guide="review"></div>
       <dl id="review"></dl>
+      <h3 class="quiet">Security checks</h3>
+      <p class="note" id="security-note">Image scans and advisory notes appear here after the first weekly check.</p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button id="install" type="button">Install</button></div>
     </section>
 
@@ -431,8 +438,8 @@
         entra_client_id: $("entra-client").value.trim(),
         entra_client_secret: $("entra-secret").value,
         ldap_host: $("ldap-host").value.trim(),
-        ldap_port: $("ldap-port").value.trim(),
-        ldap_use_tls: $("ldap-tls").checked,
+        ldap_port: authMode() === "ldap" ? "636" : $("ldap-port").value.trim(),
+        ldap_use_tls: authMode() === "ldap" ? true : $("ldap-tls").checked,
         ldap_bind_dn: $("ldap-bind").value.trim(),
         ldap_bind_password: $("ldap-password").value,
         ldap_search_base: $("ldap-base").value.trim(),
@@ -516,11 +523,7 @@
     document.querySelectorAll('input[name="engine"]').forEach((input) => input.addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; })));
     $("users").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
     $("vision").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
-    $("ldap-tls").addEventListener("change", () => {
-      if ($("ldap-port").value === "636" || $("ldap-port").value === "389") {
-        $("ldap-port").value = $("ldap-tls").checked ? "636" : "389";
-      }
-    });
+    $("ldap-port").value = "636";
 
     $("unlock").addEventListener("click", async () => {
       try {
@@ -529,6 +532,13 @@
         const guide = await api("/api/guide");
         fillGuides(guide.topics);
         applyHardware(state.hardware);
+        const security = await api("/api/security");
+        const securityNote = $("security-note");
+        if (securityNote) {
+          securityNote.textContent = security.scanned_at
+            ? "Last scan " + security.scanned_at + "."
+            : (security.note || "No scan yet.");
+        }
         if (state.answers.org_name) $("org-name").value = state.answers.org_name;
         if (state.answers.admin_email) $("admin-email").value = state.answers.admin_email;
         if (state.answers.groups) $("groups").value = state.answers.groups.join("\n");

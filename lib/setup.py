@@ -76,6 +76,9 @@ def normalize(raw: dict) -> dict:
     if answers.get("m365"):
         addons.append("m365")
     answers["addons"] = sorted(set(addons))
+    if answers.get("auth") == "ldap":
+        answers["ldap_use_tls"] = True
+        answers["ldap_port"] = "636"
     if answers.get("e2e"):
         answers["engine"] = "ollama"
     elif answers.get("engine"):
@@ -222,6 +225,9 @@ def prepare_host(answers: dict, log=log_print) -> None:
         env["LOCALDESK_SKIP_FIREWALL"] = "1"
     if answers.get("skip_gpu") or answers.get("e2e"):
         env["LOCALDESK_SKIP_GPU"] = "1"
+    if answers.get("e2e"):
+        env["LOCALDESK_SKIP_SUPPLY"] = "1"
+        env["LOCALDESK_SKIP_EGRESS"] = "1"
     env["LOCALDESK_SETUP_PORT"] = str(setup_port())
     _run(["bash", str(ROOT / "scripts" / "host_setup.sh")], log, env=env)
 
@@ -233,6 +239,8 @@ def profiles_for(env: dict) -> list[str]:
         selected.append("docling")
     if not e2e:
         selected.append("code")
+        selected.append("clamav")
+        selected.append("kuma")
     for addon in env.get("LOCALDESK_ADDONS", "").split(","):
         if addon and addon != "vllm" and not (e2e and addon == "laya"):
             selected.append(addon)
@@ -260,9 +268,26 @@ def _compose(env: dict, log, *args: str, extra_profiles: tuple[str, ...] = (), c
 def _write_gpu_override(info: dict) -> None:
     path = STATE / "gpu.yml"
     if info["gpu_vram_gb"] > 0 and shutil.which("nvidia-smi"):
-        path.write_text("services:\n  ollama:\n    gpus: all\n")
+        # GPU devices are reserved for the inference containers only.
+        path.write_text("services:\n  ollama:\n    gpus: all\n  vllm:\n    gpus: all\n")
     elif path.exists():
         path.unlink()
+
+
+def _write_htpasswd(env: dict) -> None:
+    password = env.get("WEBUI_ADMIN_PASSWORD") or ""
+    email = env.get("WEBUI_ADMIN_EMAIL") or "admin"
+    completed = subprocess.run(
+        ["openssl", "passwd", "-apr1", "-stdin"],
+        input=password.encode(),
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0 or not completed.stdout.strip():
+        raise RuntimeError("Could not hash the admin password for the local admin gate.")
+    path = STATE / "oauth2.htpasswd"
+    path.write_text(f"{email}:{completed.stdout.decode().strip()}\n")
+    path.chmod(0o600)
 
 
 def assert_groups_private(answers: dict, env: dict) -> None:
@@ -316,6 +341,10 @@ def apply(raw: dict, log=log_print) -> dict:
     env_path.write_text(format_env(env))
     env_path.chmod(0o600)
     (STATE / "Caddyfile").write_text(render_caddy(env))
+    log_dir = STATE / "caddy-log"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(log_dir, 0o755)
+    _write_htpasswd(env)
     (STATE / "admin-credentials").write_text(
         f"email={env['WEBUI_ADMIN_EMAIL']}\npassword={env['WEBUI_ADMIN_PASSWORD']}\n"
     )
@@ -329,6 +358,11 @@ def apply(raw: dict, log=log_print) -> dict:
         _ensure_laya(env, log)
     log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
     _compose(env, log, "up", "-d", "--remove-orphans")
+    if answers.get("e2e") or answers.get("skip_firewall"):
+        log("Leaving container egress unchanged for this run.")
+    else:
+        log("Limiting container egress to the allowlist.")
+        _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
     engine = env.get("LOCALDESK_ENGINE", "ollama")
     if engine == "ollama":
         # The vLLM container is stopped, not removed, and its weight cache stays.

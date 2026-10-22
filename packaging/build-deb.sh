@@ -41,5 +41,16 @@ Description: Private local AI server
 EOF
 
 mkdir -p "${ROOT}/dist"
-dpkg-deb --root-owner-group --build "${PKG}" "${ROOT}/dist/localdesk_${VERSION}_${ARCH}.deb"
-echo "Built ${ROOT}/dist/localdesk_${VERSION}_${ARCH}.deb"
+DEB="${ROOT}/dist/localdesk_${VERSION}_${ARCH}.deb"
+dpkg-deb --root-owner-group --build "${PKG}" "${DEB}"
+(
+  cd "${ROOT}/dist"
+  sha256sum "localdesk_${VERSION}_${ARCH}.deb" > SHA256SUMS
+)
+if command -v syft >/dev/null 2>&1; then
+  syft "file:${DEB}" -o "spdx-json=${ROOT}/dist/sbom.spdx.json"
+fi
+if [[ -n "${LOCALDESK_GPG_FINGERPRINT:-}" ]]; then
+  gpg --batch --yes --local-user "${LOCALDESK_GPG_FINGERPRINT}" --detach-sign --armor --output "${DEB}.asc" "${DEB}"
+fi
+echo "Built ${DEB}"

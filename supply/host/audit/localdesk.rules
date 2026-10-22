@@ -1,0 +1,4 @@
+# Who changed LocalDesk config and who wrote a shared file.
+-w /etc/localdesk/ -p wa -k localdesk-config
+-w /srv/localdesk/shared/ -p wa -k localdesk-files
+-w /usr/bin/localdesk -p x -k localdesk-cli

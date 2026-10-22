@@ -1,7 +1,8 @@
-# Pinned upstream images. Each digest is the registry manifest list.
-# Docker checks the digest on pull. localdesk update does not float to :latest.
+# Pinned upstream images. Each digest is the registry manifest list, checked 2026-10-22.
+# Docker checks the digest on pull. localdesk update refuses a tag whose registry digest moved.
+# Minimums: Open WebUI >=0.11.1, Ollama >=0.40.8, vLLM >=0.18, n8n >=2.41.4, ms-365-mcp-server >=0.137.
 OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.12.3-slim@sha256:5adfb0355bbe4a5860c0ba9482cc0b40f573de3749a21a64cf4789391a14fffc
-OLLAMA_IMAGE=ollama/ollama:0.40.7@sha256:2e6cc92ffa43b4b1a2e70e315407e00ac97ec125afc71277d73c7efe01c4f31b
+OLLAMA_IMAGE=ollama/ollama:0.40.8@sha256:2b8eecdb85aa6ea67c381c8ecffec04b2658496cf2821a8f88b0485bdff198e8
 POSTGRES_IMAGE=pgvector/pgvector:0.8.7-pg16@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
 CADDY_IMAGE=caddy:2.11.7@sha256:3095ad245c353e3bdb27a38f22a095c1cfa9e295ab21c0214c3e72b0e2960525
 DOCLING_IMAGE=quay.io/docling-project/docling-serve-cpu:v1.37.0@sha256:6eda9c524992147c1b0b06a1a9be4894bd68b1f43c86d92c32f996c4c60d18a3
@@ -11,6 +12,9 @@ SEARXNG_IMAGE=searxng/searxng:2026.10.19-81371861f@sha256:5ed0323b5f5f8701264ef6
 N8N_IMAGE=n8nio/n8n:2.44.5@sha256:bcb4e4917141f4a5249c8eadf2776d347f4c2ede75adfbbc82064826af9a8ead
 MS365_IMAGE=ghcr.io/softeria/ms-365-mcp-server:0.170.2@sha256:0e063c40f809448c184d55597db2b7a879a14d279f11c9cde881e411fbe056ec
 VLLM_IMAGE=vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+CLAMAV_IMAGE=clamav/clamav:1.5.4@sha256:e19130cdebaeacc71fa46eab3ed6f69941f2f22aa5e08d55e9197f8edf43ce5e
+KUMA_IMAGE=louislam/uptime-kuma:2.5.6@sha256:9912da7d7d9b6ddc0c2d904beb84d24689c1ed9c33b81419eb9008663a92a329
+OAUTH2_PROXY_IMAGE=quay.io/oauth2-proxy/oauth2-proxy:v7.15.5@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916
 # Laya is cloned from this commit (release 0.4.13) only when the add-on is enabled.
 # The Python base for that build is digest-pinned. The checkout must match LAYA_REF.
 LAYA_GIT=https://github.com/NandhaKishorM/laya.git

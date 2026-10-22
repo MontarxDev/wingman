@@ -37,6 +37,11 @@ REQUIRED = (
     "n8n",
     "domain",
     "review",
+    "clamav",
+    "restic",
+    "kuma",
+    "reranker",
+    "updates",
 )
 
 
@@ -78,6 +83,11 @@ class GuideTests(unittest.TestCase):
         self.assertIn("off by default", _blob("searxng"))
         self.assertIn("leave the building", _blob("searxng"))
         self.assertIn("127.0.0.1", _blob("n8n"))
+        self.assertIn("license", _blob("n8n"))
+        self.assertIn("experimental", _blob("laya"))
+        self.assertIn("before", _blob("clamav"))
+        self.assertIn("encrypted", _blob("restic"))
+        self.assertIn("127.0.0.1", _blob("kuma"))
         sign_in = _blob("sign-in")
         self.assertIn("entra", sign_in)
         self.assertIn("active directory", sign_in)

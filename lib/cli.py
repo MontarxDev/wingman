@@ -63,8 +63,9 @@ def prompt_answers() -> dict:
         answers["entra_client_secret"] = _ask(tty, "Entra client secret", secret=True)
     if answers["auth"] == "ldap":
         answers["ldap_host"] = _ask(tty, "LDAP host")
-        answers["ldap_port"] = _ask(tty, "LDAP port", "636")
-        answers["ldap_use_tls"] = _ask(tty, "LDAPS? yes or no", "yes")
+        answers["ldap_port"] = "636"
+        answers["ldap_use_tls"] = True
+        print("Directory connections use LDAPS on port 636.")
         answers["ldap_bind_dn"] = _ask(tty, "Bind DN")
         answers["ldap_bind_password"] = _ask(tty, "Bind password", secret=True)
         answers["ldap_search_base"] = _ask(tty, "Search base")
@@ -114,6 +115,11 @@ def _compose(*args: str) -> None:
 
 def cmd_status(_args) -> None:
     _compose("ps")
+    report = setup.STATE / "security-report.json"
+    if report.exists():
+        print(report.read_text())
+    else:
+        print("No security scan yet. Run: sudo localdesk security")
 
 
 def cmd_logs(args) -> None:
@@ -125,24 +131,51 @@ def cmd_logs(args) -> None:
     _compose(*command)
 
 
-def cmd_update(_args) -> None:
+def cmd_update(args) -> None:
+    from lib.supply import assert_minimums, assert_versions_match_lock, confirm_update, update_briefing, verify_live_digests
+
+    assert_versions_match_lock()
+    assert_minimums()
+    print(update_briefing(), end="")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise SystemExit("Refusing to update without a yes. Re-run with --yes after reading the notes.")
+        answer = input("Back up and apply this pinned update? Type yes: ")
+        if not confirm_update(answer):
+            raise SystemExit("Update cancelled. Nothing was changed.")
+    verify_live_digests()
+    cmd_backup(argparse.Namespace(dest=None))
     _compose("pull")
     _compose("up", "-d")
-    print("Updated to the pinned versions in VERSIONS.")
+    print("Updated to the pinned versions in VERSIONS. Containers were not floated to latest.")
 
 
 def cmd_backup(args) -> None:
+    from lib.supply import restic_backup
+
     target = Path(args.dest or "/srv/localdesk/backups") / "manual"
     target.mkdir(parents=True, exist_ok=True)
     dump = target / "postgres.sql"
-    subprocess.run(
-        ["docker", "compose", "--env-file", str(setup.STATE / "env"), "-f", str(setup.COMPOSE), "exec", "-T", "db", "pg_dump", "-U", "localdesk", "localdesk"],
-        check=True,
-        cwd=setup.ROOT / "compose",
-        stdout=dump.open("w"),
-    )
+    with dump.open("w") as handle:
+        subprocess.run(
+            ["docker", "compose", "--env-file", str(setup.STATE / "env"), "-f", str(setup.COMPOSE), "exec", "-T", "db", "pg_dump", "-U", "localdesk", "localdesk"],
+            check=True,
+            cwd=setup.ROOT / "compose",
+            stdout=handle,
+        )
     os.chmod(dump, 0o600)
-    print(f"Backup written to {dump}")
+    env = parse_env((setup.STATE / "env").read_text())
+    repository = Path("/srv/localdesk/restic")
+    restic_backup([dump, Path("/srv/localdesk/shared"), setup.STATE], repository, env.get("RESTIC_PASSWORD", ""))
+    print(f"Encrypted backup stored in {repository}. The password was not printed.")
+
+
+def cmd_security(_args) -> None:
+    script = setup.ROOT / "scripts" / "security_scan.py"
+    subprocess.run([sys.executable, str(script)], check=True)
+    report = setup.STATE / "security-report.json"
+    if report.exists():
+        print(report.read_text())
 
 
 def cmd_restore(args) -> None:
@@ -390,7 +423,10 @@ def main() -> None:
     logs.add_argument("service", nargs="?")
     logs.add_argument("-f", "--follow", action="store_true")
     logs.set_defaults(func=cmd_logs)
-    sub.add_parser("update").set_defaults(func=cmd_update)
+    update = sub.add_parser("update")
+    update.add_argument("--yes", action="store_true")
+    update.set_defaults(func=cmd_update)
+    sub.add_parser("security").set_defaults(func=cmd_security)
     backup = sub.add_parser("backup")
     backup.add_argument("dest", nargs="?")
     backup.set_defaults(func=cmd_backup)

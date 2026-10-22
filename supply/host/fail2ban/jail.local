@@ -1,0 +1,15 @@
+[sshd]
+enabled = true
+maxretry = 5
+findtime = 10m
+bantime = 1h
+
+[localdesk-caddy]
+enabled = true
+port = http,https
+filter = localdesk-caddy
+logpath = /var/log/caddy/access.log
+maxretry = 10
+findtime = 10m
+bantime = 1h
+backend = auto

@@ -1,0 +1,14 @@
+// Operating-system security updates only. Never the container engine.
+Unattended-Upgrade::Allowed-Origins {
+    "${distro_id}:${distro_codename}-security";
+};
+Unattended-Upgrade::Package-Blacklist {
+    "docker-ce";
+    "docker-ce-cli";
+    "containerd.io";
+    "docker-buildx-plugin";
+    "docker-compose-plugin";
+    "nvidia-container-toolkit";
+    "nvidia-container-toolkit-base";
+};
+Unattended-Upgrade::Automatic-Reboot "false";

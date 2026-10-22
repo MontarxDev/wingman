@@ -54,7 +54,20 @@ class HardeningTests(unittest.TestCase):
         self.assertIn("cap_drop:", text)
         self.assertIn("- ALL", text)
         self.assertGreaterEqual(text.count("./telemetry.env"), 11)
-        self.assertEqual(published_ports(text), ["80:80", "443:443", "127.0.0.1:5678:5678"])
+        self.assertEqual(
+            published_ports(text),
+            ["80:80", "443:443", "127.0.0.1:5678:5678", "127.0.0.1:3001:3001"],
+        )
+        self.assertIn("runtime: runsc", text)
+        self.assertIn("internal: true", text)
+        self.assertNotIn("docker.sock", text)
+        self.assertNotIn("trust-remote-code", text)
+        self.assertNotIn("trust_remote_code", text)
+        self.assertIn("--load-format", text)
+        self.assertIn("safetensors", text)
+        self.assertIn("--api-key", text)
+        self.assertIn("NODES_EXCLUDE", text)
+        self.assertIn("/api/create", (ROOT / "compose" / "ollama-proxy.Caddyfile").read_text())
         self.assertNotIn("8787", text)
         self.assertNotIn("5173", text)
         self.assertNotIn("8790", text)

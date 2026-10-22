@@ -20,6 +20,8 @@ SECRET_KEYS = (
     "LDAP_BIND_PASSWORD",
     "LAYA_API_KEY",
     "MS365_CLIENT_SECRET",
+    "RESTIC_PASSWORD",
+    "OAUTH2_PROXY_COOKIE_SECRET",
 )
 
 MS365_SCOPES = "Mail.Read Calendars.Read Files.Read User.Read"
@@ -194,7 +196,12 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "USER_PERMISSIONS_FEATURES_WEB_SEARCH": "false",
             "USER_PERMISSIONS_FEATURES_IMAGE_GENERATION": "false",
             "USER_PERMISSIONS_FEATURES_CODE_INTERPRETER": "false",
+            "USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS": "false",
+            "USER_PERMISSIONS_WORKSPACE_MODELS_ACCESS": "false",
+            "USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS": "false",
+            "USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS": "false",
             "ENABLE_IMAGE_GENERATION": "false",
+            "ENABLE_RAG_WEB_LOADER": "false",
             "ENABLE_DIRECT_CONNECTIONS": "false",
             "ENABLE_DIRECT_INTEGRATIONS": "false",
             "BYPASS_MODEL_ACCESS_CONTROL": "false",
@@ -213,7 +220,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "ENABLE_TAGS_GENERATION": "false",
             "ENABLE_FOLLOW_UP_GENERATION": "false",
             "ENABLE_OLLAMA_API": _flag(chat_ollama),
-            "OLLAMA_BASE_URL": "http://ollama:11434",
+            "OLLAMA_BASE_URL": "http://ollama-proxy:11434",
             "OLLAMA_NO_CLOUD": "1",
             "ENABLE_OPENAI_API": _flag(chat_vllm),
             "OPENAI_API_BASE_URL": "http://vllm:8000/v1" if chat_vllm else "",
@@ -222,7 +229,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "OPENAI_API_KEYS": "localdesk" if chat_vllm else "",
             "RAG_EMBEDDING_ENGINE": "ollama",
             "RAG_EMBEDDING_MODEL": embed,
-            "RAG_OLLAMA_BASE_URL": "http://ollama:11434",
+            "RAG_OLLAMA_BASE_URL": "http://ollama-proxy:11434",
             "RAG_RERANKING_MODEL": reranker,
             "ENABLE_RAG_HYBRID_SEARCH": _flag(hybrid),
             "VLLM_MODEL": answers.get("vllm_model") or "",
@@ -231,6 +238,12 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "VLLM_TENSOR_PARALLEL": str(int(answers.get("tensor_parallel") or 1)),
             "VLLM_SERVED_NAME": answers.get("vllm_served_name") or model,
             "VLLM_API_KEY": "localdesk",
+            "VLLM_REVISION": answers.get("vllm_revision") or "b25037543e9394b818fdfca67ab2a00ecc7dd641",
+            "VLLM_NO_USAGE_STATS": "1",
+            "CLAMD_HOST": "" if answers.get("e2e") else "clamav",
+            "CLAMD_REQUIRED": "0" if answers.get("e2e") else "1",
+            "LOCALDESK_MAX_UPLOAD_BYTES": "20971520",
+            "LOCALDESK_RERANKER_REVISION": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e" if reranker else "",
             "RAG_FULL_CONTEXT": _flag(bool(answers.get("e2e") or small_model)),
             "VECTOR_DB": "pgvector",
             "PGVECTOR_CREATE_EXTENSION": "true",
@@ -267,16 +280,14 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
         f"https://login.microsoftonline.com/{tenant}/v2.0/.well-known/openid-configuration" if auth == "entra" and tenant else ""
     )
 
-    use_tls = str(answers.get("ldap_use_tls", "true" if auth == "ldap" else "false")).lower() in {"1", "true", "yes"}
+    use_tls = auth == "ldap"
     env["ENABLE_LDAP"] = _flag(auth == "ldap")
     env["ENABLE_LDAP_GROUP_MANAGEMENT"] = _flag(auth == "ldap")
     env["ENABLE_LDAP_GROUP_CREATION"] = _flag(auth == "ldap")
     env["LDAP_SERVER_LABEL"] = "Active Directory"
     env["LDAP_SERVER_HOST"] = answers.get("ldap_host", "") if auth == "ldap" else ""
-    env["LDAP_SERVER_PORT"] = (
-        str(answers.get("ldap_port") or ("636" if use_tls else "389")) if auth == "ldap" else "389"
-    )
-    env["LDAP_USE_TLS"] = _flag(auth == "ldap" and use_tls)
+    env["LDAP_SERVER_PORT"] = "636" if auth == "ldap" else "389"
+    env["LDAP_USE_TLS"] = _flag(use_tls)
     env["LDAP_VALIDATE_CERT"] = _flag(auth == "ldap" and use_tls and bool(answers.get("ldap_ca_cert")))
     env["LDAP_CA_CERT_FILE"] = answers.get("ldap_ca_cert", "") if auth == "ldap" else ""
     env["LDAP_APP_DN"] = answers.get("ldap_bind_dn", "") if auth == "ldap" else ""
@@ -350,21 +361,50 @@ def render_caddy(env: dict[str, str]) -> str:
 		reverse_proxy ms365:3000
 	}
 """
+    security = """
+	encode gzip
+	request_body {
+		max_size 20MB
+	}
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Content-Security-Policy "frame-ancestors 'none'"
+		-Server
+	}
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 10mb
+			roll_keep 3
+		}
+	}
+"""
     if domain:
         email = env.get("WEBUI_ADMIN_EMAIL", "admin@localhost")
         return f"""{{
 	email {email}
 	admin off
+	servers {{
+		max_header_size 16kb
+	}}
 }}
 
 {domain} {{
-	encode gzip
+{security}	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 {m365}	reverse_proxy open-webui:8080
 }}
 """
-    return f""":80 {{
-	encode gzip
-{m365}	reverse_proxy open-webui:8080
+    return f"""{{
+	admin off
+	auto_https off
+	servers {{
+		max_header_size 16kb
+	}}
+}}
+
+:80 {{
+{security}{m365}	reverse_proxy open-webui:8080
 }}
 """
 

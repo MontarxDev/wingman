@@ -1,0 +1,6 @@
+# Pinned host tools. name, sha256, url, kind. Verified 2026-10-22. No latest tags.
+trivy c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0 https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz tar.gz
+cosign 424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa https://github.com/sigstore/cosign/releases/download/v3.1.4/cosign-linux-amd64 binary
+syft bb65249542db5fedeeb4d3f9b018b75e7264dbfbbb10486f044581a92f90490d https://github.com/anchore/syft/releases/download/v1.55.0/syft_1.55.0_linux_amd64.tar.gz tar.gz
+restic f415415624dcc452f2a02b8c33641791a8c6d6d3b65bbb3543fcf9a25151585c https://github.com/restic/restic/releases/download/v0.19.1/restic_0.19.1_linux_amd64.bz2 bz2
+gvisor 180dd277f657c1478f09490e8a9a595f7378257510b43d1d3694a769aef9ed02 https://github.com/google/gvisor/releases/download/release-20261012.0/gvisor-x86_64.tar.bz2 tar.bz2

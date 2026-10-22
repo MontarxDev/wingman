@@ -12,15 +12,25 @@ jobs:
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Shellcheck
-        run: shellcheck install.sh scripts/host_setup.sh bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm
+        run: shellcheck install.sh scripts/host_setup.sh scripts/egress.sh bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm
       - name: Unit tests
         run: python3 -m unittest discover -s tests -t . -p 'test_*.py'
+      - name: Install syft
+        run: |
+          curl -fsSL -o /tmp/syft.tar.gz https://github.com/anchore/syft/releases/download/v1.55.0/syft_1.55.0_linux_amd64.tar.gz
+          echo "bb65249542db5fedeeb4d3f9b018b75e7264dbfbbb10486f044581a92f90490d  /tmp/syft.tar.gz" | sha256sum -c
+          sudo tar -C /usr/local/bin -xzf /tmp/syft.tar.gz syft
       - name: Build the Debian package
         run: bash packaging/build-deb.sh
       - uses: actions/upload-artifact@v4
         with:
           name: localdesk-deb
-          path: dist/localdesk_*_amd64.deb
+          if-no-files-found: warn
+          path: |
+            dist/localdesk_*_amd64.deb
+            dist/SHA256SUMS
+            dist/sbom.spdx.json
+            dist/*.asc
 
   e2e:
     runs-on: ubuntu-24.04

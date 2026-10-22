@@ -25,6 +25,32 @@ VRAM_FRACTION = 0.90
 CPU_RAM_FRACTION = 0.65
 DISK_MARGIN_GB = 2.0
 TARGET_CONTEXT = 32768
+ALLOWED_VLLM_ORGS = ("Qwen/", "meta-llama/", "hugging-quants/", "BAAI/")
+# Hugging Face commit ids checked on 2026-10-22. safetensors only. No remote code.
+VLLM_REVISIONS = {
+    "Qwen/Qwen2.5-0.5B-Instruct-AWQ": "db09cd27ead7fee40cdee309693cf83601b9c899",
+    "Qwen/Qwen2.5-1.5B-Instruct-AWQ": "3ecffa0ceb27851800f45519bab9c457a04405e1",
+    "Qwen/Qwen2.5-3B-Instruct-AWQ": "3559b226e8ce77211e2c1bd7ddfb7686fec4d6dd",
+    "Qwen/Qwen2.5-7B-Instruct-AWQ": "b25037543e9394b818fdfca67ab2a00ecc7dd641",
+    "Qwen/Qwen2.5-14B-Instruct-AWQ": "539535859b135b0244c91f3e59816150c8056698",
+    "Qwen/Qwen2.5-32B-Instruct-AWQ": "5c7cb76a268fc6cfbb9c4777eb24ba6e27f9ee6c",
+    "Qwen/Qwen2.5-72B-Instruct-AWQ": "698703eae6604af048a3d2f509995dc302088217",
+    "hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4": "db1f81ad4b8c7e39777509fac66c652eb0a52f91",
+    "hugging-quants/Meta-Llama-3.1-70B-Instruct-AWQ-INT4": "2123003760781134cfc31124aa6560a45b491fdf",
+    "Qwen/Qwen2.5-VL-7B-Instruct-AWQ": "536a35794df8831aa814970ee8f89eff577e7718",
+    "BAAI/bge-reranker-v2-m3": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+}
+
+
+def vllm_revision(repo: str) -> str:
+    if not repo:
+        raise ValueError("vLLM needs a model from an allowed publisher.")
+    if not any(repo.startswith(prefix) for prefix in ALLOWED_VLLM_ORGS):
+        raise ValueError(f"{repo} is not from an allowed publisher.")
+    revision = VLLM_REVISIONS.get(repo, "")
+    if not revision:
+        raise ValueError(f"{repo} has no pinned Hugging Face revision.")
+    return revision
 
 CONCURRENCY_NOTE = (
     "Ollama runs GGUF 4-bit models (Q4_K_M and the library default) and is the "
@@ -599,6 +625,7 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
         "engine": selected_engine,
         "ollama_model": friendly if chosen.get("ollama_tag") else "",
         "vllm_model": chosen.get("vllm_repo") or "",
+        "vllm_revision": "",
         "vllm_quant": chosen.get("vllm_quant") or "awq",
         "vllm_served_name": vllm_served,
         "tensor_parallel": int(chosen.get("tensor_parallel") or len(hardware.pool) or 1),
@@ -610,6 +637,11 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
         "vision": vision,
         "model_why": chosen.get("why") or "",
     }
+    repo = plan["vllm_model"]
+    if selected_engine in {"vllm", "both"}:
+        plan["vllm_revision"] = vllm_revision(repo)
+    elif repo in VLLM_REVISIONS:
+        plan["vllm_revision"] = VLLM_REVISIONS[repo]
     if warning:
         plan["model_warning"] = warning
     return plan

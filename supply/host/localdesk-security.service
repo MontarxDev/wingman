@@ -1,0 +1,8 @@
+[Unit]
+Description=LocalDesk image scan and advisory check
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/localdesk/scripts/security_scan.py
+Nice=10

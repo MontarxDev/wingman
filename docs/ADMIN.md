@@ -66,11 +66,10 @@ Local password signup stays off. The break-glass form remains so you can still g
 
 ## On-premises Active Directory
 
-Choose LDAP in the wizard when accounts are not in Entra.
+Choose LDAP in the wizard when accounts are not in Entra. The installer forces LDAPS: port 636 and TLS stay on. Plain LDAP on port 389 is not offered.
 
-- LDAPS: host is the domain controller, port 636, TLS checked. Put the directory CA in `/etc/localdesk/ldap-ca.crt` if you want the certificate checked.
-- Plain LDAP: port 389, TLS unchecked. Prefer LDAPS on a network you do not fully trust.
-- Bind DN is a service account that can read users and `memberOf`. The password is not passed on the command line; the test writes it to a root-only temporary file and deletes it.
+- Host is the domain controller. Put the directory CA in `/etc/localdesk/ldap-ca.crt` if you want the certificate checked.
+- Bind DN is a read-only service account that can read users and `memberOf`. The password is not passed on the command line; the test writes it to a root-only temporary file and deletes it.
 - Search base is the OU that contains staff, for example `OU=Staff,DC=example,DC=edu`.
 - The username attribute is `sAMAccountName`, mail is `mail`, and groups come from `memberOf`. LocalDesk uses the CN in that DN as the group name.
 
@@ -90,15 +89,18 @@ Register the redirect against `https://<your hostname>/m365` as the public URL s
 
 1. Create a DNS A record from the hostname to the server's LAN or public IP.
 2. Run `sudo localdesk domain assistant.example.edu`.
-3. Open ports 80 and 443. The installer allows OpenSSH, 80, and 443 with ufw unless `LOCALDESK_SKIP_FIREWALL=1` is set. Port 8790 (or `LOCALDESK_SETUP_PORT`) is allowed only while the wizard is running, then removed. Open WebUI itself is not published on 5173, 8787, or 8790; Caddy is the only public HTTP listener, on 80 and 443.
+3. Open ports 80 and 443. The installer denies other inbound traffic with ufw. SSH is allowed only from private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). Port 80 stays open so Caddy can answer the certificate challenge and redirect to HTTPS; it is not a second application port. Port 8790 (or `LOCALDESK_SETUP_PORT`) is allowed only while the wizard is running, then removed. Open WebUI itself is not published on 5173, 8787, or 8790. Set `LOCALDESK_SKIP_FIREWALL=1` to leave ufw alone.
 4. Caddy obtains a certificate. Update the Entra redirect URI to `https://assistant.example.edu/oauth/microsoft/callback`.
 
 ## Add-ons
 
-- SearXNG is private web search. The feature stays off for users until a group is granted `search`.
-- n8n listens on `127.0.0.1:5678` only. Telemetry and the template gallery are off.
-- Laya is a router, off by default. Enabling it clones a pinned commit and builds it. If Laya is unsure, or names a knowledge base the person's groups do not include, nothing is attached.
-- The code runner is on the internal Docker network and the upstream image is started with an empty outbound allow-list. It has no published port and no Docker socket. It is not started in the automated CPU test, to keep that run small.
+- SearXNG is private web search and is off by default. Queries still leave the building. The feature stays off for users until a group is granted `search`. Search-engine hosts are not on the egress allowlist; add them in `/etc/localdesk/egress-extra.txt` if you enable it.
+- n8n is off by default. Its Sustainable Use License allows internal business use and does not allow reselling n8n or hosting it for other organizations. The editor is on `127.0.0.1:5678` only, behind a password prompt. Code, Git, SSH, and shell nodes are disabled. Telemetry, version notifications, and the template gallery are off. It is not on the database or model network.
+- Laya is experimental and off by default. Enabling it clones a pinned commit and builds it. If Laya is unsure, or names a knowledge base the person's groups do not include, nothing is attached.
+- ClamAV scans every dropped file before Docling or Open WebUI sees it. An infected or unscannable file is skipped. The automated test does not start ClamAV.
+- Uptime Kuma watches the chat site from inside the machine. The page is on `127.0.0.1:3001` only, behind the same password prompt as n8n.
+- The code runner uses gVisor (`runsc`), a read-only root, and a temporary workspace. It has no outbound network, no published port, and no Docker socket. A brand-new container for every calculation would need that socket, so LocalDesk does not do that. The automated CPU test does not start the runner.
+- A reranker (`BAAI/bge-reranker-v2-m3`) is pinned by Hugging Face revision and is recorded only when the machine has room to keep it loaded.
 ## Model engine
 
 Ollama and vLLM can both be installed. Ollama serves GGUF 4-bit weights (Q4_K_M and the library default). vLLM serves AWQ or GPTQ 4-bit weights through an OpenAI-compatible endpoint at `http://vllm:8000/v1` inside the Docker network. Open WebUI is pointed at whichever engines you enable. Ollama stays running for the embedding model even when chat uses only vLLM.
@@ -124,18 +126,28 @@ sudo localdesk models test
 
 `localdesk help` and `localdesk help <topic>` print the same plain-language notes the wizard shows (for example `localdesk help vllm`, `localdesk help docling`, `localdesk help entra`).
 
-## Images and downloads
+## Images, updates, and backups
 
-Container images in `VERSIONS` are pinned as `tag@sha256:…`. Do not switch them to a floating tag. The Docker and NVIDIA apt keys are checked against known fingerprints before they are trusted. Ollama embedding models are pulled as `nomic-embed-text:v1.5` and `all-minilm:22m`. Usage telemetry is turned off for every service. Containers drop all capabilities, set `no-new-privileges`, and use a read-only root filesystem where the service can still run. Only Caddy is published on the office network (ports 80 and 443). n8n stays on `127.0.0.1:5678`. Everything else is reachable only inside the Docker network.
-
-## Backups
+Container images in `VERSIONS` match `supply/images.lock.json` and are pinned as `tag@sha256:…`. Do not switch them to a floating tag. `sudo localdesk update` prints the changelog and advisory links, checks that each tag still points at the locked digest (and runs `cosign verify` when a pin is marked signed), then asks you to type `yes`. It takes a restic backup before it pulls. `--yes` skips the prompt and still runs the backup. Nothing here uses Watchtower, and unattended-upgrades patches Ubuntu security updates only. Docker and NVIDIA packages are blacklisted from those automatic upgrades.
 
 ```bash
+sudo localdesk update
+sudo localdesk security
 sudo localdesk backup
 sudo localdesk restore /srv/localdesk/backups/manual/postgres.sql
 ```
 
-Also copy `/srv/localdesk/shared` and keep a root-only copy of `/etc/localdesk`. `localdesk uninstall --yes` stops the containers and leaves Docker volumes in place. `--purge` removes `/etc/localdesk` and still does not delete volumes; remove `localdesk_*` volumes yourself only when you mean to erase the data.
+`localdesk security` writes `/etc/localdesk/security-report.json` (Trivy high and critical findings when Trivy is installed, plus recent GitHub advisories). A weekly timer runs the same scan. `localdesk status` prints the report when it exists. The password for the encrypted restic repository is `RESTIC_PASSWORD` in `/etc/localdesk/env` and is not printed. The repository is `/srv/localdesk/restic`. The backup includes the Postgres dump, `/srv/localdesk/shared`, and `/etc/localdesk`.
+
+The package build writes `SHA256SUMS` next to the `.deb`. When `syft` is installed it also writes an SPDX SBOM. When `LOCALDESK_GPG_FINGERPRINT` is set, the build adds a detached signature. Host tools in `supply/binaries.lock` are installed only after a SHA-256 match.
+
+Ollama is not published on the host. Chat reaches it through an internal proxy that blocks model create, push, and delete. The installer still pulls models inside the Ollama container. vLLM stays on the internal network, requires an API key, loads safetensors only, and does not enable remote code. GPU devices are attached only to Ollama and vLLM.
+
+The database and the code runner have no path off the machine. Ollama, vLLM, Docling, and ClamAV can reach the internet only through an allowlist (`supply/egress-allowlist.txt`, plus `/etc/localdesk/egress-extra.txt`) enforced on the Docker egress chain. Applying that filter is skipped when `LOCALDESK_SKIP_EGRESS=1` is set. The first document conversion may still download Docling's model from Hugging Face; page count and file size are limited, and the allowlist is the network control.
+
+The Docker and NVIDIA apt keys are checked against known fingerprints before they are trusted. Ollama embedding models are pulled as `nomic-embed-text:v1.5` and `all-minilm:22m`. Usage telemetry is turned off for every service. Containers drop all capabilities, set `no-new-privileges`, and use a read-only root filesystem where the service can still run. Only Caddy is published on the office network (ports 80 and 443). n8n and Uptime Kuma stay on localhost.
+
+`localdesk uninstall --yes` stops the containers and leaves Docker volumes in place. `--purge` removes `/etc/localdesk` and still does not delete volumes; remove `localdesk_*` volumes yourself only when you mean to erase the data.
 
 ## Code and documents
 

@@ -133,7 +133,12 @@ else
     echo "LOCALDESK_SETUP_PORT must be a TCP port from 1 to 65535, not '${setup_port}'." >&2
     exit 1
   fi
-  ufw allow OpenSSH
+  ufw default deny incoming
+  ufw default allow outgoing
+  # SSH only from private networks. Port 80 stays open so Caddy can finish certificates.
+  ufw allow from 10.0.0.0/8 to any port 22 proto tcp
+  ufw allow from 172.16.0.0/12 to any port 22 proto tcp
+  ufw allow from 192.168.0.0/16 to any port 22 proto tcp
   ufw allow 80/tcp
   ufw allow 443/tcp
   ufw allow "${setup_port}/tcp" comment "localdesk-setup"
@@ -146,4 +151,26 @@ if ! getent group localdesk >/dev/null; then
 fi
 install -d -m 2770 -o root -g localdesk /srv/localdesk/shared /srv/localdesk/backups /etc/localdesk /etc/localdesk/ingest
 chmod 750 /etc/localdesk
+if [[ "${LOCALDESK_SKIP_SUPPLY:-}" != "1" ]]; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get install -y unattended-upgrades auditd fail2ban bzip2
+  install -D -m 0644 "$(dirname "$0")/../supply/host/apt/52localdesk-unattended" /etc/apt/apt.conf.d/52localdesk-unattended
+  printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
+  install -D -m 0644 "$(dirname "$0")/../supply/host/audit/localdesk.rules" /etc/audit/rules.d/localdesk.rules
+  augenrules --load || true
+  install -D -m 0644 "$(dirname "$0")/../supply/host/fail2ban/localdesk-caddy.conf" /etc/fail2ban/filter.d/localdesk-caddy.conf
+  install -D -m 0644 "$(dirname "$0")/../supply/host/fail2ban/jail.local" /etc/fail2ban/jail.d/localdesk.local
+  systemctl enable --now fail2ban || true
+  systemctl enable --now auditd || true
+  python3 "$(dirname "$0")/install_supply.py"
+  if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-security.service" /etc/systemd/system/localdesk-security.service
+    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-security.timer" /etc/systemd/system/localdesk-security.timer
+    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-egress.service" /etc/systemd/system/localdesk-egress.service
+    install -m 0644 "$(dirname "$0")/../supply/host/localdesk-egress.timer" /etc/systemd/system/localdesk-egress.timer
+    systemctl daemon-reload
+    systemctl enable --now localdesk-security.timer localdesk-egress.timer || true
+  fi
+fi
+
 echo "Host preparation finished."

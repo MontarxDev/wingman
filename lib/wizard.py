@@ -101,6 +101,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/guide":
             self._json(200, {"topics": as_dicts()})
             return
+        if path == "/api/security":
+            report = STATE_DIR / "security-report.json"
+            if report.exists():
+                self._json(200, json.loads(report.read_text()))
+            else:
+                self._json(200, {"scanned_at": "", "images": [], "note": "No scan yet. Run sudo localdesk security."})
+            return
         if path == "/api/progress":
             with self.server.state.lock:
                 self._json(200, self.server.state.progress)
@@ -127,8 +134,8 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 setup.test_ldap(
                     data.get("host", ""),
-                    data.get("port") or 389,
-                    str(data.get("use_tls", True)).lower() in {"1", "true", "yes", "on"},
+                    636,
+                    True,
                     data.get("bind_dn", ""),
                     data.get("password", ""),
                     data.get("search_base", ""),
@@ -234,7 +241,7 @@ def parse_credentials(path: Path) -> dict[str, str]:
 
 
 def _announce(url: str, code: str) -> None:
-    message = f"LocalDesk setup\n  Open {url}\n  Setup code: {code}\n  The code is also in /etc/localdesk/setup-code\n"
+    message = f"LocalDesk setup\n  Open {url}\n  Setup code: {code}\n  The code is also in {STATE_DIR / 'setup-code'}\n"
     print(message, flush=True)
     url_path = STATE_DIR / "setup-url"
     url_path.write_text(url + "\n")
