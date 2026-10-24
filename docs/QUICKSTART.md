@@ -1,20 +1,20 @@
 # Wingman quick start
 
-One page for the IT administrator installing release candidate **1.0.0-rc9** on the office server. Staff instructions are in `docs/USER.md`. Limits, hardware, and the directory work your Microsoft 365 or Active Directory admin must do are in `docs/HANDOFF.md`.
+One page for the IT administrator installing **1.0.0** on the office server. Staff instructions are in `docs/USER.md`. Limits, hardware, and the directory work your Microsoft 365 or Active Directory admin must do are in `docs/HANDOFF.md`.
 
 ## What you need
 
 An Ubuntu 24.04 server, or a derivative whose `ID_LIKE` contains `ubuntu` and whose Ubuntu codename is `noble` (Linux Mint 22 is the one we have run). You need root, a static IP or a DNS name you can point at that IP, and a way to reach the server over SSH. The chat page uses ports 80 and 443. The setup wizard uses localhost only.
 
-## Install this candidate
+## Install
 
-Download `wingman_1.0.0-rc9_amd64.deb` and `SHA256SUMS` from the GitHub Release for this version. That package is the install. Release assets are the download. Actions artifacts are not, and that storage quota is already exhausted. A raw copy of install.sh is not a supported install.
+Download `wingman_1.0.0_amd64.deb` and `SHA256SUMS` from the GitHub Release for 1.0.0. That package is the install. Release assets are the download. Actions artifacts are not, and that storage quota is already exhausted. A raw copy of install.sh is not a supported install. The repository is private, so the download requires a GitHub login that can read it, or a token that can read release assets.
 
 On the Release page, while signed in to GitHub, save both files. Then:
 
 ```bash
 sha256sum -c SHA256SUMS
-sudo apt install ./wingman_1.0.0-rc9_amd64.deb
+sudo apt install ./wingman_1.0.0_amd64.deb
 ```
 
 A fine-grained token that can read this repository's releases can download the same asset without a browser. Use the asset API URL from the Release (it looks like `https://api.github.com/repos/MontarxDev/wingman/releases/assets/<id>`):
@@ -23,11 +23,11 @@ A fine-grained token that can read this repository's releases can download the s
 curl -L \
   -H "Authorization: Bearer $GITHUB_TOKEN" \
   -H "Accept: application/octet-stream" \
-  -o wingman_1.0.0-rc9_amd64.deb \
+  -o wingman_1.0.0_amd64.deb \
   "https://api.github.com/repos/MontarxDev/wingman/releases/assets/ASSET_ID"
 ```
 
-If you already have the `.deb` on disk, `sudo bash install.sh --deb ./wingman_1.0.0-rc9_amd64.deb` installs that file and does not clone the repository.
+If you already have the `.deb` on disk, `sudo bash install.sh --deb ./wingman_1.0.0_amd64.deb` installs that file and does not clone the repository.
 
 The package prints a setup code and `Open http://127.0.0.1:8790/setup`. From your laptop:
 
@@ -57,7 +57,7 @@ The admin console is `http://<server>/admin` or `https://<your-domain>/admin`. I
 
 ## Upgrade
 
-Installing this package over 1.0.0-rc6 or LocalDesk 0.2.4 keeps Docker volumes, chats, and `/etc/wingman`. Setup does not fail when `/etc/systemd/system/localdesk-admin-agent.service` is missing. That unit is stopped and removed only when the file is present. The first chat after the assistant has been idle is tried again, so one 502 does not end the conversation. If a later install step fails after it has stopped the code runner, that service is started again.
+Installing this package over 1.0.0-rc6 or LocalDesk 0.2.4 keeps Docker volumes, chats, and `/etc/wingman`. Setup does not fail when `/etc/systemd/system/localdesk-admin-agent.service` is missing. That unit is stopped and removed only when the file is present. The first chat after the assistant has been idle is tried again, so one 502 does not end the conversation. That first reply takes about a minute while the model loads. If a later install step fails after it has stopped the code runner, that service is started again. `wingman components update` and revert have not been exercised against a real newer version than the pin recorded on the server.
 
 A fresh install turns office files, meeting notes, and spreadsheet analysis on for each group chosen in the wizard. Mail stays off until an administrator enables it. An upgrade keeps a copilot policy that is already saved. SkillSpector is installed with the product. There is no separate scanner step. The scanner virtualenv is built in a temporary directory and swapped into place, including when an older install left `python` as a symlink to `/usr/bin/python3`.
 

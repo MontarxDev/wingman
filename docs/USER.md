@@ -4,7 +4,7 @@ Open the address your administrator gave you, for example `https://assistant.exa
 
 If your organization uses Microsoft Entra ID, choose the Microsoft button when it is shown. On a domain-joined or Entra-joined computer, Edge or Chrome may already know that account. If your organization uses on-premises Active Directory, sign in with the short username you use for Windows, your Windows password, and the authenticator code. A local account uses the password and the code an administrator gave you once. Ask the administrator to enroll you with `sudo wingman mfa enroll you@example.edu` if you do not have an authenticator yet. That command shows the secret one time. You type later codes on the sign-in page. Do not send the secret in chat.
 
-You stay signed in for a workday (usually 8 hours). An idle browser is signed out after about an hour. When you are done on a shared computer, sign out yourself.
+You stay signed in for a workday (usually 8 hours). An idle browser is signed out after about an hour. The first answer after the assistant has been idle can take about a minute while the model loads. When you are done on a shared computer, sign out yourself.
 
 ## What you can see
 

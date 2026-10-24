@@ -1,8 +1,10 @@
-# Requirements matrix for 1.0.0-rc9
+# Requirements matrix for 1.0.0
 
 Each row is something asked for across this installer. **Status** is Done, Partial, or Not done. **Where** is the code or page that implements it. **Test** is the check that proves that row. A unit test does not log into a live directory, call Microsoft Graph, or apply the firewall. The rc7 restore test runs restic and psql when `WINGMAN_TEST_DATABASE` is set. The full installer proof is the CI job `e2e` (`sudo bash tests/e2e_deb.sh`). That job installs the `.deb`, finishes the wizard, and runs `tests/permissions.py`. It skips Docling, the code runner, Laya, vLLM, the firewall, the GPU, the capability self-test, ClamAV, Uptime Kuma, and supply downloads, and it pins `qwen2.5:0.5b`.
 
 The engineering checklist behind the security rows is `docs/control-matrix.md`. This page is not an attestation.
+
+Known limits of this 1.0.0 package: chat is down for about 15 seconds during a restore and the site shows a maintenance page; the first reply after the model has been idle takes about a minute while the model loads; component update and revert have not been exercised against a real newer version; the repository is private, so downloading the package requires a GitHub login that can read it.
 
 | Requirement | Status | Where | Test |
 | --- | --- | --- | --- |
@@ -33,7 +35,7 @@ The engineering checklist behind the security rows is `docs/control-matrix.md`. 
 | Institution branding | Done | `lib/branding.py`. `WEBUI_NAME` stays `Open WebUI` unless `under_50`, `written_permission`, or `enterprise` is recorded. The institution logo is not placed beside the Open WebUI logo. The exception is whatever the administrator records. It is not verified with the vendor. | `tests/test_branding.py` |
 | CPU-only support | Done | `lib/models.py`. No GPU selects Ollama, 4-bit, the CPU Docling image, and a planning estimate. vLLM is not installed. | `tests/test_models.py` |
 | Live install progress | Done | `lib/progress.py`, wizard progress page. Progress bars are kept out of `install.log`. | `tests/test_progress.py`; `tests/test_pc_fixes.py` |
-| Update and revert | Done | `lib/components.py`, admin Updates & Components, `wingman components`. One restic backup and a database snapshot, then a digest pull. Failed health or self-test restores the previous pin. Revert keeps three known-good pins. | `tests/test_components.py` |
+| Update and revert | Partial | `lib/components.py`, admin Updates & Components, `wingman components`. One restic backup and a database snapshot, then a digest pull. Failed health or self-test restores the previous pin. Revert keeps three known-good pins. The commands have not been exercised against a real newer version than the recorded pin. | `tests/test_components.py` |
 | Product name Wingman and repository URL | Done | Command, package, docs, Debian homepage. `https://github.com/MontarxDev/wingman`. `localdesk` remains a command alias. Compose project name and Postgres role stay `localdesk`. | `tests/test_migration.py` |
 | StormView installer bugs A–T (derivative OS, GPU Docling image, citation filename, download plan, progress bars, `wingman status`, work-account copy, native tool calls) | Done | `lib/setup.py`, `lib/webui.py`, `lib/models.py`, `docs/ADMIN.md` | `tests/test_pc_fixes.py`; `tests/test_stormview.py` |
 | Admin-initiated password and MFA reset | Done | `account.reset` in `lib/admin/agent.py`. Local accounts, including break-glass, get a new password and Wingman authenticator. The chat service is updated with the existing-user API before the new secret is saved. A failed chat update does not report success. LDAP is changed with `ldappasswd` over LDAPS only when the directory permits it, and a refusal is not reported as success. Entra users are directed to the Entra admin center. Passwords stay off the command line and out of the audit log. | `tests/test_rc2.py`; `tests/test_rc3.py` |
@@ -61,3 +63,4 @@ These were asked about or are easy to assume, and they are not done.
 | A live proof of LDAP, Graph, restic restore, LUKS, or OpenSCAP on the build machine | Not done | Those paths are implemented or scripted and are not executed here. |
 | CI coverage of Docling, vLLM, Laya, the GPU, ClamAV, and the firewall | Not done | The e2e job skips them on purpose so the runner can finish. A normal install leaves Docling on and does not skip the firewall unless you set `WINGMAN_SKIP_FIREWALL=1`. |
 | Compliance sign-off | Not done | `docs/control-matrix.md` is an engineering checklist. |
+| Component update or revert against a real newer version | Not done | The commands and the admin buttons are implemented and unit-tested with a recorded digest. They have not been run against a real newer image than the pin. |

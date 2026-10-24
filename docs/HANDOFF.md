@@ -1,13 +1,13 @@
-# Wingman 1.0.0-rc9 handoff
+# Wingman 1.0.0 handoff
 
-This is the package to review before a general release. It is not merged, and it is not a support contract or a compliance attestation. The requirement-by-requirement list is `docs/requirements-matrix.md`. Day-to-day operation is `docs/ADMIN.md`. Staff language is `docs/USER.md`. The one-page install is `docs/QUICKSTART.md`.
+This is the 1.0.0 package. It is not a support contract or a compliance attestation. The requirement-by-requirement list is `docs/requirements-matrix.md`. Day-to-day operation is `docs/ADMIN.md`. Staff language is `docs/USER.md`. The one-page install is `docs/QUICKSTART.md`.
 
-Package file: `wingman_1.0.0-rc9_amd64.deb`. Attach it to a GitHub Release. That is the download a colleague should use, because the repository is private and Actions artifact storage is exhausted. CI still uploads the file and `SHA256SUMS` only on a push whose version contains `rc`, or on a tag, and keeps the artifact for 1 day. Check the hash with `sha256sum -c SHA256SUMS`. The same source date produces the same package hash, including when the two builds use different umasks.
+Package file: `wingman_1.0.0_amd64.deb`. Attach it to a GitHub Release. That is the download a colleague should use, because the repository is private and Actions artifact storage is exhausted. CI still uploads the file and `SHA256SUMS` only on a push whose version contains `rc`, or on a tag, and keeps the artifact for 1 day. Check the hash with `sha256sum -c SHA256SUMS`. The same source date produces the same package hash, including when the two builds use different umasks.
 
-Install this candidate from the package:
+Install from the package. The repository is private, so downloading it requires a GitHub login that can read the repository:
 
 ```bash
-sudo apt install ./wingman_1.0.0-rc9_amd64.deb
+sudo apt install ./wingman_1.0.0_amd64.deb
 ```
 
 The supported install is the Release `.deb` above. A raw copy of `install.sh` is not a supported install. `https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh` is the script on `main` after this branch is merged.
@@ -70,6 +70,13 @@ Wingman can reset a local password and the Wingman authenticator from the admin 
 - Firewall and egress scripts are shipped. Applying them is an office step (`WINGMAN_SKIP_EGRESS=1` skips it).
 - The branding license exception (`under_50`, `written_permission`, or `enterprise`) is recorded from what the administrator asserts. This document is not a legal opinion. The binding text is the Open WebUI license shipped with v0.12.3.
 - ClamAV signatures are the only update that runs by itself. Everything else waits for an administrator.
+
+## Known limits of 1.0.0
+
+- Chat is down for about 15 seconds while a backup is restored. The site shows a maintenance page instead of a 502. Refresh when it asks you to.
+- The first reply after the model has been idle takes about a minute while the model loads. One failed request during that wait is tried again.
+- Component update and revert have not been exercised against a real newer version. The commands below are implemented and covered by tests that use a recorded digest.
+- The repository is private. Downloading the `.deb` requires a GitHub login that can read it, or a token that can read release assets.
 
 ## Support, update, and rollback
 

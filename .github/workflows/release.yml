@@ -24,7 +24,10 @@ jobs:
           sha256sum dist/wingman_*_amd64.deb
       - uses: softprops/action-gh-release@v2
         with:
+          prerelease: false
+          draft: false
           fail_on_unmatched_files: false
+          body_path: .github/RELEASE_NOTES.md
           files: |
             dist/wingman_*_amd64.deb
             dist/SHA256SUMS
