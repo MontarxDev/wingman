@@ -11,6 +11,7 @@ from lib.compat import env_get
 
 import json
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
@@ -977,9 +978,15 @@ class Gate:
             right.settimeout(None)
             pair = [left, right]
             while True:
-                readable, _writable, _errors = select.select(pair, [], [], 120)
+                # A chat socket stays open for the whole visit. Re-read the
+                # denylist instead of trusting the handshake for the next 90 seconds.
+                readable, _writable, _errors = select.select(pair, [], [], 1)
                 if not readable:
-                    break
+                    status, _row = self.book.accept(token, self.clock(), self.book.settings(), touch=False)
+                    if status != "ok":
+                        self._note("refused websocket: session closed")
+                        return
+                    continue
                 for sock in readable:
                     other = right if sock is left else left
                     try:
@@ -1014,7 +1021,6 @@ class Gate:
 
     def _proxy(self, method: str, path: str, headers: dict, body: bytes, token: str = ""):
         parts = urlsplit(self.upstream)
-        connection = HTTPConnection(parts.hostname, parts.port or 80, timeout=60)
         outbound = {}
         for key, value in headers.items():
             if key.lower() in {"authorization", "content-type", "accept", "cookie"}:
@@ -1024,16 +1030,29 @@ class Gate:
             outbound["Authorization"] = f"Bearer {session}"
         if body and "Content-Type" not in outbound and "content-type" not in {key.lower() for key in outbound}:
             outbound["Content-Type"] = "application/json"
-        try:
-            connection.request(method, path, body=body or None, headers=outbound)
-            response = connection.getresponse()
-            raw = response.read()
-            response_headers = [(key, value) for key, value in response.getheaders()]
-            return response.status, response_headers, raw
-        except OSError:
-            return 502, [("Content-Type", "application/json")], json.dumps({"detail": "The chat service did not answer."}).encode()
-        finally:
-            connection.close()
+        target = path.split("?", 1)[0]
+        retry_status = method == "GET" or target in {"/api/chat/completions", "/api/v1/chat/completions"}
+        # The first chat after the assistant has been idle often dies on the
+        # opening connection. Try again before telling the browser it failed.
+        for attempt in range(3):
+            connection = HTTPConnection(parts.hostname, parts.port or 80, timeout=60)
+            try:
+                connection.request(method, path, body=body or None, headers=outbound)
+                response = connection.getresponse()
+                raw = response.read()
+                response_headers = [(key, value) for key, value in response.getheaders()]
+                if response.status in {502, 503, 504} and retry_status and attempt < 2:
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                return response.status, response_headers, raw
+            except OSError:
+                if attempt < 2:
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                return 502, [("Content-Type", "application/json")], json.dumps({"detail": "The chat service did not answer."}).encode()
+            finally:
+                connection.close()
+        return 502, [("Content-Type", "application/json")], json.dumps({"detail": "The chat service did not answer."}).encode()
 
     def _json(self, status: int, payload: dict):
         return status, [("Content-Type", "application/json")], json.dumps(payload).encode()
@@ -1058,6 +1077,14 @@ def main() -> None:
         sessions_path=Path(env_get("WINGMAN_SESSIONS", str(state / "runtime" / "chat-sessions.json"))),
         transport=live_transport,
     )
+    def _warm() -> None:
+        while True:
+            gate._proxy("GET", "/health", {}, b"")
+            time.sleep(20)
+
+    import threading
+
+    threading.Thread(target=_warm, daemon=True).start()
     server = ThreadingHTTPServer(("0.0.0.0", 8080), gate.handler())
     server.serve_forever()
 

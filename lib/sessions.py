@@ -12,6 +12,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import unquote
 
 CONFIRM_EVERYONE = "sign out everyone"
 SESSION_HOURS = (8, 10, 12)
@@ -76,8 +77,32 @@ def client_ip(headers: dict, socket_ip: str = "") -> str:
     return (socket_ip or "unknown")[:80]
 
 
+def _normalize_token(token: str) -> str:
+    """One form for the cookie, the Authorization header, and a percent-encoded copy."""
+    text = (token or "").strip().strip('"').strip("'")
+    if text.lower().startswith("bearer "):
+        text = text[7:].strip()
+    decoded = unquote(text).strip()
+    if decoded.lower().startswith("bearer "):
+        decoded = decoded[7:].strip()
+    return decoded
+
+
 def _token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
+    return hashlib.sha256(_normalize_token(token).encode()).hexdigest()
+
+
+def _candidate_hashes(token: str) -> set[str]:
+    """Hashes the gate and an older writer might have stored for this sign-in."""
+    raw = (token or "").strip()
+    folded = _normalize_token(token)
+    found = set()
+    for item in (raw, folded):
+        if item:
+            found.add(hashlib.sha256(item.encode()).hexdigest())
+    if raw.lower().startswith("bearer "):
+        found.add(hashlib.sha256(raw[7:].strip().encode()).hexdigest())
+    return {item for item in found if item}
 
 
 def _parse(value) -> datetime | None:
@@ -289,10 +314,21 @@ class SessionBook:
         return email.strip().lower() in self._read()["disabled"]
 
     def _judge(self, data: dict, token: str, now: datetime, settings: dict) -> tuple[str, dict]:
-        digest = _token_hash(token or "")
-        if digest and (digest in self._denied_hashes() or digest in _revoked_list(data)):
+        # Read the denylist on every check. A revoke from the admin agent is
+        # another process, and rewriting this session file must not hide it.
+        candidates = _candidate_hashes(token or "")
+        denied = self._denied_hashes()
+        revoked = set(_revoked_list(data))
+        if candidates and (candidates & denied or candidates & revoked):
             return "revoked", {}
+        digest = _token_hash(token or "")
         row = (data.get("sessions") or {}).get(digest)
+        if row is None:
+            for key, candidate in (data.get("sessions") or {}).items():
+                if key in candidates:
+                    digest = key
+                    row = candidate
+                    break
         if not row:
             return "missing", {}
         return self._judge_row(data, row, now, settings)

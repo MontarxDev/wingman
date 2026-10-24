@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
+
+_DB_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def assess_restore(dump_text: str) -> dict:
@@ -55,10 +58,15 @@ def apply_backup_restore(
     allowed_roots: list[Path] | None = None,
     run=subprocess.run,
 ) -> dict:
-    """Stop services, load the database dump, copy files back, start, and verify.
+    """Stop services, replace the database, copy files back, start, and verify.
 
-    restic restore nests absolute paths under the target directory. postgres.sql
-    is loaded with psql. Other files are copied back only under the allowed roots.
+    A plain pg_dump has CREATE TABLE and no DROP. Loading it into the live
+    database fails with "relation access_grant already exists" and used to
+    leave Open WebUI and the gate stopped. This drops and recreates the
+    database first. If that load fails, the previous database is put back
+    and the services are started again.
+
+    restic restore nests absolute paths under the target directory.
     """
     if not password:
         raise RuntimeError("The restore did not finish.")
@@ -69,6 +77,11 @@ def apply_backup_restore(
 
         shutil.rmtree(staging)
     staging.mkdir(parents=True, exist_ok=True)
+    database = _database_name(psql_command)
+    needs_start = False
+    replaced = False
+    safety = staging / "safety.sql"
+    file_backup = staging / "file-backup"
 
     def invoke(argv: list[str], *, stdin: str | None = None, env: dict | None = None):
         kwargs = {"capture_output": True, "text": True, "check": False}
@@ -86,8 +99,12 @@ def apply_backup_restore(
             return
         raise RuntimeError("The restore did not finish.")
 
+    def restart() -> None:
+        invoke(start_command)
+
     try:
         failed(invoke(stop_command))
+        needs_start = True
         from lib.supply import restic_environment
 
         import shutil
@@ -100,13 +117,29 @@ def apply_backup_restore(
             )
         )
         dump = _find_dump(staging)
+        saved = invoke(_pg_dump_argv(psql_command))
+        failed(saved)
+        saved_text = getattr(saved, "stdout", "") or ""
+        if "PostgreSQL database dump" not in saved_text:
+            raise RuntimeError("The restore did not finish.")
+        safety.write_text(saved_text)
+        os.chmod(safety, 0o600)
+        failed(invoke(_maintenance_argv(psql_command), stdin=_reset_sql(database)))
+        replaced = True
         failed(invoke(psql_command, stdin=dump.read_text(errors="replace")))
-        copied = _copy_restored_files(staging, dump, roots)
+        copied = _copy_restored_files(staging, dump, roots, backup=file_backup)
         failed(invoke(start_command))
         failed(invoke(verify_command))
+        needs_start = False
     except RuntimeError:
+        _roll_back(invoke, psql_command, database, safety if replaced else None, file_backup, roots)
+        if needs_start:
+            restart()
         raise
     except Exception:
+        _roll_back(invoke, psql_command, database, safety if replaced else None, file_backup, roots)
+        if needs_start:
+            restart()
         raise RuntimeError("The restore did not finish.") from None
     return {"ran": True, "snapshot": snapshot, "files": copied}
 
@@ -120,7 +153,63 @@ def _find_dump(staging: Path) -> Path:
     return sorted(named, key=lambda path: len(path.parts))[0]
 
 
-def _copy_restored_files(staging: Path, dump: Path, roots: list[Path]) -> int:
+def _database_name(psql_command: list[str]) -> str:
+    if "-d" in psql_command:
+        name = psql_command[psql_command.index("-d") + 1]
+    else:
+        name = os.environ.get("PGDATABASE") or "localdesk"
+    if not _DB_NAME.fullmatch(name):
+        raise RuntimeError("The restore did not finish.")
+    return name
+
+
+def _maintenance_argv(psql_command: list[str]) -> list[str]:
+    """Same psql invocation, connected to the maintenance database so DROP DATABASE can run."""
+    argv = list(psql_command)
+    if "-d" in argv:
+        argv[argv.index("-d") + 1] = "postgres"
+    else:
+        argv.extend(["-d", "postgres"])
+    return argv
+
+
+def _pg_dump_argv(psql_command: list[str]) -> list[str]:
+    argv: list[str] = []
+    skip = False
+    replaced = False
+    for arg in psql_command:
+        if skip:
+            skip = False
+            continue
+        if arg in {"-v", "-f", "-c"}:
+            skip = True
+            continue
+        if Path(arg).name == "psql" and not replaced:
+            argv.append(str(Path(arg).with_name("pg_dump")) if arg != "psql" else "pg_dump")
+            replaced = True
+            continue
+        argv.append(arg)
+    return argv
+
+
+def _reset_sql(name: str) -> str:
+    return (
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        f"WHERE datname = '{name}' AND pid <> pg_backend_pid();\n"
+        f"DROP DATABASE IF EXISTS {name};\n"
+        f"CREATE DATABASE {name};\n"
+    )
+
+
+def _roll_back(invoke, psql_command: list[str], database: str, safety: Path | None, file_backup: Path, roots: list[Path]) -> None:
+    if safety is not None and safety.is_file() and safety.stat().st_size:
+        invoke(_maintenance_argv(psql_command), stdin=_reset_sql(database))
+        invoke(psql_command, stdin=safety.read_text(errors="replace"))
+    if file_backup.is_dir():
+        _copy_restored_files(file_backup, file_backup / "postgres.sql", roots, backup=None)
+
+
+def _copy_restored_files(staging: Path, dump: Path, roots: list[Path], backup: Path | None = None) -> int:
     import shutil
 
     copied = 0
@@ -132,6 +221,10 @@ def _copy_restored_files(staging: Path, dump: Path, roots: list[Path]) -> int:
             continue
         if original.is_symlink():
             continue
+        if backup is not None and original.is_file():
+            saved = backup / path.relative_to(staging)
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(original, saved)
         original.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, original)
         copied += 1

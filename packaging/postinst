@@ -12,6 +12,13 @@ if [[ -f /opt/wingman/scripts/promote-env.sh ]]; then
   promote_wingman_env
 fi
 
+if [[ -f /opt/wingman/scripts/legacy-admin-unit.sh ]]; then
+  # shellcheck disable=SC1091
+  . /opt/wingman/scripts/legacy-admin-unit.sh
+  # A missing unit is normal on 1.0.0-rc6 and on a 0.2.4 upgrade. Do not fail.
+  stop_legacy_admin_unit "${WINGMAN_POSTINST_ROOT:-}"
+fi
+
 if [[ -f /opt/wingman/lib/compat.py ]]; then
   PYTHONPATH=/opt/wingman python3 -c 'from lib.compat import migrate; migrate()'
 fi

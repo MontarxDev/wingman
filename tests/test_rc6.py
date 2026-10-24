@@ -186,6 +186,8 @@ class RestoreTests(Rc6Tests):
                     target = Path(argv[argv.index("--target") + 1])
                     target.mkdir(parents=True, exist_ok=True)
                     (target / "postgres.sql").write_text("PostgreSQL database dump\n")
+            elif "pg_dump" in argv:
+                kind = "dump"
             elif "psql" in argv and "-f" in argv:
                 kind = "psql"
             elif "SELECT 1" in argv:
@@ -201,20 +203,27 @@ class RestoreTests(Rc6Tests):
                 if env.get("RESTIC_PASSWORD") == secret and env.get("RESTIC_REPOSITORY") == str(repo):
                     return subprocess.CompletedProcess(argv, 0, "restored", "")
                 return subprocess.CompletedProcess(argv, 1, "", "missing repository")
+            if kind == "dump":
+                return subprocess.CompletedProcess(argv, 0, "PostgreSQL database dump\n", "")
             return subprocess.CompletedProcess(argv, 0, "", "")
 
         agent = AdminAgent(state, root / "data", root / "install", runner=runner, execute=True)
         (state / "env").write_text(f'RESTIC_PASSWORD="{secret}"\nRESTIC_REPOSITORY="{repo}"\n')
         done = agent.backups_restore({"snapshot": "latest", "confirm": "RESTORE"}, "admin@example.edu")
         self.assertTrue(done["ran"])
-        self.assertEqual([item["kind"] for item in calls][:4], ["stop", "restic", "psql", "start"])
+        kinds = [item["kind"] for item in calls]
+        self.assertEqual(kinds[:2], ["stop", "restic"])
+        self.assertIn("dump", kinds)
+        self.assertLess(kinds.index("restic"), kinds.index("start"))
         restic_call = calls[1]
         self.assertIn("restore", restic_call["argv"])
         self.assertEqual(restic_call["env"]["RESTIC_PASSWORD"], secret)
         self.assertTrue(restic_call["env"]["HOME"])
         self.assertNotIn(secret, json.dumps({key: value for key, value in restic_call["env"].items() if key != "RESTIC_PASSWORD"}))
-        self.assertIn("PostgreSQL database dump", calls[2]["stdin"])
-        self.assertNotIn(secret, calls[2]["stdin"] or "")
+        psql_in = [item["stdin"] or "" for item in calls if item["kind"] == "psql"]
+        self.assertTrue(any("DROP DATABASE" in text for text in psql_in))
+        self.assertTrue(any("PostgreSQL database dump" in text for text in psql_in))
+        self.assertTrue(all(secret not in text for text in psql_in))
 
         def fail(argv, **kwargs):
             del kwargs
@@ -390,7 +399,8 @@ class RunnerTests(Rc6Tests):
         block = compose.split("\n  code-runner:\n", 1)[1].split("\n  terminal-bridge:\n", 1)[0]
         self.assertIn("runtime: runsc", block)
         self.assertNotIn("iptables-legacy:/usr/sbin/iptables", block)
-        self.assertIn("- NET_RAW", block)
+        self.assertNotIn("- NET_RAW", block)
+        self.assertNotIn("- NET_ADMIN", block)
         self.assertIn("internal: true", compose.split("networks:", 1)[1])
         self.assertNotIn("docker.sock", block)
         webui = compose.split("\n  open-webui:\n", 1)[1].split("\n  chat-gate:\n", 1)[0]
@@ -507,8 +517,8 @@ class InstallPathTests(Rc6Tests):
         readme = (ROOT / "README.md").read_text()
         wizard = (ROOT / "share" / "wizard" / "index.html").read_text()
         version = (ROOT / "VERSION").read_text().strip()
-        self.assertEqual(version, "1.0.0-rc7")
-        self.assertIn("wingman_1.0.0-rc7_amd64.deb", quick)
+        self.assertEqual(version, "1.0.0-rc8")
+        self.assertIn("wingman_1.0.0-rc8_amd64.deb", quick)
         self.assertIn("not a supported install", quick)
         self.assertNotIn("curl -fsSL", quick)
         self.assertIn("https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh", readme)

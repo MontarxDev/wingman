@@ -33,7 +33,7 @@ jobs:
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Shellcheck
-        run: shellcheck install.sh scripts/host_setup.sh scripts/egress.sh scripts/promote-env.sh bin/wingman bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm packaging/postrm sandbox/iptables-legacy
+        run: shellcheck install.sh scripts/host_setup.sh scripts/egress.sh scripts/promote-env.sh scripts/legacy-admin-unit.sh bin/wingman bin/localdesk packaging/build-deb.sh packaging/postinst packaging/prerm packaging/postrm sandbox/iptables-legacy sandbox/entrypoint.sh
       - name: Unit tests
         run: |
           # Ubuntu 24.04 blocks unprivileged user namespaces. The offline

@@ -896,6 +896,23 @@ def _answer_table(table: dict, question: str) -> str:
     return " ".join(bits)
 
 
+def _label_score(table: dict, index: int, folded: str) -> int:
+    """Prefer the text column the question names, not the first text column."""
+    header = (table["columns"][index] or "").strip().lower()
+    texts = []
+    for row in table["rows"]:
+        if len(row) <= index or _numeric(row[index]) is not None:
+            continue
+        text = str(row[index]).strip()
+        if text:
+            texts.append(text)
+    if len(texts) < 2:
+        return -1
+    score = 10 if header and header in folded else 0
+    score += 5 * sum(1 for text in texts if text.lower() in folded)
+    return score
+
+
 def _comparison_answer(table: dict, question: str) -> str:
     """Name the winning row when the question compares two values."""
     folded = (question or "").lower()
@@ -906,24 +923,31 @@ def _comparison_answer(table: dict, question: str) -> str:
     if len(rows) < 2:
         return ""
     label_index = None
+    best = -1
     for index in range(len(columns)):
-        texts = [
-            str(row[index]).strip()
-            for row in rows
-            if len(row) > index and _numeric(row[index]) is None and str(row[index]).strip()
-        ]
-        if len(texts) >= 2:
+        score = _label_score(table, index, folded)
+        if score > best:
+            best = score
             label_index = index
-            break
-    if label_index is None:
+    if label_index is None or best < 0:
         return ""
-    value_index = _named_column(columns, question)
-    if value_index is None or value_index == label_index or not _column_numbers(table, value_index):
+    named = _named_column(columns, question)
+    if named is not None and named != label_index and _column_numbers(table, named):
+        value_index = named
+    else:
         value_index = None
-        for index in range(len(columns)):
-            if index != label_index and _column_numbers(table, index):
+        for index in range(label_index + 1, len(columns)):
+            if _column_numbers(table, index):
                 value_index = index
                 break
+        if value_index is None:
+            nearest = None
+            for index in range(len(columns)):
+                if index == label_index or not _column_numbers(table, index):
+                    continue
+                if nearest is None or abs(index - label_index) < abs(nearest - label_index):
+                    nearest = index
+            value_index = nearest
     if value_index is None:
         return ""
     pairs = []

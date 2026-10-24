@@ -60,7 +60,8 @@ class HardeningTests(unittest.TestCase):
         )
         runner = text.split("  code-runner:", 1)[1].split("  terminal-bridge:", 1)[0]
         self.assertIn("runtime: runsc", runner)
-        self.assertIn("NET_RAW", runner)
+        self.assertNotIn("- NET_RAW", runner)
+        self.assertNotIn("- NET_ADMIN", runner)
         self.assertIn("internal: true", text)
         self.assertNotIn("docker.sock", text)
         self.assertNotIn("trust-remote-code", text)

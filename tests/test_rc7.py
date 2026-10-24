@@ -28,6 +28,7 @@ from lib.chatgate import REVOKED_SESSION, Gate
 from lib.compat import migrate
 from lib.copilot import analyze
 from lib.copilot import save_policy
+from lib.render_env import CHAT_CSP, render_caddy
 from lib.retrieval import enroll_totp
 from lib.security.controls import totp_code
 from lib.units import cleanup_legacy_install
@@ -36,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 10, 24, 16, 0, tzinfo=timezone.utc)
 PYTHON_IMAGE = "python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c"
 WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.12.3-slim@sha256:5adfb0355bbe4a5860c0ba9482cc0b40f573de3749a21a64cf4789391a14fffc"
+CADDY_IMAGE = "caddy:2.11.7@sha256:3095ad245c353e3bdb27a38f22a095c1cfa9e295ab21c0214c3e72b0e2960525"
 REPLY = "Wingman model reply 480"
 
 
@@ -354,6 +356,9 @@ class RestoreButtonTests(unittest.TestCase):
         _require(self, shutil.which("psql") is not None and shutil.which("pg_dump") is not None, "psql is required")
         env, password = _pg_env(conninfo)
         schema = f"rc7p{os.getpid()}"
+        dbname = f"rc7d{os.getpid()}"
+        admin = dict(env)
+        admin["PGDATABASE"] = "postgres"
         folder = Path(tempfile.mkdtemp())
         repo = folder / "repo"
         dump = folder / "dump" / "postgres.sql"
@@ -364,6 +369,15 @@ class RestoreButtonTests(unittest.TestCase):
         note.write_text("kept-note")
         name = f"wingman-rc7-sleep-{os.getpid()}"
         previous = {key: os.environ.get(key) for key in ("PGHOST", "PGPORT", "PGUSER", "PGDATABASE", "PGPASSWORD")}
+        created = subprocess.run(
+            ["psql", "-v", "ON_ERROR_STOP=1", "-c", f"CREATE DATABASE {dbname}"],
+            capture_output=True,
+            text=True,
+            env=admin,
+            check=False,
+        )
+        self.assertEqual(created.returncode, 0, created.stderr[-400:])
+        env["PGDATABASE"] = dbname
         os.environ.update({key: value for key, value in env.items() if key.startswith("PG")})
 
         def psql(sql: str) -> str:
@@ -429,8 +443,8 @@ class RestoreButtonTests(unittest.TestCase):
                     staging=folder / "staging",
                     stop_command=docker + ["stop", name],
                     start_command=docker + ["start", name],
-                    psql_command=["psql", "-v", "ON_ERROR_STOP=1", "-f", "-"],
-                    verify_command=["psql", "-v", "ON_ERROR_STOP=1", "-c", "SELECT 1"],
+                    psql_command=["psql", "-v", "ON_ERROR_STOP=1", "-d", dbname, "-f", "-"],
+                    verify_command=["psql", "-v", "ON_ERROR_STOP=1", "-d", dbname, "-c", "SELECT 1"],
                     allowed_roots=[note_dir],
                 )
             except RuntimeError as exc:
@@ -446,7 +460,13 @@ class RestoreButtonTests(unittest.TestCase):
             self.assertNotEqual(before, after)
             self.assertEqual(running, "true")
         finally:
-            psql(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+            subprocess.run(
+                ["psql", "-v", "ON_ERROR_STOP=1", "-c", f"DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"],
+                capture_output=True,
+                text=True,
+                env=admin,
+                check=False,
+            )
             if docker:
                 subprocess.run(docker + ["rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             for key, value in previous.items():
@@ -460,30 +480,24 @@ class SkillContainerTests(unittest.TestCase):
     def test_sidecar_approves_a_good_skill_and_blocks_the_bad_fixture(self) -> None:
         docker = _docker()
         _require(self, docker is not None, "docker is required to run the offline scanner")
-        tag = f"rc7-{os.getpid()}"
-        venv = f"wingman-rc7-venv-{tag}"
-        sock = f"wingman-rc7-sock-{tag}"
-        sidecar = f"wingman-rc7-scan-{tag}"
-        client = f"wingman-rc7-client-{tag}"
+        tag = f"wingman-skillspector:rc8-{os.getpid()}"
+        sock = f"wingman-rc8-sock-{os.getpid()}"
+        sidecar = f"wingman-rc8-scan-{os.getpid()}"
+        client = f"wingman-rc8-client-{os.getpid()}"
         install = subprocess.run(
             docker
             + [
-                "run",
-                "--rm",
-                "-v",
-                f"{ROOT}:/opt/wingman:ro",
-                "-v",
-                f"{venv}:/opt/skillspector-venv",
-                "-e",
-                "WINGMAN_SKILLSPECTOR_VENV=/opt/skillspector-venv",
-                PYTHON_IMAGE,
-                "bash",
-                "/opt/wingman/scripts/install_skillspector.sh",
+                "build",
+                "-f",
+                str(ROOT / "compose" / "skillspector.Dockerfile"),
+                "-t",
+                tag,
+                str(ROOT),
             ],
             capture_output=True,
             text=True,
             check=False,
-            timeout=300,
+            timeout=600,
         )
         self.assertEqual(install.returncode, 0, install.stderr[-800:])
         started = subprocess.run(
@@ -501,8 +515,6 @@ class SkillContainerTests(unittest.TestCase):
                 "-v",
                 f"{ROOT}:/opt/wingman:ro",
                 "-v",
-                f"{venv}:/opt/skillspector-venv:ro",
-                "-v",
                 f"{sock}:/skillspector",
                 "-e",
                 "PYTHONPATH=/opt/wingman",
@@ -518,7 +530,7 @@ class SkillContainerTests(unittest.TestCase):
                 "WINGMAN_SKILLSPECTOR_LISTEN=/skillspector/skillspector.sock",
                 "-e",
                 "WINGMAN_SKILLSPECTOR_SCAN_ROOT=/opt/wingman/tests/fixtures",
-                PYTHON_IMAGE,
+                tag,
                 "python",
                 "-u",
                 "/opt/wingman/compose/skillspector_sidecar.py",
@@ -620,7 +632,8 @@ print(json.dumps({
             self.assertNotEqual(directory.get("recommendation"), "UNSCANNED")
         finally:
             subprocess.run(docker + ["rm", "-f", sidecar, client], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            subprocess.run(docker + ["volume", "rm", "-f", venv, sock], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run(docker + ["volume", "rm", "-f", sock], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
 class ProxyTests(unittest.TestCase):
@@ -835,10 +848,10 @@ class RealChatTests(unittest.TestCase):
                 "-d",
                 "--name",
                 webui_name,
-                "-p",
-                f"127.0.0.1:{webui_port}:8080",
-                "--add-host",
-                "host.docker.internal:host-gateway",
+                "--network",
+                "host",
+                "-e",
+                f"PORT={webui_port}",
                 "-e",
                 f"WEBUI_ADMIN_EMAIL={email}",
                 "-e",
@@ -850,7 +863,7 @@ class RealChatTests(unittest.TestCase):
                 "-e",
                 "ENABLE_OPENAI_API=true",
                 "-e",
-                f"OPENAI_API_BASE_URLS=http://host.docker.internal:{model_port}/v1",
+                f"OPENAI_API_BASE_URLS=http://127.0.0.1:{model_port}/v1",
                 "-e",
                 "OPENAI_API_KEYS=localdesk",
                 "-e",
@@ -880,15 +893,71 @@ class RealChatTests(unittest.TestCase):
         front = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler())
         front_port = front.server_address[1]
         threading.Thread(target=front.serve_forever, daemon=True).start()
+        caddy_port = _free_port()
+        caddy_name = f"wingman-rc8-caddy-{os.getpid()}"
+        caddy_text = render_caddy({})
+        caddy_text = caddy_text.replace("chat-gate:8080", f"127.0.0.1:{front_port}")
+        caddy_text = caddy_text.replace(":80 {", f":{caddy_port} {{", 1)
+        caddyfile = root / "Caddyfile"
+        caddyfile.write_text(caddy_text)
+        caddy = subprocess.run(
+            docker
+            + [
+                "run",
+                "-d",
+                "--name",
+                caddy_name,
+                "--network",
+                "host",
+                "-v",
+                f"{caddyfile}:/etc/caddy/Caddyfile:ro",
+                CADDY_IMAGE,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(caddy.returncode, 0, caddy.stderr[-400:])
         try:
             self.assertTrue(_wait_http(f"http://127.0.0.1:{webui_port}/health", 180), _container_logs(docker, webui_name))
+            self.assertTrue(_wait_http(f"http://127.0.0.1:{caddy_port}/", 30), _container_logs(docker, caddy_name))
+            with urllib.request.urlopen(f"http://127.0.0.1:{caddy_port}/", timeout=5) as response:
+                policies = response.headers.get_all("Content-Security-Policy") or []
+            self.assertEqual(policies, [CHAT_CSP], _container_logs(docker, caddy_name))
             with sync_playwright() as playwright:
                 try:
                     browser = playwright.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
                 except Exception:
                     browser = playwright.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
                 page = browser.new_page()
-                page.goto(f"http://127.0.0.1:{front_port}/", wait_until="domcontentloaded")
+                browser_notes = []
+                api_notes = []
+
+                def _note_console(msg) -> None:
+                    text = msg.text
+                    if "data:audio" in text:
+                        text = "error: media-src blocked a data: audio"
+                    if text not in browser_notes:
+                        browser_notes.append(f"{msg.type}: {text[:240]}")
+
+                page.on("console", _note_console)
+                page.on("pageerror", lambda err: browser_notes.append(f"pageerror: {err}"))
+                page.on("requestfailed", lambda req: browser_notes.append(f"failed: {req.url} {req.failure}"))
+                def _note_response(res) -> None:
+                    url = res.url.split("?", 1)[0]
+                    if "/api/" not in url:
+                        return
+                    if res.status >= 400 or url.endswith("/api/models") or url.endswith("/api/config"):
+                        body = ""
+                        if url.endswith("/api/models"):
+                            try:
+                                body = " " + res.text()[:400]
+                            except Exception as exc:
+                                body = f" {exc}"
+                        api_notes.append(f"{res.status} {url}{body}")
+
+                page.on("response", _note_response)
+                page.goto(f"http://127.0.0.1:{caddy_port}/", wait_until="domcontentloaded")
                 page.locator("#email").fill(email)
                 page.locator("#password").fill(password)
                 current = totp_code(secret, int(time.time()))
@@ -923,7 +992,7 @@ class RealChatTests(unittest.TestCase):
                     refused = [line for line in notes if "rate" in line or "refused" in line][-8:]
                     text = page.locator("body").inner_text()[:800]
                     raise AssertionError(
-                        f"model reply missing; splash={splash}; gate={refused}; model={seen[-6:]}; page={text!r}"
+                        f"model reply missing; splash={splash}; gate={refused}; model={seen[-6:]}; api={api_notes}; browser={browser_notes[:20]}; webui={_container_logs(docker, webui_name)[-500:]}; page={text!r}"
                     ) from exc
                 self.assertIn(REPLY, page.locator("body").inner_text())
                 browser.close()
@@ -933,7 +1002,7 @@ class RealChatTests(unittest.TestCase):
             model.shutdown()
             model.server_close()
             if docker:
-                subprocess.run(docker + ["rm", "-f", webui_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                subprocess.run(docker + ["rm", "-f", webui_name, caddy_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
 @unittest.skipUnless(os.environ.get("WINGMAN_SANDBOX") == "1", "set WINGMAN_SANDBOX=1 to run code inside gVisor")
@@ -1045,12 +1114,6 @@ class SandboxTests(unittest.TestCase):
                     "SETGID",
                     "--cap-add",
                     "SETUID",
-                    "--cap-add",
-                    "NET_ADMIN",
-                    "--cap-add",
-                    "NET_RAW",
-                    "--cap-add",
-                    "SETPCAP",
                     "--security-opt",
                     "no-new-privileges:false",
                     "--user",
@@ -1072,6 +1135,25 @@ class SandboxTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(launched.returncode, 0, launched.stderr[-400:])
+            granted = subprocess.run(
+                docker + ["inspect", "-f", "{{json .HostConfig.CapAdd}}", runner],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotIn("NET_ADMIN", granted.stdout)
+            self.assertNotIn("NET_RAW", granted.stdout)
+            status = subprocess.run(
+                docker + ["exec", runner, "python3", "-c", "print(open('/proc/1/status').read())"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(status.returncode, 0, status.stderr[-400:])
+            cap_eff = next(line for line in status.stdout.splitlines() if line.startswith("CapEff:"))
+            effective = int(cap_eff.split(":", 1)[1].strip(), 16)
+            self.assertEqual(effective & (1 << 12), 0, cap_eff)
+            self.assertEqual(effective & (1 << 13), 0, cap_eff)
             health = _wait_exec(docker, runner, timeout=90)
             self.assertIn("200", health, _container_logs(docker, runner))
             ran = _sandbox_command(docker, runner, "python3 -c 'print(6*7)'")

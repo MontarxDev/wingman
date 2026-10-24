@@ -75,11 +75,12 @@ class StormViewTests(unittest.TestCase):
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
         block = compose.split("\n  code-runner:\n", 1)[1].split("\n  terminal-bridge:\n", 1)[0]
         self.assertIn("runtime: runsc", block)
-        self.assertIn("NET_RAW", block)
+        self.assertNotIn("- NET_RAW", block)
+        self.assertNotIn("- NET_ADMIN", block)
         self.assertIn("HOME: /tmp", block)
         self.assertIn("shm_size: 256mb", block)
         self.assertIn("- /root", block)
-        self.assertIn("wingman-code-runner:0.14.2", block)
+        self.assertIn("wingman-code-runner:${WINGMAN_VERSION}", block)
 
     def test_f_kuma_cookie_secret_is_a_length_oauth2_proxy_accepts(self):
         from lib.render_env import build_env, cookie_secret, load_versions

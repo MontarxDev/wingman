@@ -131,9 +131,12 @@ def cleanup_legacy_install(root: str | Path = "/", run=None) -> list[str]:
             alias = path.is_symlink() and "wingman" in os.readlink(path)
             drop = path.name == LEGACY_ADMIN_UNIT or not path.is_symlink()
             if invoke is not None and (path.name == LEGACY_ADMIN_UNIT or not alias):
-                invoke(["systemctl", "stop", path.name], check=False)
-                invoke(["systemctl", "disable", path.name], check=False)
-                notes.append(f"stopped {path.name}")
+                try:
+                    invoke(["systemctl", "stop", path.name], check=False)
+                    invoke(["systemctl", "disable", path.name], check=False)
+                    notes.append(f"stopped {path.name}")
+                except OSError:
+                    notes.append(f"skipped {path.name}")
             if drop:
                 path.unlink()
                 notes.append(f"removed {path}")

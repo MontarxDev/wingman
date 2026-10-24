@@ -179,6 +179,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
 
     env.update(
         {
+            "WINGMAN_VERSION": (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip(),
             "WINGMAN_STATE_DIR": answers.get("state_dir") or "/etc/wingman",
             "WINGMAN_INSTALL_DIR": answers.get("install_dir") or "/opt/wingman",
             "WINGMAN_SHARED_DIR": answers.get("shared_dir") or "/srv/wingman/shared",
@@ -435,6 +436,29 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     return env
 
 
+# Admin pages and the sign-in form load external scripts only.
+ADMIN_CSP = "default-src 'self'; frame-ancestors 'none'; object-src 'none'"
+# Hashes are the three inline scripts in Open WebUI v0.12.3-slim index.html.
+# style-src allows the style attributes Svelte sets. There is no unsafe-eval.
+CHAT_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' "
+    "'sha256-IwbGmoRaOLT2V3cavVXQBCapN9X3Jy2mX1vd0rYDIHI=' "
+    "'sha256-BjYnA5gOFavJencaT9fUXnwdoM8QqIcXaYz91TLPgUA=' "
+    "'sha256-CxfdyNkEKKNqGWMcU3kSIjMX4xb+V6ahlVbKCOYbhzk='; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "media-src 'self' blob: data:; "
+    "worker-src 'self' blob:; "
+    "frame-src 'self'; "
+    "frame-ancestors 'none'; "
+    "object-src 'none'; "
+    "base-uri 'self'"
+)
+
+
 def render_caddy(env: dict[str, str]) -> str:
     domain = env.get("WINGMAN_DOMAIN", "")
     m365 = ""
@@ -445,10 +469,16 @@ def render_caddy(env: dict[str, str]) -> str:
 		reverse_proxy ms365:3000
 	}
 """
-    admin_proxy = """	@wingman_admin path /admin /admin/ /admin/app.js /admin/app.css /admin/brand.css /admin/favicon /admin/manifest.webmanifest /admin/branding/* /admin/api /admin/api/*
-	handle @wingman_admin {
+    admin_proxy = f"""	@wingman_admin path /admin /admin/ /admin/app.js /admin/app.css /admin/brand.css /admin/favicon /admin/manifest.webmanifest /admin/branding/* /admin/api /admin/api/*
+	handle @wingman_admin {{
+		header >Content-Security-Policy "{ADMIN_CSP}"
 		reverse_proxy admin:8080
-	}
+	}}
+"""
+    chat_proxy = f"""	handle {{
+		header >Content-Security-Policy "{CHAT_CSP}"
+		reverse_proxy chat-gate:8080
+	}}
 """
     security = """
 	encode gzip
@@ -460,7 +490,6 @@ def render_caddy(env: dict[str, str]) -> str:
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
-		Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; object-src 'none'"
 		-Server
 	}
 	log {
@@ -477,7 +506,9 @@ def render_caddy(env: dict[str, str]) -> str:
 		path /api/v1/auths/signin /api/v1/auths/signin/* /auth /auth/*
 		not remote_ip 127.0.0.1/32 ::1/128
 	}
-	respond @breakglass "Break-glass sign-in is only available from this server." 403
+	handle @breakglass {
+		respond "Break-glass sign-in is only available from this server." 403
+	}
 """
     tls = ""
     if env.get("WINGMAN_TLS_SOURCE") == "company":
@@ -511,8 +542,7 @@ def render_caddy(env: dict[str, str]) -> str:
 
 {domain} {{
 {security}{tls}	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
-{breakglass}{m365}{admin_proxy}	reverse_proxy chat-gate:8080
-}}
+{breakglass}{m365}{admin_proxy}{chat_proxy}}}
 """
     return f"""{{
 	admin off
@@ -523,8 +553,7 @@ def render_caddy(env: dict[str, str]) -> str:
 }}
 
 :80 {{
-{security}{breakglass}{m365}{admin_proxy}	reverse_proxy chat-gate:8080
-}}
+{security}{breakglass}{m365}{admin_proxy}{chat_proxy}}}
 """
 
 

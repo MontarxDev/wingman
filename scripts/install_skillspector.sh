@@ -28,7 +28,7 @@ if digest != expected:
     sys.stderr.write("SkillSpector wheel hash does not match the pin.\n")
     sys.exit(1)
 venv_path = Path(venv)
-subprocess.run([sys.executable, "-m", "venv", str(venv_path)], check=True)
+subprocess.run([sys.executable, "-m", "venv", "--copies", str(venv_path)], check=True)
 pip = venv_path / "bin" / "pip"
 subprocess.run([str(pip), "install", "--disable-pip-version-check", str(wheel)], check=True)
 binary = venv_path / "bin" / "skillspector"

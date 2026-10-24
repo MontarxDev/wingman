@@ -1,0 +1,20 @@
+ARG PYTHON_IMAGE=python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c
+FROM ${PYTHON_IMAGE}
+
+# The venv lives outside /opt/wingman so a bind mount of the install tree
+# cannot hide it. --copies puts a Python from this image in the venv. A venv
+# built on the host points at /usr/bin/python3, which this image does not have,
+# and the scanner then fails with "skillspector: not found".
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    WINGMAN_SKILLSPECTOR_VENV=/opt/skillspector-venv \
+    WINGMAN_SKILLSPECTOR=/opt/skillspector-venv/bin/skillspector
+
+COPY supply/skillspector.pin /opt/wingman/supply/skillspector.pin
+COPY scripts/install_skillspector.sh /opt/wingman/scripts/install_skillspector.sh
+COPY lib/__init__.py /opt/wingman/lib/__init__.py
+COPY lib/skillspector.py /opt/wingman/lib/skillspector.py
+COPY compose/skillspector_sidecar.py /opt/wingman/compose/skillspector_sidecar.py
+
+RUN python -m venv --copies /opt/skillspector-venv \
+    && bash /opt/wingman/scripts/install_skillspector.sh \
+    && /opt/skillspector-venv/bin/skillspector --version

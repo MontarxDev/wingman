@@ -269,7 +269,12 @@ services:
 
   skillspector:
     <<: *lockdown
-    image: ${PYTHON_IMAGE}
+    image: wingman-skillspector:${WINGMAN_VERSION}
+    build:
+      context: ${WINGMAN_INSTALL_DIR}
+      dockerfile: compose/skillspector.Dockerfile
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE}
     network_mode: "none"
     restart: unless-stopped
     environment:
@@ -277,7 +282,7 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
       WINGMAN_SKILLSPECTOR_ISOLATED: "1"
-      WINGMAN_SKILLSPECTOR: /opt/wingman/skillspector-venv/bin/skillspector
+      WINGMAN_SKILLSPECTOR: /opt/skillspector-venv/bin/skillspector
       WINGMAN_SKILLSPECTOR_LISTEN: /skillspector/skillspector.sock
     volumes:
       - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
@@ -356,9 +361,10 @@ services:
   code-runner:
     <<: *lockdown
     profiles: ["code"]
-    # gVisor is the default. runc is not this service's runtime. The entrypoint
-    # starts as root, installs a deny-all OUTPUT rule, and drops privileges.
-    # no-new-privileges blocks that drop, so the caps stay until the entrypoint drops them.
+    # gVisor is the default. runc is not this service's runtime. The sandbox
+    # network is internal, so this container is not given a capability that
+    # can change firewall rules. The image entrypoint starts the terminal
+    # without calling the upstream script that exits when iptables fails.
     runtime: runsc
     user: "0:0"
     security_opt:
@@ -371,10 +377,6 @@ services:
       - FOWNER
       - SETGID
       - SETUID
-      # The entrypoint installs a deny-all OUTPUT rule, then capsh drops NET_ADMIN.
-      - NET_ADMIN
-      - NET_RAW
-      - SETPCAP
     # The wrapper is a regular file inside the image. Do not bind-mount it over
     # /usr/sbin/iptables: that path is a symlink, Docker follows it, and the
     # wrapper replaces the nft binary and recurses until the pid limit.
@@ -382,7 +384,7 @@ services:
       context: ${WINGMAN_INSTALL_DIR}/sandbox
       args:
         OPEN_TERMINAL_IMAGE: ${OPEN_TERMINAL_IMAGE}
-    image: wingman-code-runner:0.14.2
+    image: wingman-code-runner:${WINGMAN_VERSION}
     restart: unless-stopped
     env_file:
       - ./telemetry.env

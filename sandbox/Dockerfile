@@ -16,6 +16,12 @@ RUN set -eu; \
     if [ -e /usr/sbin/iptables-legacy ]; then cp -L /usr/sbin/iptables-legacy /usr/lib/wingman/iptables-legacy; chmod 755 /usr/lib/wingman/iptables-legacy; fi; \
     rm -f /usr/sbin/iptables
 COPY iptables-legacy /usr/sbin/iptables
-RUN chmod 755 /usr/sbin/iptables
+COPY entrypoint.sh /usr/local/bin/wingman-entrypoint.sh
+RUN chmod 755 /usr/sbin/iptables /usr/local/bin/wingman-entrypoint.sh
 ENV WINGMAN_IPTABLES_NFT=/usr/lib/wingman/iptables-nft \
     WINGMAN_IPTABLES_LEGACY=/usr/lib/wingman/iptables-legacy
+# Do not use the image entrypoint. It runs iptables under set -e and exits
+# when the filter table cannot be changed, and it keeps a capability this
+# container is not given.
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/wingman-entrypoint.sh"]
+CMD ["run"]

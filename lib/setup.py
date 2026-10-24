@@ -422,6 +422,8 @@ def code_runner_health(compose_text: str | None = None) -> str:
         return "Code runner: unhealthy. gVisor (runsc) is not the runtime."
     if "iptables-legacy:/usr/sbin/iptables" in block:
         return "Code runner: unhealthy. The iptables wrapper is mounted over a symlink and will recurse."
+    if "\n      - NET_ADMIN\n" in block or "\n      - NET_RAW\n" in block:
+        return "Code runner: unhealthy. The container is given a capability that can change the firewall."
     webui_network = ""
     for line in webui.splitlines():
         if "networks:" in line:
@@ -431,7 +433,8 @@ def code_runner_health(compose_text: str | None = None) -> str:
         return "Code runner: unhealthy. Open WebUI is on the sandbox network, so the sandbox can reach port 8080."
     return (
         "Code runner: gVisor (runsc), an internal network, and no route to Open WebUI. "
-        "The firewall wrapper is a regular file in the image and probes nft and legacy."
+        "The firewall wrapper is a regular file in the image and probes nft and legacy. "
+        "The process is not given NET_ADMIN."
     )
 
 
@@ -787,26 +790,25 @@ def _apply(raw: dict, log=log_print) -> dict:
     else:
         log("Leaving container egress unchanged for this run.")
     ensure_postgres_tls(STATE / "secrets" / "postgres")
-    if "code" in set(profiles_for(env)):
-        log("Stopping the code runner so this run can rebuild it. Its workspace is temporary.")
-        _compose(env, log, "rm", "-s", "-f", "code-runner", check=False)
+    log("Stopping built containers so this run does not reuse an older image.")
+    _compose(env, log, "rm", "-s", "-f", "code-runner", "skillspector", check=False)
     if hasattr(log, "begin"):
         log.begin("images")
     log("Downloading container images. The log keeps errors only. The status line shows the download.")
     services = pull_services(env)
     _compose(env, log, "pull", *services, progress="json")
     if pull_only:
-        _compose(env, log, "up", "-d", "ollama")
+        _compose(env, log, "up", "-d", "--build", "--force-recreate", "ollama")
     elif hold_updates:
         if hasattr(log, "begin"):
             log.begin("assistant")
         log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
-        _compose(env, log, "up", "-d", "--remove-orphans", extra_files=(str(online),))
+        _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans", extra_files=(str(online),))
     else:
         if hasattr(log, "begin"):
             log.begin("assistant")
         log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
-        _compose(env, log, "up", "-d", "--remove-orphans")
+        _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans")
     engine = env.get("WINGMAN_ENGINE", "ollama")
     if not pull_only and engine == "ollama":
         # The vLLM container is stopped, not removed, and its weight cache stays.
@@ -877,7 +879,7 @@ def _apply(raw: dict, log=log_print) -> dict:
         _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
         if hasattr(log, "begin"):
             log.begin("restart")
-        _compose(env, log, "up", "-d")
+        _compose(env, log, "up", "-d", "--build", "--force-recreate")
     if not answers.get("e2e"):
         if hasattr(log, "begin"):
             log.begin("check")
