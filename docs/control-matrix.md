@@ -107,7 +107,7 @@ Office files, meeting notes, mailbox help, and spreadsheet questions. No new con
 | Meeting notes | built | Audio and video stay local. The plan names faster-whisper, a planning estimate for GPU or CPU, and no speaker labels. WhisperX was reviewed and does not vet clean, so diarization stays unavailable. Weights are not downloaded. | `tests/test_copilot.py` |
 | Mailbox help | built | Summaries, drafts, and meeting times use the signed-in mailbox only. Send is refused. Drafts are local until the admin opts in, and even then this process does not call Graph and does not send. | `tests/test_copilot.py` |
 | Spreadsheet questions | built | A fixed script uses the pinned analysis imports and no network. The code is returned when asked. The container is not started here. | `tests/test_copilot.py` |
-| Group toggles | built | Office, meetings, mail, and analysis default off. The group name is case sensitive. Auditors can read the policy. Helpdesk cannot save it. | `tests/test_copilot.py` |
+| Group toggles | built | A fresh install turns office, meetings, and analysis on for each group chosen in the wizard. Mail stays off. An existing policy file is kept. The group name is case sensitive. Auditors can read the policy. Helpdesk cannot save it. | `tests/test_copilot.py`; `tests/test_rc9.py` |
 
 ## Institution branding 0.2.11
 

@@ -633,6 +633,14 @@ def _write_access_policy(answers: dict) -> None:
             "grace_minutes": answers.get("grace_minutes") or "15",
         }
     )
+    from lib.copilot import fresh_install_policy, save_policy
+
+    policy_path = runtime / "copilot" / "policy.json"
+    if not policy_path.exists():
+        save_policy(
+            runtime,
+            fresh_install_policy(list(answers.get("groups") or []), m365_drafts=answers.get("m365_drafts")),
+        )
     note = STATE / "rsyslog-wingman.conf"
     note.write_text(syslog_snippet(answers.get("offbox") or "local", answers.get("syslog_host") or ""))
     note.chmod(0o600)
@@ -642,6 +650,24 @@ def assert_groups_private(answers: dict, env: dict) -> None:
     public = [name for name in answers["groups"] if name in set(env.get("WINGMAN_PUBLIC_GROUPS", "").split(",")) and name]
     if public and not answers.get("allow_public"):
         raise ValueError("Refusing public groups without allow_public. Knowledge bases are private by default.")
+
+
+def replace_built_services(env: dict, log, prepare, start) -> None:
+    """Build the local images, then swap the containers.
+
+    The code runner is removed only after its image has been built. If the
+    step that starts it then fails, the container is created again. A failed
+    build never reaches the remove, so the copy that is already running stays up.
+    """
+    prepare()
+    log("Stopping built containers so this run does not reuse an older image.")
+    _compose(env, log, "rm", "-s", "-f", "code-runner", "skillspector", check=False)
+    try:
+        start()
+    except Exception:
+        log("A step failed after stopping the code runner. Starting it again.")
+        _compose(env, log, "up", "-d", "--no-build", "code-runner", "skillspector", check=False)
+        raise
 
 
 def install_skillspector(answers: dict, log, run=None) -> bool:
@@ -790,25 +816,36 @@ def _apply(raw: dict, log=log_print) -> dict:
     else:
         log("Leaving container egress unchanged for this run.")
     ensure_postgres_tls(STATE / "secrets" / "postgres")
-    log("Stopping built containers so this run does not reuse an older image.")
-    _compose(env, log, "rm", "-s", "-f", "code-runner", "skillspector", check=False)
-    if hasattr(log, "begin"):
-        log.begin("images")
-    log("Downloading container images. The log keeps errors only. The status line shows the download.")
-    services = pull_services(env)
-    _compose(env, log, "pull", *services, progress="json")
+
+    def _download_images() -> None:
+        if hasattr(log, "begin"):
+            log.begin("images")
+        log("Downloading container images. The log keeps errors only. The status line shows the download.")
+        services = pull_services(env)
+        _compose(env, log, "pull", *services, progress="json")
+        built = ["skillspector"]
+        if "code" in profiles_for(env):
+            built.insert(0, "code-runner")
+        log("Building the code runner and SkillSpector before replacing the copies that are running.")
+        _compose(env, log, "build", *built)
+
+    def _start_stack() -> None:
+        if pull_only:
+            _compose(env, log, "up", "-d", "--build", "--force-recreate", "ollama")
+            return
+        if hasattr(log, "begin"):
+            log.begin("assistant")
+        log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
+        if hold_updates:
+            _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans", extra_files=(str(online),))
+        else:
+            _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans")
+
     if pull_only:
-        _compose(env, log, "up", "-d", "--build", "--force-recreate", "ollama")
-    elif hold_updates:
-        if hasattr(log, "begin"):
-            log.begin("assistant")
-        log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
-        _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans", extra_files=(str(online),))
+        _download_images()
+        _start_stack()
     else:
-        if hasattr(log, "begin"):
-            log.begin("assistant")
-        log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
-        _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans")
+        replace_built_services(env, log, _download_images, _start_stack)
     engine = env.get("WINGMAN_ENGINE", "ollama")
     if not pull_only and engine == "ollama":
         # The vLLM container is stopped, not removed, and its weight cache stays.

@@ -438,6 +438,19 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
 
 # Admin pages and the sign-in form load external scripts only.
 ADMIN_CSP = "default-src 'self'; frame-ancestors 'none'; object-src 'none'"
+# Shown when chat-gate is stopped for a restore. The measured gap is about 15 seconds.
+MAINTENANCE_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wingman is restoring a backup</title>
+</head>
+<body>
+<h1>Wingman is restoring a backup</h1>
+<p>Chat is briefly unavailable. This usually takes about 15 seconds. Refresh this page.</p>
+</body>
+</html>
+"""
 # Hashes are the three inline scripts in Open WebUI v0.12.3-slim index.html.
 # style-src allows the style attributes Svelte sets. There is no unsafe-eval.
 CHAT_CSP = (
@@ -478,6 +491,13 @@ def render_caddy(env: dict[str, str]) -> str:
     chat_proxy = f"""	handle {{
 		header >Content-Security-Policy "{CHAT_CSP}"
 		reverse_proxy chat-gate:8080
+	}}
+"""
+    # chat-gate is stopped while a backup is restored, so this page cannot come from the gate.
+    maintenance = f"""	handle_errors 502 503 504 {{
+		header Content-Type "text/html; charset=utf-8"
+		header >Content-Security-Policy "{ADMIN_CSP}"
+		respond `{MAINTENANCE_HTML}` 503
 	}}
 """
     security = """
@@ -542,7 +562,7 @@ def render_caddy(env: dict[str, str]) -> str:
 
 {domain} {{
 {security}{tls}	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
-{breakglass}{m365}{admin_proxy}{chat_proxy}}}
+{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
 """
     return f"""{{
 	admin off
@@ -553,7 +573,7 @@ def render_caddy(env: dict[str, str]) -> str:
 }}
 
 :80 {{
-{security}{breakglass}{m365}{admin_proxy}{chat_proxy}}}
+{security}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
 """
 
 

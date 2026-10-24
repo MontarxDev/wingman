@@ -63,6 +63,29 @@ def empty_policy() -> dict:
     return {"groups": {}, "m365_drafts": False}
 
 
+def _opted_in(value) -> bool:
+    """True only for a real yes. The string "false" must stay off."""
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return value is True
+
+
+def fresh_install_policy(groups: list[str], m365_drafts=False) -> dict:
+    """Defaults written when a new install has no copilot policy file.
+
+    Office files, meeting notes, and spreadsheet analysis are on for each
+    group the wizard created. Mail stays off. Outlook drafts follow an
+    explicit install answer and stay off otherwise. An existing policy file
+    is not replaced.
+    """
+    flags = {"office": True, "meetings": True, "mail": False, "analysis": True}
+    named: list[str] = []
+    for name in groups or []:
+        if isinstance(name, str) and name not in named:
+            named.append(name)
+    return {"groups": {name: dict(flags) for name in named}, "m365_drafts": _opted_in(m365_drafts)}
+
+
 def normalize_policy(raw: dict) -> dict:
     if not isinstance(raw, dict):
         raise CopilotError("That policy was not understood.")
@@ -914,7 +937,11 @@ def _label_score(table: dict, index: int, folded: str) -> int:
 
 
 def _comparison_answer(table: dict, question: str) -> str:
-    """Name the winning row when the question compares two values."""
+    """Name the winning group when the question compares two values.
+
+    Rows that share a label are summed first. A question that asks for an
+    average uses the mean of each group instead. One row per label is unchanged.
+    """
     folded = (question or "").lower()
     if not any(token in folded for token in ("beat", "higher", "more than", "which", "greater", "outperform", "ahead of")):
         return ""
@@ -960,8 +987,22 @@ def _comparison_answer(table: dict, question: str) -> str:
             pairs.append((label, value))
     if len(pairs) < 2:
         return ""
-    named = [pair for pair in pairs if pair[0].lower() in folded]
-    chosen = named if len(named) >= 2 else pairs
+    grouped: dict[str, list[float]] = {}
+    order: list[str] = []
+    for label, value in pairs:
+        if label not in grouped:
+            order.append(label)
+            grouped[label] = []
+        grouped[label].append(value)
+    mean = any(word in folded for word in ("average", "mean", "avg"))
+    totals = []
+    for label in order:
+        values = grouped[label]
+        totals.append((label, sum(values) / len(values) if mean else sum(values)))
+    if len(totals) < 2:
+        return ""
+    named = [pair for pair in totals if pair[0].lower() in folded]
+    chosen = named if len(named) >= 2 else totals
     winner = max(chosen, key=lambda item: item[1])
     loser = min(chosen, key=lambda item: item[1])
     if winner[1] == loser[1]:
