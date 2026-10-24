@@ -1,0 +1,1161 @@
+"""The one Wingman setup path used by the CLI and the browser wizard."""
+
+from __future__ import annotations
+
+from lib.compat import env_get
+
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import urllib.request
+from pathlib import Path
+
+from lib.models import (
+    CONCURRENCY_NOTE,
+    catalog_entry,
+    describe,
+    detect_hardware,
+    plan_install,
+    probe_body,
+    run_capability_suite,
+)
+from lib.render_env import build_env, format_env, load_versions, parse_env, render_caddy
+from lib.security.controls import access_policy_text, apply_security_defaults, syslog_snippet
+
+ROOT = Path(env_get("WINGMAN_ROOT", Path(__file__).resolve().parents[1]))
+STATE = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
+SHARED = Path(env_get("WINGMAN_SHARED_DIR", "/srv/wingman/shared"))
+COMPOSE = ROOT / "compose" / "docker-compose.yml"
+VERSIONS = ROOT / "VERSIONS"
+GROUP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}")
+DEFAULT_SETUP_PORT = 8790
+
+
+def log_print(line: str) -> None:
+    print(line, flush=True)
+
+
+def setup_port() -> int:
+    raw = env_get("WINGMAN_SETUP_PORT", "").strip() or str(DEFAULT_SETUP_PORT)
+    try:
+        port = int(raw)
+    except ValueError:
+        raise SystemExit(f"WINGMAN_SETUP_PORT must be a TCP port from 1 to 65535, not {raw!r}.") from None
+    if not 1 <= port <= 65535:
+        raise SystemExit(f"WINGMAN_SETUP_PORT must be a TCP port from 1 to 65535, not {port}.")
+    return port
+
+
+def normalize(raw: dict) -> dict:
+    answers = dict(raw)
+    if env_get("WINGMAN_E2E") == "1":
+        answers["e2e"] = True
+        answers["skip_docling"] = True
+        answers.setdefault("model", "qwen2.5:0.5b")
+        answers.setdefault("embed_model", "all-minilm")
+    if env_get("WINGMAN_SKIP_FIREWALL") == "1":
+        answers["skip_firewall"] = True
+    if env_get("WINGMAN_SKIP_GPU") == "1":
+        answers["skip_gpu"] = True
+    if answers.get("auth") == "later":
+        answers["auth"] = "local"
+    answers.setdefault("auth", "local")
+    answers.setdefault("org_name", "Wingman")
+    groups = answers.get("groups") or ["staff"]
+    if isinstance(groups, str):
+        groups = [part.strip() for part in groups.replace("\n", ",").split(",") if part.strip()]
+    clean = []
+    for name in groups:
+        if not GROUP_NAME.fullmatch(name) or "/" in name or ".." in name:
+            raise ValueError(f"Group name is not safe for a folder: {name!r}")
+        clean.append(name)
+    if not clean:
+        raise ValueError("Choose at least one group.")
+    answers["groups"] = clean
+    if not answers.get("admin_email") or "@" not in answers["admin_email"]:
+        raise ValueError("An admin email address is required.")
+    addons = answers.get("addons") or []
+    if isinstance(addons, str):
+        addons = [part.strip() for part in addons.split(",") if part.strip()]
+    if "vllm" in addons:
+        addons = [name for name in addons if name != "vllm"]
+        answers.setdefault("engine", "vllm")
+    if answers.get("m365"):
+        addons.append("m365")
+    answers["addons"] = sorted(set(addons))
+    if answers.get("auth") == "ldap":
+        answers["ldap_use_tls"] = True
+        answers["ldap_port"] = "636"
+    if answers.get("e2e"):
+        answers["engine"] = "ollama"
+    elif answers.get("engine"):
+        engine = str(answers["engine"]).lower()
+        if engine not in {"ollama", "vllm", "both"}:
+            raise ValueError("engine must be ollama, vllm, or both")
+        answers["engine"] = engine
+    from lib.branding import BrandingError, accept_answers
+
+    try:
+        record, assets = accept_answers(answers.get("branding"), answers.get("org_name") or "Wingman")
+    except BrandingError as exc:
+        raise ValueError(str(exc)) from exc
+    answers["branding"] = record
+    answers["_brand_assets"] = assets
+    return apply_security_defaults(answers)
+
+
+def hardware(users: int = 4, vision: bool = False, engine: str | None = None) -> dict:
+    hw = detect_hardware()
+    if env_get("WINGMAN_E2E") == "1":
+        info = describe(hw, users=1, vision=False, engine="ollama")
+        info["recommended_model"] = "qwen2.5:0.5b"
+        info["engine"] = "ollama"
+        info["note"] = "Recommended for this computer: qwen2.5:0.5b."
+        info["choices"] = [
+            {
+                "id": "qwen2.5:0.5b",
+                "engine": "ollama",
+                "label": "qwen2.5:0.5b — small CPU test model",
+                "why": "Pinned for the automated install.",
+                "ollama_tag": "qwen2.5:0.5b",
+            }
+        ]
+        info["alternatives"] = []
+        info["embed_model"] = "all-minilm"
+        info["rejected"] = []
+        info["reranker"] = ""
+        info["hybrid_search"] = False
+        info["concurrency_note"] = CONCURRENCY_NOTE
+        return info
+    return describe(hw, users=users, vision=vision, engine=engine)
+
+
+def lan_ip() -> str:
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.connect(("10.255.255.255", 1))
+        address = sock.getsockname()[0]
+        sock.close()
+        if address and not address.startswith("127."):
+            return address
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def test_entra(tenant_id: str, client_id: str) -> dict:
+    tenant_id = (tenant_id or "").strip()
+    client_id = (client_id or "").strip()
+    guid = re.compile(r"^[0-9a-fA-F-]{36}$")
+    if not guid.match(tenant_id):
+        return {"ok": False, "message": "Tenant ID should be the Directory (tenant) ID from Entra."}
+    if not guid.match(client_id):
+        return {"ok": False, "message": "Client ID should be the Application (client) ID from the app registration."}
+    url = f"https://login.microsoftonline.com/{tenant_id}/v2.0/.well-known/openid-configuration"
+    try:
+        with urllib.request.urlopen(url, timeout=15) as response:
+            payload = json.loads(response.read().decode())
+    except Exception as exc:
+        return {"ok": False, "message": f"Could not reach Entra for that tenant: {exc}"}
+    if "authorization_endpoint" not in payload:
+        return {"ok": False, "message": "Entra answered, but the discovery document was not usable."}
+    return {
+        "ok": True,
+        "message": "Entra published a sign-in document for this tenant. The client secret is checked when someone signs in.",
+    }
+
+
+def test_ldap(host: str, port: int, use_tls: bool, bind_dn: str, password: str, search_base: str) -> dict:
+    host = (host or "").strip()
+    if not host or not bind_dn or not search_base:
+        return {"ok": False, "message": "Host, bind DN, and search base are required."}
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        return {"ok": False, "message": "Port must be a number."}
+    try:
+        with socket.create_connection((host, port), timeout=8):
+            pass
+    except OSError as exc:
+        scheme = "LDAPS" if use_tls else "LDAP"
+        return {"ok": False, "message": f"Could not open {scheme} to {host}:{port}: {exc}"}
+    if not shutil.which("ldapsearch"):
+        return {"ok": True, "message": f"TCP connection to {host}:{port} succeeded. Install ldap-utils to test the bind."}
+    with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+        handle.write(password or "")
+        secret_path = handle.name
+    os.chmod(secret_path, 0o600)
+    ldap_url = f"{'ldaps' if use_tls else 'ldap'}://{host}:{port}"
+    command = [
+        "ldapsearch",
+        "-H",
+        ldap_url,
+        "-D",
+        bind_dn,
+        "-y",
+        secret_path,
+        "-b",
+        search_base,
+        "-s",
+        "base",
+        "-LLL",
+        "(objectClass=*)",
+        "dn",
+    ]
+    env = os.environ.copy()
+    if use_tls:
+        env["LDAPTLS_REQCERT"] = "allow"
+    try:
+        completed = subprocess.run(command, text=True, capture_output=True, timeout=20, env=env, check=False)
+    finally:
+        Path(secret_path).unlink(missing_ok=True)
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "bind failed").strip().splitlines()[-1]
+        return {"ok": False, "message": detail}
+    return {"ok": True, "message": "Bind succeeded and the search base is visible."}
+
+
+_PROGRESS_BAR = re.compile(r"[▏▎▍▌▋▊▉█━]")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def hide_progress_line(line: str) -> bool:
+    """Drop docker and ollama progress bars. Keep errors and ordinary log lines."""
+    if re.search(r"error|fail|fatal|denied|refused", line, re.IGNORECASE):
+        return False
+    visible = _ANSI.sub("", line).replace("\r", "").strip()
+    if not visible:
+        return True
+    if _PROGRESS_BAR.search(visible):
+        return True
+    if re.search(r"\d+(?:\.\d+)?\s*%", visible) and re.search(r"(?:B/s|pulling\s+\S+\s+\d)", visible, re.IGNORECASE):
+        return True
+    # Short transfer status lines only. A sentence such as "Downloading the Ollama chat model" stays in the log.
+    if "." not in visible and re.match(r"(?i)(pulling|verifying|extracting|downloading|writing manifest)\b", visible):
+        return True
+    return False
+
+
+def _run(
+    command: list[str],
+    log,
+    *,
+    cwd: Path | None = None,
+    env: dict | None = None,
+    check: bool = True,
+    input_text: str | None = None,
+) -> int:
+    log("$ " + " ".join(command))
+    process = subprocess.Popen(
+        command,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        stdin=subprocess.PIPE if input_text is not None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if input_text is not None and process.stdin is not None:
+        process.stdin.write(input_text)
+        process.stdin.close()
+    assert process.stdout is not None
+    for line in process.stdout:
+        raw = line.rstrip("\n")
+        if hasattr(log, "feed"):
+            log.feed(raw)
+        elif not hide_progress_line(raw):
+            log(raw)
+    code = process.wait()
+    if code != 0 and check:
+        raise RuntimeError(f"Command failed ({code}): {' '.join(command[:4])}")
+    return code
+
+
+def prepare_host(answers: dict, log=log_print) -> None:
+    env = os.environ.copy()
+    if answers.get("skip_firewall") or answers.get("e2e"):
+        env["WINGMAN_SKIP_FIREWALL"] = "1"
+    if answers.get("skip_gpu") or answers.get("e2e"):
+        env["WINGMAN_SKIP_GPU"] = "1"
+    env["WINGMAN_TLS_SOURCE"] = answers.get("tls_source") or "acme"
+    env["WINGMAN_AUTO_REBOOT"] = answers.get("auto_reboot") or "off"
+    env["WINGMAN_OFFBOX"] = answers.get("offbox") or "local"
+    if answers.get("e2e"):
+        env["WINGMAN_SKIP_SUPPLY"] = "1"
+        env["WINGMAN_SKIP_EGRESS"] = "1"
+    env["WINGMAN_SETUP_PORT"] = str(setup_port())
+    _run(["bash", str(ROOT / "scripts" / "host_setup.sh")], log, env=env)
+
+
+def pull_services(env: dict) -> list[str]:
+    """Registry images only. The code runner is built on this machine and must not be pulled."""
+    names = ["caddy", "admin", "db", "ollama", "ollama-proxy", "open-webui", "chat-gate", "ingest"]
+    profiles = set(profiles_for(env))
+    if "docling" in profiles:
+        names.append("docling")
+    if "searxng" in profiles:
+        names.append("searxng")
+    if "n8n" in profiles:
+        names.extend(["n8n", "oauth2-proxy"])
+    if "kuma" in profiles:
+        names.extend(["kuma", "oauth2-kuma"])
+    if "m365" in profiles:
+        names.append("ms365")
+    if "vllm" in profiles:
+        names.append("vllm")
+    return names
+
+
+def ensure_postgres_tls(folder: Path) -> None:
+    """A self-signed certificate for the database container. Clients use sslmode=require."""
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    cert = folder / "server.crt"
+    key = folder / "server.key"
+    if cert.is_file() and key.is_file() and cert.stat().st_size > 0 and key.stat().st_size > 0:
+        return
+    if shutil.which("openssl") is None:
+        raise RuntimeError("openssl is required to create the database certificate.")
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            "-days",
+            "825",
+            "-subj",
+            "/CN=db",
+            "-addext",
+            "subjectAltName=DNS:db,DNS:localhost",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    os.chmod(cert, 0o644)
+    os.chmod(key, 0o640)
+
+
+def profiles_for(env: dict) -> list[str]:
+    e2e = env.get("WINGMAN_E2E") == "1" or env_get("WINGMAN_E2E") == "1"
+    selected = []
+    if env.get("CONTENT_EXTRACTION_ENGINE") == "docling" and not e2e:
+        selected.append("docling")
+    if not e2e:
+        selected.append("code")
+        selected.append("kuma")
+    for addon in env.get("WINGMAN_ADDONS", "").split(","):
+        if addon and addon != "vllm" and not (e2e and addon == "laya"):
+            selected.append(addon)
+    engine = env.get("WINGMAN_ENGINE", "ollama")
+    if engine in {"vllm", "both"} and not e2e:
+        selected.append("vllm")
+    return selected
+
+
+def install_steps(answers: dict) -> list:
+    """Plain-English install steps. Minutes are the usual time, not a promise."""
+    from lib.progress import Step
+
+    e2e = bool(answers.get("e2e"))
+    engine = (answers.get("engine") or "ollama").lower()
+    pull_only = bool(answers.get("pull_only"))
+    hold = not e2e and not answers.get("skip_firewall")
+    steps = [
+        Step("prepare", "Preparing the server", 8),
+        Step("settings", "Saving settings and folders", 1),
+    ]
+    if "laya" in (answers.get("addons") or []) and not pull_only and not e2e:
+        steps.append(Step("laya", "Building the Laya add-on", 8))
+    if hold:
+        steps.append(Step("egress-open", "Opening download access", 1))
+    steps.append(Step("images", "Downloading container images", 20))
+    if engine in {"ollama", "both"} or e2e:
+        steps.append(Step("chat", "Downloading the chat model", 15))
+    else:
+        steps.append(Step("chat", "Leaving chat on vLLM", 1))
+    steps.append(Step("embed", "Downloading the embedding model", 4))
+    if pull_only:
+        if hold:
+            steps.append(Step("egress-close", "Closing download access", 1))
+        steps.append(Step("ready", "Finishing the download", 1))
+        return steps
+    steps.append(Step("assistant", "Starting the assistant", 5))
+    if engine in {"vllm", "both"} and not e2e:
+        steps.append(Step("vllm", "Waiting for the vLLM model to load", 12))
+    if hold:
+        steps.append(Step("egress-close", "Closing download access", 1))
+        steps.append(Step("restart", "Restarting with downloads closed", 2))
+    if not e2e:
+        steps.append(Step("check", "Checking that the model can answer", 4))
+    steps.append(Step("access", "Restricting models to the selected groups", 2))
+    steps.append(Step("ready", "Finishing setup", 1))
+    return steps
+
+
+def code_runner_health(compose_text: str | None = None) -> str:
+    """Plain status for the code runner.
+
+    gVisor is the default. The iptables wrapper is a regular file in the image.
+    A bind mount over the iptables symlink replaces the nft binary and the
+    wrapper then recurses until the process limit. Open WebUI is not on the
+    sandbox network.
+    """
+    text = compose_text if compose_text is not None else (ROOT / "compose" / "docker-compose.yml").read_text()
+    block = ""
+    if "\n  code-runner:\n" in text:
+        block = text.split("\n  code-runner:\n", 1)[1].split("\n  terminal-bridge:\n", 1)[0]
+    webui = ""
+    if "\n  open-webui:\n" in text:
+        webui = text.split("\n  open-webui:\n", 1)[1].split("\n  chat-gate:\n", 1)[0]
+    if "runtime: runsc" not in block:
+        return "Code runner: unhealthy. gVisor (runsc) is not the runtime."
+    if "iptables-legacy:/usr/sbin/iptables" in block:
+        return "Code runner: unhealthy. The iptables wrapper is mounted over a symlink and will recurse."
+    if "\n      - NET_ADMIN\n" in block or "\n      - NET_RAW\n" in block:
+        return "Code runner: unhealthy. The container is given a capability that can change the firewall."
+    webui_network = ""
+    for line in webui.splitlines():
+        if "networks:" in line:
+            webui_network = line
+            break
+    if "sandbox" in webui_network:
+        return "Code runner: unhealthy. Open WebUI is on the sandbox network, so the sandbox can reach port 8080."
+    return (
+        "Code runner: gVisor (runsc), an internal network, and no route to Open WebUI. "
+        "The firewall wrapper is a regular file in the image and probes nft and legacy. "
+        "The process is not given NET_ADMIN."
+    )
+
+
+def _compose(
+    env: dict,
+    log,
+    *args: str,
+    extra_profiles: tuple[str, ...] = (),
+    extra_files: tuple[str, ...] = (),
+    check: bool = True,
+    progress: str = "quiet",
+    input_text: str | None = None,
+) -> int:
+    command = ["docker", "compose", "--progress", progress, "--env-file", str(STATE / "env"), "-f", str(COMPOSE)]
+    gpu = STATE / "gpu.yml"
+    if gpu.exists():
+        command.extend(["-f", str(gpu)])
+    if str(env.get("MS365_DRAFTS", "")).lower() == "true":
+        command.extend(["-f", str(ROOT / "compose" / "ms365-drafts.yml")])
+    for extra in extra_files:
+        command.extend(["-f", extra])
+    profiles = profiles_for(env)
+    for name in extra_profiles:
+        if name not in profiles:
+            profiles.append(name)
+    for name in profiles:
+        command.extend(["--profile", name])
+    command.extend(args)
+    return _run(command, log, cwd=ROOT / "compose", check=check, input_text=input_text)
+
+
+def _write_gpu_override(info: dict, versions: dict | None = None) -> None:
+    path = STATE / "gpu.yml"
+    if info["gpu_vram_gb"] > 0 and shutil.which("nvidia-smi"):
+        versions = versions or load_versions(VERSIONS)
+        image = versions["DOCLING_GPU_IMAGE"]
+        if "@sha256:" not in image or "latest" in image.lower():
+            raise RuntimeError("DOCLING_GPU_IMAGE must be pinned by digest.")
+        # Ollama, vLLM, and Docling can use the GPU. The CUDA Docling image replaces the CPU one.
+        path.write_text(
+            "services:\n"
+            "  ollama:\n"
+            "    gpus: all\n"
+            "  vllm:\n"
+            "    gpus: all\n"
+            "  docling:\n"
+            f"    image: {image}\n"
+            "    gpus: all\n"
+        )
+    elif path.exists():
+        path.unlink()
+
+
+# Rounded planning figures, not registry byte counts. A real pull can differ.
+_IMAGE_GB = {
+    "base": 8,
+    "docling-cpu": 4,
+    "docling-gpu": 10,
+    "vllm": 12,
+    "searxng": 1,
+    "n8n": 2,
+    "m365": 1,
+    "laya": 1,
+}
+
+
+def download_plan_lines(env: dict, *, gpu: bool) -> list[str]:
+    parts = [("base container images", _IMAGE_GB["base"])]
+    e2e = env.get("WINGMAN_E2E") == "1"
+    if env.get("CONTENT_EXTRACTION_ENGINE") == "docling" and not e2e:
+        if gpu:
+            parts.append(("GPU Docling image, which is larger than the CPU image", _IMAGE_GB["docling-gpu"]))
+        else:
+            parts.append(("CPU Docling image", _IMAGE_GB["docling-cpu"]))
+    engine = env.get("WINGMAN_ENGINE") or "ollama"
+    if not e2e and engine in {"vllm", "both"}:
+        parts.append(("vLLM image", _IMAGE_GB["vllm"]))
+    addons = set(filter(None, (env.get("WINGMAN_ADDONS") or "").split(",")))
+    for addon, label in (("searxng", "web search image"), ("n8n", "n8n image"), ("m365", "Microsoft 365 image"), ("laya", "Laya image")):
+        if addon in addons:
+            parts.append((label, _IMAGE_GB[addon]))
+    image_total = sum(size for _, size in parts)
+    chat = env.get("WINGMAN_MODEL") or ""
+    entry = catalog_entry(chat)
+    chat_gb = None
+    vllm_gb = None
+    if entry is not None:
+        chat_gb = entry.ollama_gb
+        vllm_gb = entry.vllm_gb
+    embed = env.get("WINGMAN_EMBED_MODEL") or ""
+    if embed.startswith("all-minilm"):
+        embed_gb = 0.1
+    elif embed.startswith("nomic-embed-text"):
+        embed_gb = 0.3
+    else:
+        embed_gb = None
+    lines = ["Download plan (approximate; these are rounded planning figures, not measured registry sizes):"]
+    for label, size in parts:
+        lines.append(f"- {label}: about {size:g} GB")
+    lines.append(f"- Container images together: about {image_total:g} GB")
+    known = image_total
+    if engine in {"ollama", "both"}:
+        if chat_gb is None:
+            lines.append(f"- Chat model {chat}: size is not in the catalog, so it is left out of the time estimate")
+        else:
+            lines.append(f"- Chat model {chat}: {chat_gb:g} GB from the model catalog")
+            known += chat_gb
+    if engine in {"vllm", "both"}:
+        if vllm_gb is None:
+            lines.append(f"- vLLM weights for {chat}: size is not in the catalog, so they are left out of the time estimate")
+        else:
+            lines.append(f"- vLLM weights for {chat}: {vllm_gb:g} GB from the model catalog")
+            known += vllm_gb
+    if embed_gb is None:
+        lines.append(f"- Embedding model {embed}: size is not in the catalog")
+    else:
+        lines.append(f"- Embedding model {embed}: about {embed_gb:g} GB")
+        known += embed_gb
+    minutes = max(1, round(known * 1024 * 8 / 50 / 60))
+    lines.append(
+        f"At about 50 megabits per second, the known pieces take roughly {minutes} minutes. A faster link finishes sooner."
+    )
+    lines.append("To download first and finish setup later: sudo wingman install --config <file> --pull-only")
+    return lines
+
+
+def _write_htpasswd(env: dict) -> None:
+    password = env.get("WEBUI_ADMIN_PASSWORD") or ""
+    email = env.get("WEBUI_ADMIN_EMAIL") or "admin"
+    from lib.webui import bcrypt_hash
+
+    hashed = bcrypt_hash(password)
+    if password and password in hashed:
+        raise RuntimeError("Could not hash the admin password for the local admin gate.")
+    path = STATE / "oauth2.htpasswd"
+    path.write_text(f"{email}:{hashed}\n")
+    # oauth2-proxy runs as a non-root user and reads this mount. Mode 0644 is
+    # required inside the container. /etc/wingman stays mode 0750, so other
+    # accounts on the host still cannot open the file.
+    path.chmod(0o644)
+
+
+def _write_secrets(env: dict) -> None:
+    secret_dir = STATE / "secrets"
+    secret_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(secret_dir, 0o700)
+    for key in (
+        "WEBUI_SECRET_KEY",
+        "POSTGRES_PASSWORD",
+        "RESTIC_PASSWORD",
+        "WEBUI_ADMIN_PASSWORD",
+        "OAUTH2_PROXY_COOKIE_SECRET",
+        "OAUTH2_PROXY_COOKIE_SECRET_KUMA",
+    ):
+        value = env.get(key)
+        if not value:
+            continue
+        path = secret_dir / key.lower()
+        path.write_text(value + "\n")
+        path.chmod(0o600)
+    totp_path = secret_dir / "breakglass.totp"
+    if not totp_path.exists() or not totp_path.read_text().strip():
+        from lib.security.controls import new_breakglass
+
+        totp_path.write_text(new_breakglass()["totp_secret"] + "\n")
+        totp_path.chmod(0o600)
+
+
+def _write_access_policy(answers: dict) -> None:
+    path = STATE / "access.yaml"
+    path.write_text(access_policy_text(list(answers.get("groups") or [])))
+    path.chmod(0o600)
+    runtime = STATE / "runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    os.chmod(runtime, 0o700)
+    catalog = runtime / "retrieval-catalog.json"
+    legacy_catalog = STATE / "retrieval-catalog.json"
+    if not catalog.exists() and legacy_catalog.exists():
+        catalog.write_text(legacy_catalog.read_text())
+    if not catalog.exists():
+        catalog.write_text('{"documents":[]}\n')
+    catalog.chmod(0o600)
+    membership = runtime / "membership.json"
+    legacy_membership = STATE / "membership.json"
+    if not membership.exists() and legacy_membership.exists():
+        membership.write_text(legacy_membership.read_text())
+    if not membership.exists():
+        membership.write_text("{}\n")
+    membership.chmod(0o600)
+    from lib.sessions import SessionBook
+
+    SessionBook(STATE / "runtime" / "chat-sessions.json").save_settings(
+        {
+            "session_hours": answers.get("session_hours") or "8",
+            "idle_minutes": answers.get("idle_minutes") or "60",
+            "grace_minutes": answers.get("grace_minutes") or "15",
+        }
+    )
+    from lib.copilot import fresh_install_policy, save_policy
+
+    policy_path = runtime / "copilot" / "policy.json"
+    if not policy_path.exists():
+        save_policy(
+            runtime,
+            fresh_install_policy(list(answers.get("groups") or []), m365_drafts=answers.get("m365_drafts")),
+        )
+    note = STATE / "rsyslog-wingman.conf"
+    note.write_text(syslog_snippet(answers.get("offbox") or "local", answers.get("syslog_host") or ""))
+    note.chmod(0o600)
+
+
+def assert_groups_private(answers: dict, env: dict) -> None:
+    public = [name for name in answers["groups"] if name in set(env.get("WINGMAN_PUBLIC_GROUPS", "").split(",")) and name]
+    if public and not answers.get("allow_public"):
+        raise ValueError("Refusing public groups without allow_public. Knowledge bases are private by default.")
+
+
+def replace_built_services(env: dict, log, prepare, start) -> None:
+    """Build the local images, then swap the containers.
+
+    The code runner is removed only after its image has been built. If the
+    step that starts it then fails, the container is created again. A failed
+    build never reaches the remove, so the copy that is already running stays up.
+    """
+    prepare()
+    log("Stopping built containers so this run does not reuse an older image.")
+    _compose(env, log, "rm", "-s", "-f", "code-runner", "skillspector", check=False)
+    try:
+        start()
+    except Exception:
+        log("A step failed after stopping the code runner. Starting it again.")
+        _compose(env, log, "up", "-d", "--no-build", "code-runner", "skillspector", check=False)
+        raise
+
+
+def install_skillspector(answers: dict, log, run=None) -> bool:
+    """Install the pinned SkillSpector wheel. End-to-end and offline runs skip the download."""
+    if answers.get("e2e") or answers.get("skip_supply"):
+        log("SkillSpector download skipped for this run.")
+        return False
+    script = ROOT / "scripts" / "install_skillspector.sh"
+    (run or _run)(["bash", str(script)], log)
+    return True
+
+
+def apply(raw: dict, log=log_print) -> dict:
+    from lib.progress import InstallLog
+
+    tracker = log if isinstance(log, InstallLog) else InstallLog(echo=log, path=STATE / "install.log")
+    owns = tracker is not log
+    try:
+        return _apply(raw, tracker)
+    except Exception as exc:
+        if tracker.failure is None:
+            tracker.fail(exc)
+        tracker.write_failure()
+        raise
+    finally:
+        if owns:
+            tracker.close()
+
+
+def _apply(raw: dict, log=log_print) -> dict:
+    answers = normalize(raw)
+    info = detect_hardware()
+    if answers.get("e2e"):
+        answers.setdefault("model", "qwen2.5:0.5b")
+        answers.setdefault("embed_model", "all-minilm")
+        answers["engine"] = "ollama"
+        answers["reranker"] = ""
+        answers["hybrid_search"] = False
+    else:
+        plan = plan_install(info, answers)
+        warning = plan.pop("model_warning", "")
+        answers.update(plan)
+        if warning:
+            log("Warning: " + warning)
+        elif plan.get("model_why"):
+            log(plan["model_why"])
+    from lib.volumes import _wants_reset, database_volumes, list_kept_volumes, load_kept_env, reconcile_database
+
+    existing = load_kept_env(STATE)
+    try:
+        volumes = list_kept_volumes()
+    except OSError:
+        volumes = []
+    existing = reconcile_database(
+        existing,
+        volumes,
+        answers.get("reset_volumes"),
+        restore_password=answers.get("restore_postgres_password") or "",
+        restore_admin=answers.get("restore_admin_password") or "",
+    )
+    kept_database = bool(database_volumes(volumes)) and not _wants_reset(answers.get("reset_volumes"))
+    if hasattr(log, "set_steps"):
+        log.set_steps(install_steps(answers))
+        log.pull_only = bool(answers.get("pull_only"))
+        log.begin("prepare")
+    else:
+        log("Preparing the server (Docker, firewall, folders).")
+    prepare_host(answers, log)
+    log("Installing the pinned SkillSpector scanner.")
+    install_skillspector(answers, log)
+    STATE.mkdir(parents=True, exist_ok=True)
+    cert = STATE / "ldap-ca.crt"
+    provided = answers.get("ldap_ca_cert") or ""
+    if provided and Path(provided).is_file():
+        cert.write_bytes(Path(provided).read_bytes())
+        answers["ldap_ca_cert"] = "/etc/wingman/ldap-ca.crt"
+    elif not cert.exists():
+        cert.write_text("")
+    cert.chmod(0o600)
+    versions = load_versions(VERSIONS)
+    if not answers.get("domain") and not answers.get("webui_url"):
+        answers["webui_url"] = f"http://{lan_ip()}"
+    brand_assets = answers.pop("_brand_assets", None) or {}
+    env = build_env(answers, versions, existing)
+    assert_groups_private(answers, env)
+    pull_only = bool(answers.pop("pull_only", False))
+    if hasattr(log, "begin"):
+        log.begin("settings")
+    saved = {
+        key: value
+        for key, value in answers.items()
+        if "secret" not in key and "password" not in key and key not in {"allow_unfit", "model_warning"}
+    }
+    from lib.branding import commit as commit_brand
+
+    if answers.get("branding") or brand_assets:
+        commit_brand(STATE / "runtime", dict(answers.get("branding") or {}), brand_assets)
+    (STATE / "answers.json").write_text(json.dumps(saved, indent=2) + "\n")
+    (STATE / "answers.json").chmod(0o600)
+    if hasattr(log, "answers_saved"):
+        log.answers_saved = True
+    env_path = STATE / "env"
+    env_path.write_text(format_env(env))
+    env_path.chmod(0o600)
+    from lib.security.mail import write_alert_config
+
+    write_alert_config(STATE, answers)
+    (STATE / "Caddyfile").write_text(render_caddy(env))
+    log_dir = STATE / "caddy-log"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(log_dir, 0o755)
+    _write_htpasswd(env)
+    (STATE / "admin-credentials").write_text(
+        f"email={env['WEBUI_ADMIN_EMAIL']}\npassword={env['WEBUI_ADMIN_PASSWORD']}\n"
+    )
+    (STATE / "admin-credentials").chmod(0o600)
+    _write_secrets(env)
+    _write_access_policy(answers)
+    if answers.get("auth") == "ldap":
+        log("LDAP sign-in uses LDAPS on port 636 and an authenticator code. Entra ID uses Microsoft MFA instead.")
+    for name in answers["groups"]:
+        folder = SHARED / name
+        folder.mkdir(parents=True, exist_ok=True)
+        os.chmod(folder, 0o2770)
+    gpu_present = info.vram_gb > 0 and bool(shutil.which("nvidia-smi"))
+    _write_gpu_override({"gpu_vram_gb": info.vram_gb}, versions)
+    for line in download_plan_lines(env, gpu=gpu_present):
+        log(line)
+    if pull_only:
+        log("This run only downloads images and models. Setup is not finished until you install again without --pull-only.")
+    if "laya" in answers["addons"] and not pull_only:
+        if hasattr(log, "begin"):
+            log.begin("laya")
+        _ensure_laya(env, log)
+    hold_updates = not answers.get("e2e") and not answers.get("skip_firewall")
+    online = STATE / "hf-online.yml"
+    updates = STATE / "egress-updates-open"
+    if hold_updates:
+        online.write_text('services:\n  vllm:\n    environment:\n      HF_HUB_OFFLINE: "0"\n')
+        updates.write_text("open\n")
+        updates.chmod(0o600)
+        if hasattr(log, "begin"):
+            log.begin("egress-open")
+        log("Opening registry and model-host egress for this install.")
+        _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
+    else:
+        log("Leaving container egress unchanged for this run.")
+    ensure_postgres_tls(STATE / "secrets" / "postgres")
+
+    def _download_images() -> None:
+        if hasattr(log, "begin"):
+            log.begin("images")
+        log("Downloading container images. The log keeps errors only. The status line shows the download.")
+        services = pull_services(env)
+        _compose(env, log, "pull", *services, progress="json")
+        built = ["skillspector"]
+        if "code" in profiles_for(env):
+            built.insert(0, "code-runner")
+        log("Building the code runner and SkillSpector before replacing the copies that are running.")
+        _compose(env, log, "build", *built)
+
+    def _start_stack() -> None:
+        if pull_only:
+            _compose(env, log, "up", "-d", "--build", "--force-recreate", "ollama")
+            return
+        if hasattr(log, "begin"):
+            log.begin("assistant")
+        log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
+        if hold_updates:
+            _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans", extra_files=(str(online),))
+        else:
+            _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans")
+
+    if pull_only:
+        _download_images()
+        _start_stack()
+    else:
+        replace_built_services(env, log, _download_images, _start_stack)
+    engine = env.get("WINGMAN_ENGINE", "ollama")
+    if not pull_only and engine == "ollama":
+        # The vLLM container is stopped, not removed, and its weight cache stays.
+        log("Stopping vLLM if it was running. Downloaded weights and the database stay on disk.")
+        _compose(env, log, "stop", "vllm", extra_profiles=("vllm",), check=False)
+    if not pull_only:
+        log("Waiting for the assistant to answer.")
+        _wait_http("http://127.0.0.1/health", log)
+    embed_pull = env["WINGMAN_EMBED_MODEL"]
+    if ":latest" in embed_pull:
+        raise RuntimeError(f"Refusing to download a floating tag ({embed_pull}).")
+    if engine in {"ollama", "both"}:
+        model = env.get("WINGMAN_OLLAMA_MODEL") or env["WINGMAN_MODEL"]
+        if ":latest" in model:
+            raise RuntimeError(f"Refusing to download a floating tag ({model}).")
+        if hasattr(log, "begin"):
+            log.begin("chat")
+        log(f"Downloading the Ollama chat model ({model}).")
+        _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
+    else:
+        if hasattr(log, "begin"):
+            log.begin("chat")
+        log("Chat is served by vLLM. Ollama is kept for embeddings only.")
+    if hasattr(log, "begin"):
+        log.begin("embed")
+    log(f"Downloading the embedding model ({embed_pull}).")
+    _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", embed_pull)
+    if pull_only:
+        if hold_updates:
+            if updates.exists():
+                updates.unlink()
+            if online.exists():
+                online.unlink()
+            if hasattr(log, "begin"):
+                log.begin("egress-close")
+            log("Closing registry egress. Signature and OS security updates stay allowed.")
+            _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
+        if hasattr(log, "begin"):
+            log.begin("ready")
+        message = (
+            "Images and models are on disk. "
+            "Run sudo wingman install again without --pull-only to finish setup."
+        )
+        log(message)
+        return {
+            "pull_only": True,
+            "message": message,
+            "url": env["WEBUI_URL"],
+            "ip": lan_ip(),
+            "admin_email": env["WEBUI_ADMIN_EMAIL"],
+            "credentials_file": "/etc/wingman/admin-credentials",
+            "shared_dir": "/srv/wingman/shared",
+            "domain_help": "",
+        }
+    if engine in {"vllm", "both"}:
+        if hasattr(log, "begin"):
+            log.begin("vllm")
+        log("Waiting for vLLM to load its AWQ or GPTQ weights.")
+        _wait_vllm(env, log)
+    if hold_updates:
+        if updates.exists():
+            updates.unlink()
+        if online.exists():
+            online.unlink()
+        if hasattr(log, "begin"):
+            log.begin("egress-close")
+        log("Closing registry egress. Signature and OS security updates stay allowed.")
+        _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
+        if hasattr(log, "begin"):
+            log.begin("restart")
+        _compose(env, log, "up", "-d", "--build", "--force-recreate")
+    if not answers.get("e2e"):
+        if hasattr(log, "begin"):
+            log.begin("check")
+        _capability_check(env, log)
+    if hasattr(log, "begin"):
+        log.begin("access")
+    if kept_database:
+        log("Updating the admin password stored in the existing database.")
+    from lib.webui import admin_password_update
+
+    password_argv, password_sql = admin_password_update(env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    updated = _compose(env, log, "exec", "-T", "db", *password_argv, check=False, input_text=password_sql)
+    if kept_database and updated != 0:
+        raise RuntimeError(
+            "The database still has the previous admin password, and it was not updated. "
+            "Chat sign-in would fail. Enter the previous database password, or choose reset."
+        )
+    log("Restricting models to the selected groups.")
+    _run(["python3", str(ROOT / "scripts" / "apply_access.py")], log, env={**os.environ, "WINGMAN_ENV": str(env_path), "WINGMAN_WEBUI": "http://127.0.0.1"})
+    _close_setup_port()
+    if hasattr(log, "begin"):
+        log.begin("ready")
+    address = lan_ip()
+    url = env["WEBUI_URL"]
+    result = {
+        "url": url,
+        "ip": address,
+        "admin_email": env["WEBUI_ADMIN_EMAIL"],
+        "credentials_file": "/etc/wingman/admin-credentials",
+        "shared_dir": "/srv/wingman/shared",
+        "domain_help": domain_help(address),
+    }
+    log(f"Wingman is ready at {url}")
+    return result
+
+
+def domain_help(ip: str) -> str:
+    return (
+        f"To use a hostname later, create a DNS A record that points at {ip}. "
+        "Then run: sudo wingman domain assistant.example.edu\n"
+        "Caddy requests a certificate by itself. Leave ports 80 and 443 open. "
+        "In Entra, register https://assistant.example.edu/oauth/microsoft/callback "
+        "as the redirect URI."
+    )
+
+
+def _wait_http(url: str, log, attempts: int = 90) -> None:
+    import time
+
+    for _ in range(attempts):
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:
+                if response.status == 200:
+                    return
+        except Exception:
+            time.sleep(2)
+    raise RuntimeError(f"Timed out waiting for {url}")
+
+
+_PROBE = """
+import json, os, urllib.request
+
+def _env(name, default=None):
+    current = "WINGMAN_" + name
+    previous = "LOCALDESK_" + name
+    if current in os.environ:
+        return os.environ[current]
+    if previous in os.environ:
+        return os.environ[previous]
+    if default is None:
+        raise KeyError(current)
+    return default
+
+body = json.loads(_env("PROBE"))
+url = _env("PROBE_URL")
+headers = {"Content-Type": "application/json"}
+if _env("PROBE_SIGNIN") == "1":
+    signin = json.dumps({
+        "email": os.environ["WEBUI_ADMIN_EMAIL"],
+        "password": os.environ["WEBUI_ADMIN_PASSWORD"],
+    }).encode()
+    base = url.split("/api/", 1)[0]
+    request = urllib.request.Request(base + "/api/v1/auths/signin", data=signin, headers=headers)
+    with urllib.request.urlopen(request, timeout=60) as response:
+        token = json.loads(response.read().decode())["token"]
+    headers["Authorization"] = "Bearer " + token
+else:
+    headers["Authorization"] = "Bearer " + _env("PROBE_KEY", "localdesk")
+request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
+with urllib.request.urlopen(request, timeout=180) as response:
+    print(response.read().decode())
+"""
+
+
+def _probe(env: dict, url: str, body: dict, *, signin: bool = False) -> dict:
+    command = [
+        "docker",
+        "compose",
+        "--progress",
+        "quiet",
+        "--env-file",
+        str(STATE / "env"),
+        "-f",
+        str(COMPOSE),
+        "exec",
+        "-T",
+        "-e",
+        "WINGMAN_PROBE=" + json.dumps(body),
+        "-e",
+        "WINGMAN_PROBE_URL=" + url,
+        "-e",
+        "WINGMAN_PROBE_KEY=" + (env.get("VLLM_API_KEY") or "localdesk"),
+        "-e",
+        "WINGMAN_PROBE_SIGNIN=" + ("1" if signin else "0"),
+        "open-webui",
+        "python3",
+        "-c",
+        _PROBE,
+    ]
+    completed = subprocess.run(command, cwd=ROOT / "compose", text=True, capture_output=True, timeout=200, check=False)
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "probe failed").strip().splitlines()
+        raise RuntimeError(detail[-1] if detail else "probe failed")
+    return json.loads(completed.stdout)
+
+
+def _wait_vllm(env: dict, log, attempts: int = 120) -> None:
+    import time
+
+    script = (
+        "import os, urllib.request\n"
+        "url = os.environ.get('WINGMAN_PROBE_URL') or os.environ['LOCALDESK_PROBE_URL']\n"
+        "with urllib.request.urlopen(url, timeout=10) as response:\n"
+        "    raise SystemExit(0 if response.status == 200 else 1)\n"
+    )
+    for attempt in range(attempts):
+        command = [
+            "docker",
+            "compose",
+            "--env-file",
+            str(STATE / "env"),
+            "-f",
+            str(COMPOSE),
+            "exec",
+            "-T",
+            "-e",
+            "WINGMAN_PROBE_URL=http://vllm:8000/health",
+            "open-webui",
+            "python3",
+            "-c",
+            script,
+        ]
+        completed = subprocess.run(command, cwd=ROOT / "compose", capture_output=True, timeout=30, check=False)
+        if completed.returncode == 0:
+            return
+        if attempt % 4 == 0:
+            log("vLLM is still loading the model.")
+        time.sleep(15)
+    raise RuntimeError("Timed out waiting for vLLM. The weights stay cached; rerun setup when the download can finish.")
+
+
+def _capability_check(env: dict, log) -> None:
+    engine = env.get("WINGMAN_ENGINE", "ollama")
+    runtime = "vllm" if engine in {"vllm", "both"} else "ollama"
+    model = env.get("WINGMAN_MODEL") or env.get("WINGMAN_OLLAMA_MODEL")
+    url = "http://vllm:8000/v1/chat/completions" if runtime == "vllm" else "http://ollama:11434/api/chat"
+    log("Running a short capability check: native tool call, JSON, a markdown report, and a cited answer.")
+
+    def chat(kind: str) -> dict:
+        if kind == "tool":
+            # Open WebUI native function-calling mode. The Ollama proxy turns thinking off when tools are present.
+            return _probe(
+                env,
+                "http://127.0.0.1:8080/api/chat/completions",
+                probe_body(kind, model, "webui"),
+                signin=True,
+            )
+        return _probe(env, url, probe_body(kind, model, runtime))
+
+    try:
+        results = run_capability_suite(chat)
+    except Exception as exc:
+        log(f"Warning: capability self-test did not run: {exc}")
+        return
+    for item in results:
+        if item["ok"]:
+            log(f"Check passed: {item['name']}.")
+        else:
+            log(f"Warning: {item['name']} failed. {item['detail']}")
+
+
+def _close_setup_port() -> None:
+    if env_get("WINGMAN_SKIP_FIREWALL") == "1" or env_get("WINGMAN_E2E") == "1":
+        return
+    if shutil.which("ufw"):
+        subprocess.run(["ufw", "delete", "allow", f"{setup_port()}/tcp"], check=False, capture_output=True)
+
+
+def _ensure_laya(env: dict, log) -> None:
+    dest = Path("/var/lib/wingman/src/laya")
+    if not dest.exists():
+        _run(["git", "clone", env["LAYA_GIT"], str(dest)], log)
+    _run(["git", "fetch", "--depth", "1", "origin", env["LAYA_REF"]], log, cwd=dest)
+    _run(["git", "checkout", "--detach", env["LAYA_REF"]], log, cwd=dest)
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=dest, text=True).strip()
+    if revision != env["LAYA_REF"]:
+        raise RuntimeError(f"Laya checkout {revision} did not match the pinned commit {env['LAYA_REF']}.")
+    override = ROOT / "addons" / "laya" / "network.yml"
+    _run(
+        [
+            "docker",
+            "compose",
+            "-f",
+            str(dest / "compose.yaml"),
+            "-f",
+            str(dest / "compose.http.yaml"),
+            "-f",
+            str(override),
+            "up",
+            "-d",
+            "--build",
+            "laya-serve",
+        ],
+        log,
+        cwd=dest,
+        env={
+            **os.environ,
+            "LAYA_API_KEY": env["LAYA_API_KEY"],
+            "LAYA_DEVICE": "cpu",
+            "LAYA_PYTHON_IMAGE": env.get("LAYA_PYTHON_IMAGE", ""),
+            "COMPOSE_PROJECT_NAME": "wingman-laya",
+            "DO_NOT_TRACK": "1",
+            "HF_HUB_DISABLE_TELEMETRY": "1",
+        },
+    )
+
+
+def set_domain(domain: str, log=log_print) -> dict:
+    answers = json.loads((STATE / "answers.json").read_text())
+    answers["domain"] = domain
+    answers["webui_url"] = f"https://{domain}"
+    return apply(answers, log)

@@ -1,0 +1,1690 @@
+const HELP = new Map();
+let confirmPhrase = "";
+let confirmResolve = null;
+let knowledge = {};
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function clear(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function showStatus(text, kind) {
+  const node = document.getElementById("status");
+  node.hidden = !text;
+  node.textContent = text || "";
+  node.className = "banner " + (kind || "ok");
+}
+
+async function api(url, body) {
+  const response = await fetch(url, {
+    method: body ? "POST" : "GET",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const payload = await response.json();
+  if (response.status === 401) {
+    showLogin();
+    throw new Error(payload.error || "Sign in again.");
+  }
+  if (!payload.ok) throw new Error(payload.error || "That action did not complete.");
+  return payload.result;
+}
+
+function call(command, args) {
+  const body = Object.assign({}, args || {});
+  const code = document.getElementById("reauth-code");
+  if (code && code.value.trim() && !body.totp) body.totp = code.value.trim();
+  return api("/admin/api/call", { command: command, args: body });
+}
+
+function attachHelp(node) {
+  const row = HELP.get(node.getAttribute("data-help"));
+  if (!row) return;
+  const anchor = node.closest("label") || node;
+  if (anchor.nextElementSibling && anchor.nextElementSibling.classList.contains("help")) return;
+  const details = el("details", null, "help");
+  details.appendChild(el("summary", "What this does and the trade-offs"));
+  if (row.what) details.appendChild(el("p", row.what));
+  if (row.recommended) details.appendChild(el("p", "Recommended for most.", "badge"));
+  details.appendChild(el("h3", "Pros"));
+  const pros = el("ul");
+  row.pros.forEach(function (line) { pros.appendChild(el("li", line)); });
+  details.appendChild(pros);
+  details.appendChild(el("h3", "Cons"));
+  const cons = el("ul");
+  row.cons.forEach(function (line) { cons.appendChild(el("li", line)); });
+  details.appendChild(cons);
+  anchor.insertAdjacentElement("afterend", details);
+}
+
+function mountHelp() {
+  document.querySelectorAll("[data-help]").forEach(attachHelp);
+}
+
+function askConfirm(phrase, text) {
+  confirmPhrase = phrase;
+  const dialog = document.getElementById("confirm");
+  const input = document.getElementById("confirm-input");
+  document.getElementById("confirm-title").textContent = "Type " + phrase + " to confirm";
+  document.getElementById("confirm-text").textContent = text;
+  input.value = "";
+  document.getElementById("confirm-ok").disabled = true;
+  dialog.showModal();
+  input.focus();
+  return new Promise(function (resolve) { confirmResolve = resolve; });
+}
+
+function finishConfirm(accepted) {
+  const dialog = document.getElementById("confirm");
+  if (dialog.open) dialog.close();
+  const resolve = confirmResolve;
+  confirmResolve = null;
+  if (resolve) resolve(accepted);
+}
+
+async function confirmed(phrase, text, action) {
+  const accepted = await askConfirm(phrase, text);
+  if (!accepted) return null;
+  const result = await action();
+  showStatus("Done.", "ok");
+  return result;
+}
+
+function bytes(value) {
+  let number = Number(value) || 0;
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let index = 0;
+  while (number >= 1024 && index < units.length - 1) {
+    number /= 1024;
+    index += 1;
+  }
+  return number.toFixed(index ? 1 : 0) + " " + units[index];
+}
+
+function eventTable(rows) {
+  const table = el("table");
+  const head = el("tr");
+  ["When", "Action", "Person", "Result"].forEach(function (name) { head.appendChild(el("th", name)); });
+  const thead = el("thead");
+  thead.appendChild(head);
+  table.appendChild(thead);
+  const body = el("tbody");
+  (rows || []).forEach(function (row) {
+    const line = el("tr");
+    line.appendChild(el("td", row.ts || ""));
+    line.appendChild(el("td", row.event || ""));
+    line.appendChild(el("td", row.actor || ""));
+    line.appendChild(el("td", row.outcome || ""));
+    body.appendChild(line);
+  });
+  if (!(rows || []).length) {
+    const line = el("tr");
+    const cell = el("td", "Nothing matched.");
+    cell.colSpan = 4;
+    line.appendChild(cell);
+    body.appendChild(line);
+  }
+  table.appendChild(body);
+  return table;
+}
+
+function pre(text) {
+  const node = el("pre", text || "Nothing to show yet.");
+  return node;
+}
+
+function showLogin() {
+  document.getElementById("app").hidden = true;
+  document.getElementById("login").hidden = false;
+}
+
+function roleNames(groups) {
+  const names = (groups || []).slice();
+  const alias = {
+    "LocalDesk-Admins": "Wingman-Admins",
+    "LocalDesk-Auditors": "Wingman-Auditors",
+    "LocalDesk-Helpdesk": "Wingman-Helpdesk",
+    "LocalDesk-SkillApprovers": "Wingman-SkillApprovers",
+    "LocalDesk-Users": "Wingman-Users"
+  };
+  names.forEach(function (name) {
+    if (alias[name] && names.indexOf(alias[name]) === -1) names.push(alias[name]);
+  });
+  return names;
+}
+
+function showApp(upn, groups) {
+  document.getElementById("login").hidden = true;
+  document.getElementById("app").hidden = false;
+  document.getElementById("who").textContent = "Signed in as " + upn;
+  const names = roleNames(groups);
+  window.wingmanGroups = names;
+  const approverOnly = names.indexOf("Wingman-SkillApprovers") !== -1 && names.indexOf("Wingman-Admins") === -1 && names.indexOf("Wingman-Auditors") === -1 && names.indexOf("Wingman-Helpdesk") === -1;
+  const requested = (location.hash || "#overview").replace("#", "") || "overview";
+  const page = approverOnly ? "skills" : requested;
+  showPage(document.getElementById("page-" + page) ? page : "overview");
+}
+
+function setPageState(text, kind) {
+  const node = document.getElementById("page-state");
+  if (!node) return;
+  node.hidden = !text;
+  node.textContent = text || "";
+  node.className = "page-state" + (kind ? " " + kind : "");
+}
+
+function showPage(name) {
+  document.querySelectorAll("[data-page-panel]").forEach(function (panel) {
+    panel.hidden = panel.getAttribute("data-page-panel") !== name;
+  });
+  document.querySelectorAll("nav button").forEach(function (button) {
+    if (button.getAttribute("data-page") === name) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+  if (location.hash !== "#" + name) location.hash = "#" + name;
+  const loaders = {
+    overview: loadHealth,
+    antivirus: loadAv,
+    audit: loadAudit,
+    access: loadAccess,
+    models: loadModels,
+    sources: loadSources,
+    documents: loadDocs,
+    updates: loadUpdates,
+    backups: loadBackups,
+    security: loadSecurity,
+    alerts: loadAlerts,
+    settings: loadSettings,
+    skills: loadSkills,
+    connections: loadConnections,
+    copilot: loadCopilot,
+    branding: loadBranding,
+  };
+  const title = name.charAt(0).toUpperCase() + name.slice(1);
+  setPageState("Loading " + title + "…", "loading");
+  const run = loaders[name];
+  if (!run) {
+    setPageState("");
+    return;
+  }
+  run().then(function () { setPageState(""); }).catch(function (error) {
+    setPageState(error.message || "This page could not load.", "error");
+    showStatus(error.message, "bad");
+  });
+}
+
+function loadHealth() {
+  return call("health").then(function (health) {
+    const services = document.getElementById("services");
+    clear(services);
+    (health.services || []).forEach(function (row) {
+      services.appendChild(el("span", row.name + " · " + row.state, "pill " + (row.state || "")));
+    });
+    document.getElementById("code-runner-health").textContent = health.code_runner || "";
+    const meters = document.getElementById("meters");
+    clear(meters);
+    const load = (health.cpu_load || []).map(function (item) { return Number(item).toFixed(2); }).join(", ");
+    meters.appendChild(meter("Processor load", load || "Not available on this computer."));
+    const memory = health.memory || {};
+    const memoryText = memory.MemAvailable ? bytes(memory.MemAvailable) + " free of " + bytes(memory.MemTotal) : "Not available.";
+    meters.appendChild(meter("Memory", memoryText));
+    const disk = health.disk || {};
+    meters.appendChild(meter("Disk", bytes(disk.used) + " used of " + bytes(disk.total)));
+    const gpu = health.gpu || {};
+    meters.appendChild(meter("Graphics card", gpu.available ? (gpu.text || "In use.") : (gpu.note || "No graphics card tool.")));
+    const sig = health.signatures || {};
+    meters.appendChild(meter("Virus signatures", (sig.level || "unknown") + (sig.age_hours == null ? "" : ", " + sig.age_hours + " hours old")));
+    const alerts = document.getElementById("alerts");
+    clear(alerts);
+    const names = {
+      "stale-signatures": "Virus signatures are getting old.",
+      "signatures-critical": "Virus signatures are too old for new documents.",
+      "service-down": "At least one service is not running.",
+      disk: "The disk is more than 85 percent full.",
+      "failed-logins": "Several sign-ins were refused.",
+      "restore-failed": "The last backup restore test failed.",
+      "backup-old": "The last backup is older than expected.",
+      "audit-chain-break": "The audit log chain does not check out.",
+      "trivy-critical": "A container scan reported a critical finding.",
+      "new-advisory": "A new advisory is waiting on the Updates page.",
+      luks: "The data disk is not reported as encrypted.",
+    };
+    if (!(health.alerts || []).length) alerts.appendChild(el("p", "No alerts right now.", "banner ok"));
+    (health.alerts || []).forEach(function (item) {
+      alerts.appendChild(el("p", names[item] || item, "banner warn"));
+    });
+  });
+}
+
+function meter(title, value) {
+  const card = el("div", null, "card");
+  card.appendChild(el("p", title, "stat"));
+  card.appendChild(el("p", value));
+  return card;
+}
+
+function loadAv() {
+  return Promise.all([call("av.status"), call("av.quarantine"), call("av.history")]).then(function (parts) {
+    const status = parts[0];
+    const box = parts[1];
+    const history = parts[2];
+    const age = status.age_hours == null ? "the age is unknown" : status.age_hours + " hours old";
+    document.getElementById("av-status").textContent = "Signatures are " + (status.level || "unknown") + " and " + age + ". Database: " + (status.database || "not installed") + ".";
+    const list = document.getElementById("quarantine");
+    clear(list);
+    (box.files || []).forEach(function (file) {
+      const row = el("div", null, "card");
+      row.appendChild(el("p", file.name));
+      row.appendChild(el("p", (file.reason || "Blocked") + (file.at ? " · " + file.at : ""), "note"));
+      const actions = el("div", null, "actions");
+      const restore = el("button", "Restore");
+      restore.type = "button";
+      restore.className = "secondary";
+      restore.setAttribute("data-help", "av-restore");
+      restore.addEventListener("click", function () {
+        confirmed(file.name, "This moves the file back to the restored folder. Type the file name.", function () {
+          return call("av.restore", { name: file.name, confirm: file.name }).then(loadAv);
+        }).catch(function (error) { showStatus(error.message, "bad"); });
+      });
+      const remove = el("button", "Delete");
+      remove.type = "button";
+      remove.className = "danger";
+      remove.setAttribute("data-help", "av-delete");
+      remove.addEventListener("click", function () {
+        confirmed(file.name, "This deletes the quarantined file. Type the file name.", function () {
+          return call("av.delete", { name: file.name, confirm: file.name }).then(loadAv);
+        }).catch(function (error) { showStatus(error.message, "bad"); });
+      });
+      actions.appendChild(restore);
+      actions.appendChild(remove);
+      row.appendChild(actions);
+      attachHelp(restore);
+      attachHelp(remove);
+      list.appendChild(row);
+    });
+    if (!(box.files || []).length) list.appendChild(el("p", "Quarantine is empty.", "note"));
+    const hist = document.getElementById("av-history");
+    clear(hist);
+    hist.appendChild(eventTable(history.events || []));
+  });
+}
+
+function auditArgs() {
+  return {
+    user: document.getElementById("audit-user").value,
+    action: document.getElementById("audit-action").value,
+    document: document.getElementById("audit-document").value,
+    start: document.getElementById("audit-start").value,
+    end: document.getElementById("audit-end").value,
+  };
+}
+
+function loadAudit() {
+  return call("audit.search", auditArgs()).then(function (result) {
+    const node = document.getElementById("audit-results");
+    clear(node);
+    node.appendChild(el("p", result.count + " events.", "note"));
+    node.appendChild(eventTable(result.events || []));
+  });
+}
+
+function renderKnowledge() {
+  const node = document.getElementById("access-current");
+  clear(node);
+  const names = Object.keys(knowledge);
+  if (!names.length) {
+    node.appendChild(el("p", "No collection is mapped yet. People see nothing until you save a map.", "note"));
+    return;
+  }
+  names.forEach(function (name) {
+    const row = knowledge[name] || {};
+    node.appendChild(el("p", name + " — allowed: " + ((row.allow_groups || []).join(", ") || "nobody") + "; blocked: " + ((row.deny_groups || []).join(", ") || "nobody")));
+  });
+}
+
+function chatReason() {
+  return document.getElementById("chat-reason").value.trim();
+}
+
+function loadAccess() {
+  return Promise.all([
+    call("access.policy"),
+    call("sessions.list"),
+    call("chat.sessions"),
+    call("chat.settings"),
+  ]).then(function (parts) {
+    knowledge = (parts[0].policy && parts[0].policy.knowledge) || {};
+    renderKnowledge();
+    renderSessions(parts[1].sessions || []);
+    renderChatSessions(parts[2].users || []);
+    applyChatSettings(parts[3] || {});
+  });
+}
+
+function applyChatSettings(settings) {
+  const values = {
+    "session-hours": String(settings.session_hours || "8"),
+    "idle-minutes": String(settings.idle_minutes || "60"),
+    "grace-minutes": String(settings.grace_minutes || "15"),
+  };
+  Object.keys(values).forEach(function (name) {
+    document.querySelectorAll('input[name="' + name + '"]').forEach(function (input) {
+      input.checked = input.value === values[name];
+    });
+  });
+}
+
+function renderChatSessions(users) {
+  const node = document.getElementById("chat-sessions");
+  clear(node);
+  if (!users.length) {
+    node.appendChild(el("p", "No chat session is active.", "note"));
+    return;
+  }
+  users.forEach(function (user) {
+    const card = el("div", null, "card");
+    card.appendChild(el("p", user.email + (user.disabled ? " (sign-in disabled)" : "")));
+    const sessions = user.sessions || [];
+    if (!sessions.length) card.appendChild(el("p", "No active session.", "note"));
+    sessions.forEach(function (row) {
+      card.appendChild(el("p", (row.device || "Unknown device") + "  " + (row.ip || "unknown") + "  last seen " + (row.last_seen || "unknown"), "note"));
+    });
+    const signout = el("button", "Sign out now");
+    signout.type = "button";
+    signout.className = "danger";
+    signout.setAttribute("data-help", "chat-signout");
+    signout.addEventListener("click", function () {
+      const reason = chatReason();
+      if (reason.length < 3) {
+        showStatus("Give a reason before doing this.", "bad");
+        return;
+      }
+      call("chat.revoke", { email: user.email, reason: reason }).then(function () {
+        showStatus("Signed out " + user.email + ".", "ok");
+        return loadAccess();
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    const toggle = el("button", user.disabled ? "Enable user" : "Disable user");
+    toggle.type = "button";
+    toggle.className = user.disabled ? "secondary" : "danger";
+    toggle.setAttribute("data-help", user.disabled ? "chat-enable" : "chat-disable");
+    toggle.addEventListener("click", function () {
+      const reason = chatReason();
+      if (reason.length < 3) {
+        showStatus("Give a reason before doing this.", "bad");
+        return;
+      }
+      if (user.disabled) {
+        call("chat.enable", { email: user.email, reason: reason }).then(loadAccess).catch(function (error) { showStatus(error.message, "bad"); });
+        return;
+      }
+      confirmed(user.email, "This blocks sign-in for " + user.email + " until you enable them. Type their email.", function () {
+        return call("chat.disable", { email: user.email, confirm: user.email, reason: reason }).then(loadAccess);
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    card.appendChild(signout);
+    card.appendChild(toggle);
+    attachHelp(signout);
+    attachHelp(toggle);
+    node.appendChild(card);
+  });
+}
+
+function renderSessions(rows) {
+  const node = document.getElementById("sessions");
+  clear(node);
+  node.appendChild(el("h3", "Active admin sessions"));
+  if (!rows.length) node.appendChild(el("p", "No admin session is stored.", "note"));
+  rows.forEach(function (row) {
+    const card = el("div", null, "card");
+    card.appendChild(el("p", (row.upn || "Unknown person") + (row.current ? " (this browser)" : "")));
+    card.appendChild(el("p", "Until " + (row.expires || "unknown"), "note"));
+    const button = el("button", "Revoke");
+    button.type = "button";
+    button.className = "danger";
+    button.setAttribute("data-help", "session-revoke");
+    button.addEventListener("click", function () {
+      confirmed(row.id, "This signs that browser out. Type the session id shown next.", function () {
+        return call("sessions.revoke", { id: row.id, confirm: row.id }).then(loadAccess);
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    card.appendChild(el("p", row.id, "note"));
+    card.appendChild(button);
+    attachHelp(button);
+    node.appendChild(card);
+  });
+}
+
+function splitGroups(value) {
+  return value.split(",").map(function (item) { return item.trim(); }).filter(Boolean);
+}
+
+function loadModels() {
+  return Promise.all([call("models.status"), call("health")]).then(function (parts) {
+    const status = parts[0];
+    document.getElementById("engine-now").textContent = "Chat engine now: " + (status.engine || "ollama") + (status.model ? ". Selected model: " + status.model + "." : ".");
+    document.querySelectorAll('input[name="engine"]').forEach(function (input) {
+      input.checked = input.value === (status.engine || "ollama");
+    });
+    const select = document.getElementById("model-name");
+    clear(select);
+    (status.catalog || []).forEach(function (name) {
+      const option = el("option", name);
+      option.value = name;
+      select.appendChild(option);
+    });
+    const gpu = (parts[1].gpu || {});
+    const node = document.getElementById("gpu");
+    clear(node);
+    node.appendChild(el("p", gpu.available ? gpu.text : (gpu.note || "No graphics card numbers."), "note"));
+  });
+}
+
+function sourceKind() {
+  return document.getElementById("source-type").value;
+}
+
+function showSourceFields() {
+  const kind = sourceKind();
+  const visible = {
+    "source-local-fields": kind === "local",
+    "source-host-fields": kind === "smb" || kind === "nfs",
+    "source-share-fields": kind === "smb",
+    "source-export-fields": kind === "nfs",
+    "source-url-fields": kind === "webdav",
+    "source-site-fields": kind === "sharepoint",
+    "source-user-fields": kind === "onedrive",
+    "source-bucket-fields": kind === "s3",
+    "source-folder-fields": kind === "gdrive",
+    "source-login-fields": kind === "smb" || kind === "webdav",
+    "source-graph-fields": kind === "sharepoint" || kind === "onedrive",
+    "source-s3-secret-fields": kind === "s3",
+    "source-gdrive-secret-fields": kind === "gdrive",
+  };
+  Object.keys(visible).forEach(function (id) {
+    const node = document.getElementById(id);
+    if (node) node.hidden = !visible[id];
+  });
+}
+
+function sourcePayload() {
+  const kind = sourceKind();
+  const secrets = {};
+  if (kind === "smb" || kind === "webdav") {
+    secrets.username = document.getElementById("source-username").value;
+    secrets.password = document.getElementById("source-password").value;
+    if (kind === "smb") secrets.domain = document.getElementById("source-domain").value;
+  }
+  if (kind === "sharepoint" || kind === "onedrive") {
+    secrets.tenant_id = document.getElementById("source-tenant").value;
+    secrets.client_id = document.getElementById("source-client").value;
+    secrets.client_secret = document.getElementById("source-client-secret").value;
+  }
+  if (kind === "s3") {
+    secrets.access_key_id = document.getElementById("source-access-key").value;
+    secrets.secret_access_key = document.getElementById("source-secret-key").value;
+  }
+  if (kind === "gdrive") {
+    secrets.client_email = document.getElementById("source-client-email").value;
+    secrets.private_key = document.getElementById("source-private-key").value;
+  }
+  const payload = {
+    id: document.getElementById("source-id").value,
+    name: document.getElementById("source-name").value.trim(),
+    type: kind,
+    interval_minutes: Number(document.getElementById("source-interval").value),
+    include: document.getElementById("source-include").value,
+    exclude: document.getElementById("source-exclude").value,
+    file_types: document.getElementById("source-file-types").value,
+    groups: document.getElementById("source-groups").value,
+    path: document.getElementById("source-path").value.trim(),
+    host: document.getElementById("source-host").value.trim(),
+    share: document.getElementById("source-share").value.trim(),
+    export: document.getElementById("source-export").value.trim(),
+    url: document.getElementById("source-url").value.trim(),
+    site: document.getElementById("source-site").value.trim(),
+    library: document.getElementById("source-library").value.trim(),
+    user: document.getElementById("source-user").value.trim(),
+    endpoint: document.getElementById("source-endpoint").value.trim(),
+    bucket: document.getElementById("source-bucket").value.trim(),
+    prefix: document.getElementById("source-prefix").value.trim(),
+    region: document.getElementById("source-region").value.trim(),
+    folder_id: document.getElementById("source-folder").value.trim(),
+    read_only: true,
+  };
+  const filled = {};
+  Object.keys(secrets).forEach(function (key) {
+    if (secrets[key]) filled[key] = secrets[key];
+  });
+  if (Object.keys(filled).length) payload.secrets = filled;
+  return payload;
+}
+
+function fillSource(row) {
+  document.getElementById("source-id").value = row.id || "";
+  document.getElementById("source-name").value = row.name || "";
+  document.getElementById("source-type").value = row.type || "local";
+  document.getElementById("source-interval").value = String(row.interval_minutes == null ? 60 : row.interval_minutes);
+  const location = row.location || {};
+  document.getElementById("source-path").value = location.path || "";
+  document.getElementById("source-host").value = location.host || "";
+  document.getElementById("source-share").value = location.share || "";
+  document.getElementById("source-export").value = location.export || "";
+  document.getElementById("source-url").value = location.url || "";
+  document.getElementById("source-site").value = location.site || "";
+  document.getElementById("source-library").value = location.library || "Documents";
+  document.getElementById("source-user").value = location.user || "";
+  document.getElementById("source-endpoint").value = location.endpoint || "";
+  document.getElementById("source-bucket").value = location.bucket || "";
+  document.getElementById("source-prefix").value = location.prefix || "";
+  document.getElementById("source-region").value = location.region || "us-east-1";
+  document.getElementById("source-folder").value = location.folder_id || "";
+  document.getElementById("source-include").value = (row.include || []).join(", ");
+  document.getElementById("source-exclude").value = (row.exclude || []).join(", ");
+  document.getElementById("source-file-types").value = (row.file_types || []).join(", ");
+  document.getElementById("source-groups").value = (row.groups || []).join(", ");
+  document.getElementById("source-password").value = "";
+  document.getElementById("source-client-secret").value = "";
+  document.getElementById("source-secret-key").value = "";
+  document.getElementById("source-private-key").value = "";
+  showSourceFields();
+}
+
+function badge(text, kind) {
+  return el("span", text, "badge " + (kind || ""));
+}
+
+function loadSources() {
+  showSourceFields();
+  return call("sources.list").then(function (result) {
+    const list = document.getElementById("sources-list");
+    clear(list);
+    const rows = result.sources || [];
+    if (!rows.length) {
+      list.appendChild(el("p", "No knowledge sources yet. Add a folder or a share below.", "note"));
+      return;
+    }
+    rows.forEach(function (row) {
+      const card = el("div", null, "card");
+      const status = row.status || {};
+      card.appendChild(el("p", row.name + " · " + row.type));
+      const flags = el("p");
+      flags.appendChild(badge(row.paused ? "Paused" : "Active", row.paused ? "warn" : "ok"));
+      flags.appendChild(badge("Read only", "ok"));
+      const count = status.files || 0;
+      flags.appendChild(badge(count + (count === 1 ? " file" : " files"), ""));
+      card.appendChild(flags);
+      const when = status.last_sync ? "Last sync " + status.last_sync : "Not synced yet";
+      const errors = (status.errors || []).length ? " Errors: " + status.errors.join("; ") : "";
+      card.appendChild(el("p", when + "." + errors, errors ? "banner warn" : "note"));
+      card.appendChild(el("p", "Groups: " + ((row.groups || []).join(", ") || "none"), "note"));
+      const edit = el("button", "Edit");
+      edit.type = "button";
+      edit.className = "secondary";
+      edit.addEventListener("click", function () { fillSource(row); });
+      card.appendChild(edit);
+      list.appendChild(card);
+    });
+  });
+}
+
+function loadDocs() {
+  return call("docs.list").then(function (result) {
+    const folders = document.getElementById("folders");
+    clear(folders);
+    const knowledge = result.knowledge || [];
+    if (knowledge.length) {
+      knowledge.forEach(function (row) {
+        const card = el("div", null, "card");
+        card.appendChild(el("p", row.name + " — " + row.indexed + " indexed"));
+        folders.appendChild(card);
+      });
+      folders.appendChild(el("p", "Counts from " + (result.knowledge_source || "the index") + ".", "note"));
+    }
+    (result.folders || []).forEach(function (folder) {
+      const card = el("div", null, "card");
+      const indexed = folder.indexed || 0;
+      card.appendChild(el("p", folder.name + " — " + folder.count + " files on disk, " + indexed + " indexed"));
+      card.appendChild(el("p", (folder.files || []).join(", ") || "Empty folder.", "note"));
+      folders.appendChild(card);
+    });
+    if (!(result.folders || []).length && !knowledge.length) folders.appendChild(el("p", "No drop folders yet.", "note"));
+    const failures = document.getElementById("doc-failures");
+    clear(failures);
+    failures.appendChild(eventTable(result.failures || []));
+  });
+}
+
+function safeLink(href, label) {
+  if (!/^https:\/\//.test(href || "")) return el("span", label);
+  const link = document.createElement("a");
+  link.textContent = label;
+  link.href = href;
+  link.rel = "noopener noreferrer";
+  link.target = "_blank";
+  return link;
+}
+
+function componentGroups(rows) {
+  const groups = [
+    ["Programs", ["image", "package", "bundled", "signatures"]],
+    ["Models", ["model"]],
+    ["Connectors", ["connector"]],
+    ["Libraries", ["library"]],
+  ];
+  return groups.map(function (group) {
+    return { title: group[0], rows: rows.filter(function (row) { return group[1].indexOf(row.kind) !== -1; }) };
+  }).filter(function (group) { return group.rows.length; });
+}
+
+function componentCard(row) {
+  const card = el("div", null, "card");
+  card.setAttribute("data-component", row.id);
+  card.appendChild(el("p", row.name));
+  card.appendChild(el("p", "Installed " + (row.installed || "unknown") + ". Latest " + (row.latest || row.installed || "unknown") + ". " + (row.status || ""), "note"));
+  if (row.auto) card.appendChild(el("p", "This is the only automatic update.", "note"));
+  if (row.note) card.appendChild(el("p", row.note, "note"));
+  if (row.known && row.known.length) card.appendChild(el("p", "Earlier versions: " + row.known.join(", "), "note"));
+  const links = el("p");
+  if (row.changelog) {
+    links.appendChild(safeLink(row.changelog, "Changelog"));
+    links.appendChild(document.createTextNode(" "));
+  }
+  if (row.advisory) links.appendChild(safeLink(row.advisory, "Security advisories"));
+  if (links.childNodes.length) card.appendChild(links);
+  if (!isAdmin()) return card;
+  const actions = el("div", null, "actions");
+  const check = el("button", "Check for updates");
+  check.type = "button";
+  check.className = "secondary";
+  check.addEventListener("click", function () {
+    call("components.check", { id: row.id }).then(loadUpdates).catch(function (error) { showStatus(error.message, "bad"); });
+  });
+  actions.appendChild(check);
+  if (row.updatable && (row.status === "available" || row.kind === "signatures")) {
+    const update = el("button", row.kind === "signatures" ? "Update signatures" : "Update");
+    update.type = "button";
+    update.addEventListener("click", function () {
+      confirmed("UPDATE", "Back up and update " + row.name + " to the recorded pin. Type UPDATE.", function () {
+        return call("components.update", { id: row.id, confirm: "UPDATE" }).then(loadUpdates);
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    actions.appendChild(update);
+  }
+  if (row.updatable && row.kind !== "signatures" && row.known && row.known.length) {
+    const revert = el("button", "Revert");
+    revert.type = "button";
+    revert.className = "secondary";
+    revert.addEventListener("click", function () {
+      confirmed("REVERT", "Restore the previous pin for " + row.name + ". Type REVERT.", function () {
+        return call("components.revert", { id: row.id, confirm: "REVERT" }).then(loadUpdates);
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    actions.appendChild(revert);
+  }
+  card.appendChild(actions);
+  return card;
+}
+
+function renderComponents(rows, history) {
+  const list = document.getElementById("component-list");
+  clear(list);
+  componentGroups(rows || []).forEach(function (group) {
+    list.appendChild(el("h3", group.title));
+    group.rows.forEach(function (row) { list.appendChild(componentCard(row)); });
+  });
+  const log = document.getElementById("component-history");
+  clear(log);
+  const table = el("table");
+  const head = el("tr");
+  ["When", "Component", "Action", "Result"].forEach(function (name) { head.appendChild(el("th", name)); });
+  const thead = el("thead");
+  thead.appendChild(head);
+  table.appendChild(thead);
+  const body = el("tbody");
+  (history || []).forEach(function (row) {
+    const line = el("tr");
+    line.appendChild(el("td", row.at || ""));
+    line.appendChild(el("td", row.id || ""));
+    line.appendChild(el("td", row.action || ""));
+    line.appendChild(el("td", (row.result || "") + (row.before ? " " + row.before + " to " + (row.after || "") : "")));
+    body.appendChild(line);
+  });
+  if (!(history || []).length) body.appendChild(el("tr")).appendChild(el("td", "No component updates are recorded."));
+  table.appendChild(body);
+  log.appendChild(table);
+}
+
+function loadUpdates() {
+  return call("updates.status").then(function (result) {
+    renderComponents(result.components || [], result.history || []);
+    const node = document.getElementById("update-body");
+    clear(node);
+    node.appendChild(el("h3", "What an update would do"));
+    node.appendChild(pre((result.plan || []).join("\n")));
+    node.appendChild(el("h3", "Changelog and advisories"));
+    node.appendChild(pre(result.briefing || "No changelog text."));
+    const advisories = result.advisories || [];
+    node.appendChild(el("p", advisories.length ? JSON.stringify(advisories) : "No new advisory is cached.", "note"));
+    node.appendChild(el("h3", "Container scan"));
+    const trivy = result.trivy;
+    node.appendChild(pre(trivy && JSON.stringify(trivy).length > 2 ? JSON.stringify(trivy, null, 2) : "No Trivy report is stored yet. A missing report is not a pass."));
+    node.appendChild(el("p", result.reboot_required ? "The operating system is waiting for a restart." : "No operating-system restart is waiting.", result.reboot_required ? "banner warn" : "banner ok"));
+  });
+}
+
+function loadBackups() {
+  return call("backups.status").then(function (result) {
+    const node = document.getElementById("backup-body");
+    clear(node);
+    node.appendChild(el("p", "Schedule: " + (result.schedule || "not set")));
+    node.appendChild(el("p", "Last success: " + (result.last_success || "none recorded")));
+    const tests = result.restore_tests || [];
+    node.appendChild(el("p", tests.length ? "Restore tests: " + JSON.stringify(tests) : "No restore test is recorded yet.", "note"));
+  });
+}
+
+function loadSecurity() {
+  return call("security.status").then(function (result) {
+    const node = document.getElementById("security-body");
+    clear(node);
+    node.appendChild(el("h3", "Certificate"));
+    node.appendChild(el("p", result.certificate || "No certificate date."));
+    node.appendChild(el("h3", "Firewall bans"));
+    node.appendChild(pre(result.fail2ban || "No ban list."));
+    node.appendChild(el("h3", "Always-on outbound allowlist"));
+    node.appendChild(pre(result.egress || "No allowlist file."));
+    node.appendChild(el("h3", "Update-window allowlist"));
+    node.appendChild(el("p", result.updates_open ? "The update window is open." : "The update window is closed. Registries are not in the standing allowlist.", "note"));
+    node.appendChild(pre(result.egress_updates || ""));
+    node.appendChild(el("h3", "CIS notes"));
+    node.appendChild(pre(result.cis_script || ""));
+    node.appendChild(el("h3", "OpenSCAP"));
+    node.appendChild(pre(result.openscap || "No OpenSCAP report is on this server yet."));
+  });
+}
+
+function selected(name) {
+  const found = document.querySelector('input[name="' + name + '"]:checked');
+  return found ? found.value : "";
+}
+
+function loadAlerts() {
+  return call("alerts.get").then(function (result) {
+    document.querySelectorAll('input[name="channel"]').forEach(function (input) {
+      input.checked = input.value === (result.channel || "dashboard");
+    });
+    document.getElementById("smtp-host").value = result.smtp_host || "";
+    document.getElementById("smtp-port").value = result.smtp_port || "587";
+    document.getElementById("smtp-security").value = result.smtp_security || "starttls";
+    document.getElementById("smtp-tls-verify").checked = result.smtp_tls_verify !== false;
+    document.getElementById("smtp-ca").value = result.smtp_ca_file || "";
+    document.getElementById("smtp-from").value = result.smtp_from || "";
+    document.getElementById("smtp-to").value = result.smtp_to || "";
+    document.getElementById("smtp-user").value = result.smtp_user || "";
+    const password = document.getElementById("smtp-password");
+    password.value = "";
+    password.placeholder = result.smtp_password_set ? "A password is already saved" : "";
+    document.getElementById("syslog-host").value = result.syslog_host || "";
+  });
+}
+
+function loadSettings() {
+  return call("settings.get").then(function (result) {
+    document.querySelectorAll('input[name="chats"]').forEach(function (input) {
+      input.checked = input.value === String(result.chat_retention_days || "365");
+    });
+    document.querySelectorAll('input[name="audit-years"]').forEach(function (input) {
+      input.checked = input.value === String(result.audit_retention_years || "6");
+    });
+    document.getElementById("audit-years-custom").value = result.audit_retention_years || "6";
+    document.querySelectorAll('input[name="content"]').forEach(function (input) {
+      input.checked = input.value === (result.content_logging || "off");
+    });
+    const holds = document.getElementById("holds");
+    clear(holds);
+    const rows = result.holds || {};
+    Object.keys(rows).forEach(function (name) {
+      holds.appendChild(el("p", name + " — " + (rows[name].reason || "")));
+    });
+    if (!Object.keys(rows).length) holds.appendChild(el("p", "No legal hold is in place.", "note"));
+  });
+}
+
+document.getElementById("confirm-input").addEventListener("input", function (event) {
+  document.getElementById("confirm-ok").disabled = event.target.value !== confirmPhrase;
+});
+document.getElementById("confirm-ok").addEventListener("click", function () {
+  if (document.getElementById("confirm-input").value === confirmPhrase) finishConfirm(true);
+});
+document.getElementById("confirm-cancel").addEventListener("click", function () { finishConfirm(false); });
+document.getElementById("confirm").addEventListener("cancel", function (event) {
+  event.preventDefault();
+  finishConfirm(false);
+});
+
+document.getElementById("login-form").addEventListener("submit", function (event) {
+  event.preventDefault();
+  const error = document.getElementById("login-error");
+  error.hidden = true;
+  api("/admin/api/login", {
+    upn: document.getElementById("upn").value,
+    password: document.getElementById("password").value,
+    totp: document.getElementById("totp").value,
+  }).then(function (result) {
+    document.getElementById("password").value = "";
+    document.getElementById("totp").value = "";
+    showApp(result.upn, result.groups);
+  }).catch(function (err) {
+    error.hidden = false;
+    error.textContent = err.message;
+  });
+});
+
+document.getElementById("logout").addEventListener("click", function () {
+  api("/admin/api/logout", {}).then(function () { showLogin(); }).catch(function () { showLogin(); });
+});
+
+let brandView = null;
+
+function applyBrand(view) {
+  if (!view) return;
+  brandView = view;
+  const name = view.assistant_name || "Wingman";
+  document.title = name + " admin";
+  const loginTitle = document.getElementById("login-title");
+  if (loginTitle) loginTitle.textContent = name + " admin";
+  const appTitle = document.getElementById("app-title");
+  if (appTitle) appTitle.textContent = name + " admin";
+  const nav = document.getElementById("nav-brand");
+  if (nav) nav.textContent = view.organization_name || name;
+  const message = document.getElementById("login-message");
+  if (message) {
+    message.hidden = !view.sign_in_message;
+    message.textContent = view.sign_in_message || "";
+  }
+  const footer = [view.footer || "", view.support_contact ? "Support: " + view.support_contact : ""].filter(Boolean).join(" ");
+  const loginFooter = document.getElementById("login-footer");
+  if (loginFooter) loginFooter.textContent = footer;
+  const live = document.getElementById("brand-footer-live");
+  if (live) live.textContent = footer;
+  const theme = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+  const assets = view.assets || {};
+  const logoUrl = theme === "dark" && assets.logo_dark ? assets.logo_dark : assets.logo_light;
+  ["login-logo", "nav-logo"].forEach(function (id) {
+    const img = document.getElementById(id);
+    if (!img) return;
+    if (!logoUrl) {
+      img.hidden = true;
+      img.removeAttribute("src");
+      return;
+    }
+    img.hidden = false;
+    img.alt = view.organization_name || name;
+    img.src = logoUrl;
+  });
+  const css = document.getElementById("brand-css");
+  if (css) css.href = "/admin/brand.css?v=" + Date.now();
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  const button = document.getElementById("theme-toggle");
+  if (button) button.setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
+  if (button) button.textContent = theme === "dark" ? "Light theme" : "Dark theme";
+  try { localStorage.setItem("wingman-theme", theme); } catch (err) { /* the page still switches */ }
+  if (brandView) applyBrand(brandView);
+}
+
+try {
+  const savedTheme = localStorage.getItem("wingman-theme") || localStorage.getItem("localdesk-theme");
+  applyTheme(savedTheme === "dark" ? "dark" : "light");
+} catch (err) {
+  applyTheme("light");
+}
+document.getElementById("theme-toggle").addEventListener("click", function () {
+  const current = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+  applyTheme(current);
+});
+document.getElementById("source-type").addEventListener("change", showSourceFields);
+document.getElementById("source-test").addEventListener("click", function () {
+  const payload = sourcePayload();
+  call("sources.save", payload).then(function (saved) {
+    document.getElementById("source-id").value = saved.id;
+    return call("sources.test", { id: saved.id });
+  }).then(function (result) {
+    document.getElementById("source-message").textContent = result.message || "Test finished.";
+    showStatus(result.ok === false ? result.message : "Connection check finished.", result.ok === false ? "bad" : "ok");
+    return loadSources();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("source-save").addEventListener("click", function () {
+  call("sources.save", sourcePayload()).then(function (saved) {
+    document.getElementById("source-id").value = saved.id;
+    showStatus("Saved " + saved.name + ".", "ok");
+    return loadSources();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("source-pause").addEventListener("click", function () {
+  const id = document.getElementById("source-id").value;
+  if (!id) {
+    showStatus("Save the source first.", "bad");
+    return;
+  }
+  call("sources.pause", { id: id, paused: true }).then(function () {
+    showStatus("Paused. Scheduled sync will skip it.", "ok");
+    return loadSources();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("source-reindex").addEventListener("click", function () {
+  const id = document.getElementById("source-id").value;
+  if (!id) {
+    showStatus("Save the source first.", "bad");
+    return;
+  }
+  call("sources.reindex", { id: id }).then(function (result) {
+    document.getElementById("source-message").textContent = result.message || "Reindex finished.";
+    showStatus(result.message || "Reindex finished.", "ok");
+    return loadSources();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("source-remove").addEventListener("click", function () {
+  const id = document.getElementById("source-id").value;
+  const name = document.getElementById("source-name").value.trim();
+  if (!id || !name) {
+    showStatus("Choose a saved source first.", "bad");
+    return;
+  }
+  confirmed(name, "This removes the source and purges its indexed files. Type the source name.", function () {
+    return call("sources.remove", { id: id, confirm: name }).then(function () {
+      document.getElementById("source-id").value = "";
+      return loadSources();
+    });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+document.querySelectorAll("nav button").forEach(function (button) {
+  button.addEventListener("click", function () { showPage(button.getAttribute("data-page")); });
+});
+window.addEventListener("hashchange", function () {
+  if (document.getElementById("app").hidden) return;
+  const page = (location.hash || "#overview").replace("#", "");
+  if (document.getElementById("page-" + page) && document.getElementById("page-" + page).hidden) showPage(page);
+});
+
+document.getElementById("refresh-health").addEventListener("click", function () {
+  loadHealth().catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("av-update").addEventListener("click", function () {
+  call("av.update").then(function (result) {
+    showStatus(result.note || "Signatures were updated.", "ok");
+    return loadAv();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("av-eicar").addEventListener("click", function () {
+  call("av.eicar").then(function (result) {
+    showStatus(result.message || "The test file was quarantined.", "ok");
+    return loadAv();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("audit-search").addEventListener("click", function () {
+  loadAudit().catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("audit-who").addEventListener("click", function () {
+  call("audit.who", { document: document.getElementById("audit-document").value }).then(function (result) {
+    const node = document.getElementById("audit-results");
+    clear(node);
+    node.appendChild(el("p", "Events that mention " + result.document, "note"));
+    node.appendChild(eventTable(result.events || []));
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("audit-csv").addEventListener("click", function () {
+  call("audit.csv", auditArgs()).then(function (result) {
+    const blob = new Blob([result.csv || ""], { type: "text/csv" });
+    const link = el("a", "audit.csv");
+    link.href = URL.createObjectURL(blob);
+    link.download = "wingman-audit.csv";
+    link.click();
+    showStatus("Downloaded " + result.count + " rows.", "ok");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("audit-verify").addEventListener("click", function () {
+  call("audit.verify").then(function (result) {
+    showStatus(result.ok ? "The audit chain checks out." : "The audit chain has a break.", result.ok ? "ok" : "bad");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("access-add").addEventListener("click", function () {
+  const name = document.getElementById("collection").value.trim();
+  if (!name) {
+    showStatus("Name the collection first.", "bad");
+    return;
+  }
+  knowledge[name] = {
+    allow_groups: splitGroups(document.getElementById("allow-groups").value),
+    deny_groups: splitGroups(document.getElementById("deny-groups").value),
+  };
+  renderKnowledge();
+});
+document.getElementById("access-save").addEventListener("click", function () {
+  confirmed("SAVE", "This replaces the collection map. Type SAVE.", function () {
+    return call("access.save", { knowledge: knowledge, confirm: "SAVE" }).then(loadAccess);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("access-check").addEventListener("click", function () {
+  call("access.check", { upn: document.getElementById("check-upn").value }).then(function (result) {
+    const node = document.getElementById("access-result");
+    clear(node);
+    node.appendChild(el("p", result.upn + " is in: " + ((result.groups || []).join(", ") || "no groups")));
+    node.appendChild(el("p", "Can use: " + ((result.visible || []).join(", ") || "nothing")));
+    node.appendChild(el("p", "Cannot use: " + ((result.hidden || []).join(", ") || "nothing else")));
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("access-sync").addEventListener("click", function () {
+  call("access.sync").then(function (result) {
+    const count = (result.offboarded || []).length;
+    showStatus(result.note || (count + " people would be removed."), "ok");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("access-disable").addEventListener("click", function () {
+  const upn = document.getElementById("disable-upn").value.trim().toLowerCase();
+  const reason = chatReason();
+  if (reason.length < 3) {
+    showStatus("Give a reason before doing this.", "bad");
+    return;
+  }
+  confirmed(upn, "This disables " + upn + " and plans the offboarding steps. Type their email.", function () {
+    return call("access.disable", { upn: upn, confirm: upn, reason: reason });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("account-reset").addEventListener("click", function () {
+  const email = document.getElementById("reset-email").value.trim().toLowerCase();
+  if (!email.includes("@")) {
+    showStatus("Name the person's email address.", "bad");
+    return;
+  }
+  confirmed(email, "This resets the password and authenticator for " + email + ". Type the email.", function () {
+    return call("account.reset", { email: email, confirm: email }).then(function (result) {
+      const node = document.getElementById("reset-result");
+      clear(node);
+      node.appendChild(el("p", result.note || ""));
+      if (result.password) node.appendChild(el("p", "One-time password: " + result.password));
+      if (result.totp_secret) node.appendChild(el("p", "Authenticator secret: " + result.totp_secret));
+    });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("signout-all").addEventListener("click", function () {
+  const reason = chatReason();
+  if (reason.length < 3) {
+    showStatus("Give a reason before doing this.", "bad");
+    return;
+  }
+  confirmed("sign out everyone", "This signs every chat out. Type sign out everyone.", function () {
+    return call("chat.revoke_all", { confirm: "sign out everyone", reason: reason }).then(loadAccess);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("session-save").addEventListener("click", function () {
+  call("chat.settings_save", {
+    session_hours: selected("session-hours"),
+    idle_minutes: selected("idle-minutes"),
+    grace_minutes: selected("grace-minutes"),
+  }).then(function () {
+    showStatus("Session limits saved. A longer chat token applies after the next restart.", "ok");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("engine-set").addEventListener("click", function () {
+  const engine = selected("engine");
+  confirmed(engine, "Switching the engine restarts containers on the office server. Type " + engine + ".", function () {
+    return call("engine.set", { engine: engine, confirm: engine });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("model-recommend").addEventListener("click", function () {
+  call("models.recommend").then(function (result) {
+    const node = document.getElementById("model-report");
+    node.hidden = false;
+    node.textContent = result.text || "";
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("model-test").addEventListener("click", function () {
+  call("models.test").then(function (result) { showStatus(result.note || "Recorded.", "ok"); }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("model-install").addEventListener("click", function () {
+  const name = document.getElementById("model-name").value;
+  confirmed(name, "This downloads " + name + " onto this server. Type the model name.", function () {
+    return call("models.install", { name: name, confirm: name });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("model-remove").addEventListener("click", function () {
+  const name = document.getElementById("model-name").value;
+  confirmed(name, "This removes " + name + " from this server. Type the model name.", function () {
+    return call("models.remove", { name: name, confirm: name });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("docs-reindex").addEventListener("click", function () {
+  const path = document.getElementById("reindex-path").value.trim();
+  confirmed(path, "The next pass will read this file again. Type the path.", function () {
+    return call("docs.reindex", { path: path, confirm: path }).then(loadDocs);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("components-check").addEventListener("click", function () {
+  call("components.check", {}).then(function () {
+    showStatus("Checked the recorded feed. No registry was contacted.", "ok");
+    return loadUpdates();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("components-update-all").addEventListener("click", function () {
+  confirmed("UPDATE ALL", "Back up once, then apply every recorded digest. A failed check restores the set. Type UPDATE ALL.", function () {
+    return call("components.update_all", { confirm: "UPDATE ALL" }).then(loadUpdates);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("updates-apply").addEventListener("click", function () {
+  confirmed("APPLY", "This backs up, applies the pinned update, and rolls back if health fails. Type APPLY.", function () {
+    return call("updates.apply", { confirm: "APPLY" });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("backups-run").addEventListener("click", function () {
+  call("backups.run").then(function (result) {
+    if (!result.ran) {
+      showStatus(result.note || "The backup did not run.", "bad");
+      return null;
+    }
+    showStatus("Backup finished.", "ok");
+    return loadBackups();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("backups-restore").addEventListener("click", function () {
+  const snapshot = document.getElementById("snapshot").value.trim();
+  confirmed("RESTORE", "This stops the assistant, replaces the database and files from snapshot " + snapshot + ", and starts the assistant again. Type RESTORE.", function () {
+    return call("backups.restore", { snapshot: snapshot, confirm: "RESTORE" }).then(function (result) {
+      if (!result.ran) {
+        throw new Error(result.note || "The restore did not run.");
+      }
+      return result;
+    });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("alerts-save").addEventListener("click", function () {
+  confirmed("SAVE", "This changes where alerts are sent. Type SAVE.", function () {
+    return call("alerts.save", {
+      channel: selected("channel") || "dashboard",
+      smtp_host: document.getElementById("smtp-host").value,
+      smtp_port: document.getElementById("smtp-port").value,
+      smtp_security: document.getElementById("smtp-security").value,
+      smtp_tls_verify: document.getElementById("smtp-tls-verify").checked,
+      smtp_ca_file: document.getElementById("smtp-ca").value.trim(),
+      smtp_from: document.getElementById("smtp-from").value,
+      smtp_to: document.getElementById("smtp-to").value,
+      smtp_user: document.getElementById("smtp-user").value,
+      smtp_password: document.getElementById("smtp-password").value,
+      syslog_host: document.getElementById("syslog-host").value,
+      confirm: "SAVE",
+    }).then(function () {
+      document.getElementById("smtp-password").value = "";
+      return loadAlerts();
+    });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("alerts-test").addEventListener("click", function () {
+  call("alerts.test").then(function (result) { showStatus(result.note || "Test sent.", "ok"); }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("retention-save").addEventListener("click", function () {
+  const custom = document.getElementById("audit-years-custom").value;
+  const years = custom || selected("audit-years") || "6";
+  confirmed("SAVE", "This changes how long chats and the audit log are kept. Type SAVE.", function () {
+    return call("settings.save", {
+      chat_retention_days: selected("chats") || "365",
+      audit_retention_years: years,
+      content_logging: selected("content") || "off",
+      confirm: "SAVE",
+    }).then(loadSettings);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("privacy-purge").addEventListener("click", function () {
+  confirmed("PURGE", "This deletes chats older than the retention window, except legal holds. Type PURGE.", function () {
+    return call("privacy.purge", { confirm: "PURGE" }).then(function (result) {
+      const node = document.getElementById("purge-result");
+      clear(node);
+      node.appendChild(el("p", result.note || ""));
+    });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("hold-place").addEventListener("click", function () {
+  call("holds.place", {
+    target: document.getElementById("hold-target").value,
+    reason: document.getElementById("hold-reason").value,
+  }).then(function () { return loadSettings(); }).then(function () { showStatus("Hold placed.", "ok"); }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("hold-release").addEventListener("click", function () {
+  const target = document.getElementById("hold-target").value.trim();
+  confirmed(target, "Releasing a hold lets retention delete matching chats again. Type the name.", function () {
+    return call("holds.release", {
+      target: target,
+      reason: document.getElementById("hold-reason").value,
+      confirm: target,
+    }).then(loadSettings);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+function skillReason() {
+  return document.getElementById("skill-reason").value.trim();
+}
+
+function isAdmin() {
+  return (window.wingmanGroups || []).indexOf("Wingman-Admins") !== -1;
+}
+
+function scanLines(report) {
+  const lines = [];
+  if (!report || report.score == null && !report.recommendation) return lines;
+  const score = report.score == null ? "not scored" : String(report.score);
+  lines.push("Risk score " + score + " of 100. " + (report.severity || "") + ". " + (report.recommendation || ""));
+  (report.findings || []).forEach(function (row) {
+    lines.push((row.id || "finding") + " " + (row.severity || "") + " " + (row.category || "") + " " + (row.detail || ""));
+  });
+  return lines;
+}
+
+function skillCard(skill, pending) {
+  const card = el("div", null, "card");
+  const where = skill.scope === "org" ? "whole organization" : (skill.group || "no group");
+  card.appendChild(el("p", (skill.title || "Untitled") + " — " + (skill.owner || "unknown owner")));
+  card.appendChild(el("p", skill.id || "", "note"));
+  card.appendChild(el("p", "Group: " + where + ". Version " + skill.version + ". Used " + (skill.usage || 0) + " times.", "note"));
+  scanLines(skill.skillspector).forEach(function (line) {
+    card.appendChild(el("p", line, "note"));
+  });
+  if (skill.skillspector_llm && skill.skillspector_llm.recommendation) {
+    card.appendChild(el("p", "Local model review: " + scanLines(skill.skillspector_llm)[0], "note"));
+  }
+  (skill.history || []).forEach(function (row) {
+    card.appendChild(el("p", "Version " + row.version + " " + (row.status || "") + " " + (row.at || "") + " " + (row.note || ""), "note"));
+  });
+  (skill.findings || []).forEach(function (row) {
+    card.appendChild(el("p", row.detail || row.kind, "note"));
+  });
+  if (skill.diff) card.appendChild(el("pre", skill.diff));
+  if (skill.status === "blocked") {
+    card.appendChild(el("p", "Blocked by the scanner. It cannot be approved.", "note"));
+  } else if (pending) {
+    const approve = el("button", "Approve");
+    approve.type = "button";
+    approve.addEventListener("click", function () {
+      call("skills.approve", { id: skill.id }).then(loadSkills).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    const reject = el("button", "Reject");
+    reject.type = "button";
+    reject.className = "danger";
+    reject.addEventListener("click", function () {
+      if (skillReason().length < 3) {
+        showStatus("Give a reason before doing this.", "bad");
+        return;
+      }
+      call("skills.reject", { id: skill.id, reason: skillReason() }).then(loadSkills).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    const changes = el("button", "Request changes");
+    changes.type = "button";
+    changes.className = "secondary";
+    changes.addEventListener("click", function () {
+      if (skillReason().length < 3) {
+        showStatus("Give a reason before doing this.", "bad");
+        return;
+      }
+      call("skills.changes", { id: skill.id, reason: skillReason() }).then(loadSkills).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    card.appendChild(approve);
+    card.appendChild(reject);
+    card.appendChild(changes);
+    if (isAdmin()) {
+      const review = el("button", "Local model review");
+      review.type = "button";
+      review.className = "secondary";
+      review.addEventListener("click", function () {
+        confirmed("REVIEW", "This sends the skill text to the model on this server. It does not use a cloud model. Type REVIEW.", function () {
+          return call("skillspector.review", { id: skill.id, confirm: "REVIEW" }).then(loadSkills);
+        }).catch(function (error) { showStatus(error.message, "bad"); });
+      });
+      card.appendChild(review);
+    }
+  }
+  if (skill.status === "approved") {
+    const revoke = el("button", "Unshare");
+    revoke.type = "button";
+    revoke.className = "danger";
+    revoke.addEventListener("click", function () {
+      if (skillReason().length < 3) {
+        showStatus("Give a reason before doing this.", "bad");
+        return;
+      }
+      confirmed(skill.id, "This unshares the skill for everyone. Type the skill id.", function () {
+        return call("skills.revoke", { id: skill.id, reason: skillReason() }).then(loadSkills);
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+    card.appendChild(revoke);
+  }
+  return card;
+}
+
+function loadSkills() {
+  return Promise.all([
+    call("skills.pending"),
+    call("skills.library"),
+    call("skills.notices"),
+    call("skills.approvers.get"),
+    call("skillspector.policy.get"),
+  ]).then(function (parts) {
+    const pending = document.getElementById("skills-pending");
+    clear(pending);
+    const waiting = parts[0].skills || [];
+    const blocked = parts[0].blocked || [];
+    if (!waiting.length && !blocked.length) pending.appendChild(el("p", "Nothing is waiting for approval.", "note"));
+    waiting.forEach(function (skill) { pending.appendChild(skillCard(skill, true)); });
+    blocked.forEach(function (skill) { pending.appendChild(skillCard(skill, false)); });
+    const policy = parts[4] || {};
+    const block = document.getElementById("skillspector-block");
+    if (block && policy.block_at) block.value = policy.block_at;
+    const llm = document.getElementById("skillspector-llm");
+    if (llm) llm.checked = !!policy.llm_local;
+    const pin = document.getElementById("skillspector-pin");
+    if (pin) pin.textContent = "Pinned SkillSpector " + (policy.approved_version || "") + " " + (policy.approved_commit || "");
+    const library = document.getElementById("skills-library");
+    clear(library);
+    const shared = parts[1].skills || [];
+    if (!shared.length) library.appendChild(el("p", "No skill is shared yet.", "note"));
+    shared.forEach(function (skill) { library.appendChild(skillCard(skill, false)); });
+    const notices = document.getElementById("skills-notices");
+    clear(notices);
+    const rows = parts[2].notices || [];
+    if (!rows.length) notices.appendChild(el("p", "No approval notice is stored yet.", "note"));
+    rows.forEach(function (row) {
+      notices.appendChild(el("p", (row.at || "") + " " + (row.message || "") + " " + ((row.recipients || []).join(", ")), "note"));
+    });
+    const list = document.getElementById("skills-approver-list");
+    clear(list);
+    const approvers = parts[3].approvers || {};
+    const names = Object.keys(approvers);
+    if (!names.length) list.appendChild(el("p", "No team lead is named yet.", "note"));
+    names.forEach(function (group) {
+      list.appendChild(el("p", group + ": " + (approvers[group] || []).join(", ")));
+    });
+  });
+}
+
+document.getElementById("skillspector-save").addEventListener("click", function () {
+  const block = document.getElementById("skillspector-block").value;
+  confirmed("SAVE", "This changes which scanner results are blocked. Type SAVE.", function () {
+    return call("skillspector.policy.save", {
+      block_at: block,
+      llm_local: document.getElementById("skillspector-llm").checked,
+      confirm: "SAVE",
+    }).then(loadSkills);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+document.getElementById("skillspector-update").addEventListener("click", function () {
+  confirmed("UPDATE", "This approves the pinned SkillSpector and scans shared skills and connectors again. Type UPDATE.", function () {
+    return call("skillspector.update", { confirm: "UPDATE" }).then(loadSkills);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+document.getElementById("skill-approvers-save").addEventListener("click", function () {
+  const group = document.getElementById("skill-approver-group").value.trim();
+  const emails = document.getElementById("skill-approver-emails").value.split(",").map(function (item) { return item.trim(); }).filter(Boolean);
+  if (!group) {
+    showStatus("Name the group before saving approvers.", "bad");
+    return;
+  }
+  confirmed(group, "This replaces the team leads for " + group + ". Type the group name.", function () {
+    return call("skills.approvers.save", { group: group, emails: emails, confirm: group }).then(loadSkills);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+document.getElementById("evidence-build").addEventListener("click", function () {
+  call("evidence.build").then(function (result) {
+    document.getElementById("evidence-result").textContent = "Pack: " + (result.path || "") + " — SHA-256 " + (result.sha256 || "");
+    showStatus("Evidence pack is ready.", "ok");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("logs-tail").addEventListener("click", function () {
+  call("logs.tail", { service: document.getElementById("log-service").value }).then(function (result) {
+    document.getElementById("log-text").textContent = result.text || "No lines.";
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+function loadConnections() {
+  return Promise.all([call("connections.catalog"), call("connections.list")]).then(function (parts) {
+    const catalogNode = document.getElementById("connections-catalog");
+    clear(catalogNode);
+    const select = document.getElementById("connection-product");
+    clear(select);
+    (parts[0].catalog || []).forEach(function (item) {
+      const row = el("p");
+      row.appendChild(el("strong", item.title));
+      const detail = item.url ? item.url : "Your own Salesforce address";
+      row.appendChild(document.createTextNode(" — " + detail + ". " + (item.note || "")));
+      catalogNode.appendChild(row);
+      const option = el("option", item.title);
+      option.value = item.id;
+      select.appendChild(option);
+    });
+    const list = document.getElementById("connections-list");
+    clear(list);
+    const rows = parts[1].connections || [];
+    if (!rows.length) list.appendChild(el("p", "No connections yet."));
+    rows.forEach(function (item) {
+      const row = el("p");
+      const mode = item.read_only ? "read only" : "writes allowed";
+      const state = item.status || (item.enabled ? "approved" : "pending");
+      row.appendChild(el("span", item.title + " for " + item.owner + " (" + mode + ", " + state + ")"));
+      scanLines(item.skillspector).forEach(function (line) {
+        row.appendChild(el("p", line, "note"));
+      });
+      if (state === "pending" && isAdmin()) {
+        const approve = el("button", "Approve connection");
+        approve.type = "button";
+        approve.addEventListener("click", function () {
+          confirmed("APPROVE", "Approve " + item.title + " after reading the scanner result. Type APPROVE.", function () {
+            return call("connections.approve", { id: item.id, confirm: "APPROVE" }).then(loadConnections);
+          }).catch(function (error) { showStatus(error.message, "bad"); });
+        });
+        row.appendChild(document.createTextNode(" "));
+        row.appendChild(approve);
+      }
+      if (state === "blocked") {
+        row.appendChild(el("p", "Blocked by the scanner. It cannot be approved.", "note"));
+      }
+      const button = el("button", "Disconnect");
+      button.type = "button";
+      button.addEventListener("click", function () {
+        askConfirm("DISCONNECT", "Remove the token for " + item.title + "?").then(function (ok) {
+          if (!ok) return;
+          call("connections.disconnect", { id: item.id, confirm: "DISCONNECT" }).then(loadConnections).catch(function (error) {
+            showStatus(error.message, "bad");
+          });
+        });
+      });
+      row.appendChild(document.createTextNode(" "));
+      row.appendChild(button);
+      list.appendChild(row);
+    });
+  });
+}
+
+document.getElementById("connection-save").addEventListener("click", function () {
+  const write = document.getElementById("connection-write").checked;
+  const save = function (phrase) {
+    return call("connections.save", {
+      product: document.getElementById("connection-product").value,
+      org_url: document.getElementById("connection-org").value,
+      token: document.getElementById("connection-token").value,
+      allow_groups: document.getElementById("connection-groups").value,
+      read_only: !write,
+      confirm: phrase,
+    }).then(function () {
+      document.getElementById("connection-token").value = "";
+      showStatus("Connection saved. The token was not shown again.", "ok");
+      return loadConnections();
+    });
+  };
+  const pending = write
+    ? askConfirm("ALLOW WRITE", "This connection will be allowed to change data in that app.")
+    : askConfirm("SAVE", "Store this read-only connection.");
+  pending.then(function (ok) {
+    if (!ok) return null;
+    return save(write ? "ALLOW WRITE" : "SAVE");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+function loadBranding() {
+  return call("branding.get").then(function (result) {
+    const row = result.branding || {};
+    document.getElementById("brand-org").value = row.organization_name || "";
+    document.getElementById("brand-assistant").value = row.assistant_name || "Wingman";
+    document.getElementById("brand-accent").value = row.accent || "#1d4ed8";
+    document.getElementById("brand-primary").value = row.primary || "#1e3a8a";
+    document.getElementById("brand-signin").value = row.sign_in_message || "";
+    document.getElementById("brand-welcome").value = row.welcome || "";
+    document.getElementById("brand-support").value = row.support_contact || "";
+    document.getElementById("brand-footer").value = row.footer || "";
+    document.getElementById("brand-reference").value = "";
+    document.querySelectorAll('input[name="brand-exception"]').forEach(function (node) {
+      node.checked = node.value === (row.license_exception || "");
+    });
+    document.getElementById("branding-state").textContent = row.chat && row.chat.note ? row.chat.note : "";
+    applyBrand(row);
+  });
+}
+
+function readAdminFile(input) {
+  const file = input.files && input.files[0];
+  if (!file) return Promise.resolve("");
+  if (file.size > 120000) return Promise.reject(new Error("That image is too large."));
+  return new Promise(function (resolve, reject) {
+    const reader = new FileReader();
+    reader.onload = function () {
+      const text = String(reader.result || "");
+      resolve(text.indexOf(",") >= 0 ? text.split(",").slice(1).join(",") : "");
+    };
+    reader.onerror = function () { reject(new Error("That image could not be read.")); };
+    reader.readAsDataURL(file);
+  });
+}
+
+document.getElementById("branding-save").addEventListener("click", function () {
+  const kind = (document.querySelector('input[name="brand-exception"]:checked') || {}).value || "";
+  askConfirm("SAVE", "Save branding. The chat name changes only when a license exception is recorded.").then(function (ok) {
+    if (!ok) return;
+    Promise.all([
+      readAdminFile(document.getElementById("brand-logo-light")),
+      readAdminFile(document.getElementById("brand-logo-dark")),
+      readAdminFile(document.getElementById("brand-favicon")),
+    ]).then(function (files) {
+      return call("branding.save", {
+        organization_name: document.getElementById("brand-org").value,
+        assistant_name: document.getElementById("brand-assistant").value,
+        accent: document.getElementById("brand-accent").value,
+        primary: document.getElementById("brand-primary").value,
+        sign_in_message: document.getElementById("brand-signin").value,
+        welcome: document.getElementById("brand-welcome").value,
+        support_contact: document.getElementById("brand-support").value,
+        footer: document.getElementById("brand-footer").value,
+        license_exception: kind,
+        exception_reference: document.getElementById("brand-reference").value,
+        logo_light_b64: files[0],
+        logo_dark_b64: files[1],
+        favicon_b64: files[2],
+        confirm: "SAVE",
+      });
+    }).then(function () {
+      showStatus("Branding saved.", "ok");
+      return loadBranding();
+    }).catch(function (error) { showStatus(error.message, "bad"); });
+  });
+});
+
+function loadCopilot() {
+  return call("copilot.policy").then(function (result) {
+    const policy = result.policy || {};
+    const group = document.getElementById("copilot-group").value.trim();
+    const flags = (policy.groups || {})[group] || {};
+    document.getElementById("copilot-office").checked = !!flags.office;
+    document.getElementById("copilot-meetings").checked = !!flags.meetings;
+    document.getElementById("copilot-mail").checked = !!flags.mail;
+    document.getElementById("copilot-analysis").checked = !!flags.analysis;
+    document.getElementById("copilot-drafts").checked = !!policy.m365_drafts;
+    const state = document.getElementById("copilot-state");
+    const names = Object.keys(policy.groups || {});
+    state.textContent = names.length ? "Groups with a saved choice: " + names.join(", ") : "No group is enabled yet.";
+  });
+}
+
+document.getElementById("copilot-group").addEventListener("change", loadCopilot);
+
+document.getElementById("copilot-save").addEventListener("click", function () {
+  const group = document.getElementById("copilot-group").value.trim();
+  if (!group) {
+    showStatus("Name the directory group first.", "bad");
+    return;
+  }
+  askConfirm("SAVE", "Save office, meeting, mail, and spreadsheet access for " + group + ". Drafts are never sent.").then(function (ok) {
+    if (!ok) return;
+    const previous = call("copilot.policy");
+    previous.then(function (result) {
+      const groups = (result.policy && result.policy.groups) || {};
+      groups[group] = {
+        office: document.getElementById("copilot-office").checked,
+        meetings: document.getElementById("copilot-meetings").checked,
+        mail: document.getElementById("copilot-mail").checked,
+        analysis: document.getElementById("copilot-analysis").checked,
+      };
+      return call("copilot.save", {
+        groups: groups,
+        m365_drafts: document.getElementById("copilot-drafts").checked,
+        confirm: "SAVE",
+      });
+    }).then(loadCopilot).catch(function (error) { showStatus(error.message, "bad"); });
+  });
+});
+
+document.getElementById("copilot-template-save").addEventListener("click", function () {
+  const file = document.getElementById("copilot-template-file").files[0];
+  const group = document.getElementById("copilot-group").value.trim();
+  if (!file || !group) {
+    showStatus("Choose a group and a template file.", "bad");
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = function () {
+    const text = String(reader.result || "");
+    const content = text.indexOf(",") >= 0 ? text.split(",").slice(1).join(",") : "";
+    askConfirm("SAVE", "Upload this template for " + group + ". It is scanned before it is kept.").then(function (ok) {
+      if (!ok) return;
+      call("copilot.template", {
+        group: group,
+        kind: document.getElementById("copilot-template-kind").value,
+        content_b64: content,
+        confirm: "SAVE",
+      }).then(function () {
+        showStatus("Template uploaded and scanned.", "ok");
+      }).catch(function (error) { showStatus(error.message, "bad"); });
+    });
+  };
+  reader.readAsDataURL(file);
+});
+
+fetch("/admin/api/branding").then(function (response) { return response.json(); }).then(function (payload) {
+  if (payload && payload.result) applyBrand(payload.result);
+}).catch(function () {});
+
+fetch("/admin/api/help").then(function (response) { return response.json(); }).then(function (payload) {
+  (payload.result || []).forEach(function (row) { HELP.set(row.id, row); });
+  mountHelp();
+  return api("/admin/api/me");
+}).then(function (me) {
+  showApp(me.upn, me.groups);
+}).catch(function () {
+  showLogin();
+});

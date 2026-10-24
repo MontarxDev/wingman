@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly chat retention
+
+[Timer]
+Unit=wingman-job@retention.service
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

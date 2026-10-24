@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily advisory check
+
+[Timer]
+Unit=wingman-job@advisory.service
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

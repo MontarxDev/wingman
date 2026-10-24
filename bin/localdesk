@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+echo "notice: the localdesk command is now wingman." >&2
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -x "${HERE}/wingman" ]]; then
+  exec "${HERE}/wingman" "$@"
+fi
+if [[ -x /usr/bin/wingman ]]; then
+  exec /usr/bin/wingman "$@"
+fi
+exec wingman "$@"

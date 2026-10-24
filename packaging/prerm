@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Stop the setup wizard only. The installed stack and its data stay in place.
+set -euo pipefail
+
+if [[ "${1:-}" != "remove" && "${1:-}" != "upgrade" ]]; then
+  exit 0
+fi
+
+if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+  systemctl disable --now wingman-setup.service || true
+  systemctl disable --now localdesk-setup.service || true
+fi
+
+# Upgrade must leave the admin agent running until the new files are in place.
+# postinst try-restarts it. Remove stops it here, while the unit files still exist.
+if [[ "${1:-}" == "remove" ]] && command -v systemctl >/dev/null 2>&1; then
+  systemctl disable --now \
+    wingman-admin-agent.service \
+    wingman-security.timer \
+    wingman-security.service \
+    wingman-egress.timer \
+    wingman-egress.service \
+    wingman-sources.timer \
+    wingman-sources.service \
+    wingman-freshness.timer \
+    wingman-identity.timer \
+    wingman-retention.timer \
+    wingman-restore.timer \
+    wingman-advisory.timer \
+    wingman-backup.timer \
+    wingman-reboot.timer \
+    localdesk-admin-agent.service \
+    || true
+  systemctl daemon-reload || true
+fi
+
+for pidfile in /run/wingman-setup.pid /run/localdesk-setup.pid; do
+  if [[ -f "${pidfile}" ]]; then
+    kill "$(cat "${pidfile}")" >/dev/null 2>&1 || true
+    rm -f "${pidfile}"
+  fi
+done

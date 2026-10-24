@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Purge runs after the package files are gone, so this list cannot live only in Python.
+set -euo pipefail
+
+if [[ "${1:-}" != "purge" ]]; then
+  exit 0
+fi
+
+units=(
+  wingman-admin-agent.service
+  localdesk-admin-agent.service
+  wingman-security.service
+  wingman-security.timer
+  wingman-egress.service
+  wingman-egress.timer
+  wingman-job@.service
+  wingman-sources.service
+  wingman-sources.timer
+  wingman-freshness.timer
+  wingman-identity.timer
+  wingman-retention.timer
+  wingman-restore.timer
+  wingman-advisory.timer
+  wingman-backup.timer
+  wingman-reboot.timer
+  localdesk-job@.service
+  wingman-setup.service
+  localdesk-setup.service
+)
+
+# Volumes stay. Keep the env that holds their passwords before the state dir is removed.
+if [[ -f /etc/wingman/env ]]; then
+  install -d -m 0700 /var/lib/wingman/recovery
+  install -m 0600 /etc/wingman/env /var/lib/wingman/recovery/env
+fi
+
+# Stop and disable one unit at a time. One systemctl command stops at a bad
+# template name and would delete the admin agent while it is still running.
+for unit in "${units[@]}"; do
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl stop "${unit}" || true
+    systemctl disable "${unit}" || true
+  fi
+done
+
+for unit in "${units[@]}"; do
+  rm -f "/etc/systemd/system/${unit}"
+done
+
+rm -rf /opt/localdesk /opt/wingman /srv/localdesk /srv/wingman /etc/localdesk /etc/wingman
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload || true
+fi

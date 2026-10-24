@@ -1,0 +1,1188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wingman setup</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1c1915;
+      --muted: #5c564c;
+      --paper: #f4f1ea;
+      --card: #fffdf8;
+      --line: #d9d2c5;
+      --accent: #0b3a5b;
+      --accent-2: #14527f;
+      --ok: #1f6b4a;
+      --bad: #8d2a2a;
+      --focus: #0b3a5b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", Ubuntu, "Noto Sans", sans-serif;
+      color: var(--ink);
+      background: var(--paper);
+      line-height: 1.45;
+    }
+    header, main { width: min(920px, calc(100% - 2rem)); margin: 0 auto; }
+    header { padding: 1.5rem 0 0.5rem; }
+    h1 { font-size: 1.8rem; margin: 0; letter-spacing: -0.02em; }
+    .lede { color: var(--muted); margin: 0.35rem 0 0; }
+    ol.steps {
+      display: flex; flex-wrap: wrap; gap: 0.4rem;
+      list-style: none; padding: 0; margin: 1rem 0;
+    }
+    ol.steps li {
+      border: 1px solid var(--line); background: var(--card);
+      border-radius: 999px; padding: 0.2rem 0.7rem; font-size: 0.85rem; color: var(--muted);
+    }
+    ol.steps li[aria-current="step"] { background: var(--accent); color: white; border-color: var(--accent); }
+    section {
+      background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+      padding: 1.25rem 1.3rem 1.4rem; margin-bottom: 1rem;
+    }
+    h2 { margin: 0 0 0.6rem; font-size: 1.35rem; }
+    label { display: block; font-weight: 650; margin: 0.8rem 0 0.25rem; }
+    input, select, textarea {
+      width: 100%; font: inherit; color: inherit; background: white;
+      border: 1px solid #b7b0a4; border-radius: 8px; padding: 0.55rem 0.65rem;
+    }
+    textarea { min-height: 6rem; }
+    input:focus, select:focus, textarea:focus, button:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
+    .check { display: flex; gap: 0.55rem; align-items: flex-start; font-weight: 500; margin: 0.7rem 0; }
+    .check input { width: 1.15rem; height: 1.15rem; margin-top: 0.2rem; }
+    fieldset { border: 1px solid var(--line); border-radius: 12px; margin: 0.8rem 0; }
+    legend { font-weight: 700; padding: 0 0.3rem; }
+    button, .button {
+      font: inherit; border-radius: 8px; border: 1px solid var(--accent);
+      background: var(--accent); color: white; padding: 0.55rem 0.9rem; cursor: pointer;
+    }
+    button.secondary { background: white; color: var(--accent); }
+    .actions { display: flex; gap: 0.6rem; justify-content: flex-end; margin-top: 1rem; }
+    .note { color: var(--muted); font-size: 0.95rem; }
+    ul.alts { margin: 0.4rem 0 0; padding-left: 1.2rem; }
+    .stat { display: grid; grid-template-columns: 9rem 1fr; gap: 0.3rem 1rem; margin: 0.4rem 0; }
+    .stat b { font-weight: 650; }
+    .banner { border-radius: 10px; padding: 0.7rem 0.8rem; margin: 0.6rem 0; }
+    .banner.ok { background: #e7f4ec; color: var(--ok); }
+    .banner.bad { background: #fdecec; color: var(--bad); }
+    #progress-error, #volume-choice-text, #wizard-waiting { white-space: pre-wrap; }
+    pre {
+      white-space: pre-wrap; background: #1c1915; color: #f4f1ea;
+      border-radius: 10px; padding: 0.8rem; min-height: 8rem; max-height: 12rem; overflow: auto;
+    }
+    .meter { height: 0.85rem; background: #e6e0d6; border-radius: 999px; overflow: hidden; margin: 0.35rem 0 0.2rem; }
+    .meter > span { display: block; height: 100%; width: 0; background: var(--accent); }
+    .progress-label { font-weight: 700; margin: 0.2rem 0; }
+    dl { display: grid; grid-template-columns: 11rem 1fr; gap: 0.35rem 1rem; }
+    dt { color: var(--muted); }
+    dd { margin: 0; }
+    a { color: var(--accent-2); }
+    .guide {
+      background: #f7f4ee; border: 1px solid var(--line); border-radius: 12px;
+      padding: 0.65rem 0.8rem; margin: 0.7rem 0;
+    }
+    .guide p { margin: 0.28rem 0; }
+    .guide strong { font-weight: 700; }
+    .guide details summary { cursor: pointer; color: var(--accent-2); font-weight: 650; margin-top: 0.35rem; }
+    .guide details p { margin-top: 0.35rem; }
+    .option-card { margin-top: 0.75rem; padding-top: 0.45rem; border-top: 1px solid var(--line); }
+    .option-card > p { margin-bottom: 0.35rem; }
+    .badge {
+      display: inline-block; margin-left: 0.45rem; padding: 0.05rem 0.5rem;
+      border-radius: 999px; background: var(--ok); color: white;
+      font-size: 0.75rem; font-weight: 700; vertical-align: middle;
+    }
+    .tradeoffs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+    .tradeoffs h4 { margin: 0 0 0.2rem; font-size: 0.92rem; }
+    .tradeoffs ul { margin: 0; padding-left: 1.1rem; }
+    h3.quiet { font-size: 1rem; margin: 0.8rem 0 0.2rem; }
+    .preview {
+      margin-top: 1rem; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: white; color: #1c1915;
+    }
+    .preview header { width: auto; margin: 0; padding: 0.8rem 1rem; color: white; }
+    .preview h3 { margin: 0; font-size: 1.1rem; }
+    .preview .body { padding: 0.8rem 1rem; }
+    .preview img { max-height: 48px; max-width: 180px; }
+    .preview footer { padding: 0.55rem 1rem; color: #5c564c; font-size: 0.85rem; }
+    @media (max-width: 700px) { .row, dl, .stat, .tradeoffs { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1 id="title">Wingman</h1>
+    <p class="lede" id="lede">A private assistant for this server. Nothing here is sent to a model vendor.</p>
+    <ol class="steps" id="step-list" aria-label="Setup steps"></ol>
+  </header>
+  <main>
+    <section id="gate">
+      <h2 id="gate-title">Enter the setup code</h2>
+      <p class="note" id="gate-help">The code was printed in the terminal and saved in a root-only file on the server.</p>
+      <label for="code">Setup code</label>
+      <input id="code" name="code" autocomplete="one-time-code" required>
+      <p id="gate-error" class="banner bad" hidden></p>
+      <div class="actions"><button id="unlock" type="button">Continue</button></div>
+    </section>
+
+    <section id="step-welcome" hidden>
+      <h2>Welcome</h2>
+      <p>This wizard installs a local chat assistant for your staff. People sign in with their work accounts. Files stay on this machine.</p>
+      <p class="note">You will choose a model that fits this computer, how people sign in, which groups get a shared folder, and any optional tools. You can change these later with <code>sudo wingman settings</code> or the <code>wingman</code> command.</p>
+      <div class="guide" data-guide="welcome"></div>
+      <div class="actions"><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-hardware" hidden>
+      <h2>This computer</h2>
+      <div class="stat"><b>Memory</b><span id="ram">Checking…</span></div>
+      <div class="stat"><b>Processor</b><span id="cpu">Checking…</span></div>
+      <div class="stat"><b>Free disk</b><span id="disk">Checking…</span></div>
+      <div class="stat"><b>Graphics</b><span id="gpu">Checking…</span></div>
+      <p class="banner bad" id="cpu-note" hidden></p>
+      <div class="guide" data-guide="hardware"></div>
+      <fieldset>
+        <legend>Model engine</legend>
+        <label class="check"><input type="radio" name="engine" value="ollama" checked> Ollama — GGUF 4-bit (Q4_K_M and similar). Fits a few people at a time.</label>
+        <label class="check"><input type="radio" name="engine" value="vllm"> vLLM — AWQ or GPTQ 4-bit. Better when many people send messages at the same time.</label>
+        <label class="check"><input type="radio" name="engine" value="both"> Both — keep Ollama and vLLM. Switch later without reinstalling or losing chats.</label>
+      </fieldset>
+      <div class="guide" data-guide="engine"></div>
+      <div class="guide" data-guide="quantization"></div>
+      <p class="note" id="concurrency-note">vLLM is the better engine for many simultaneous users. Ollama stays available for embeddings either way. Changing the engine later does not erase the database or downloaded weights.</p>
+      <div class="row">
+        <div>
+          <label for="users">People chatting at once</label>
+          <input id="users" type="number" min="1" max="64" value="4">
+        </div>
+      </div>
+      <div class="guide" data-guide="users"></div>
+      <label class="check"><input id="vision" type="checkbox"> Scanned documents need a vision model</label>
+      <div class="guide" data-guide="vision"></div>
+      <label for="model">Chat model</label>
+      <select id="model">
+        <option value="qwen2.5:0.5b">qwen2.5:0.5b — small, for CPU or a test</option>
+      </select>
+      <p class="note" id="model-note"></p>
+      <div id="model-tradeoff" class="guide" hidden></div>
+      <div class="guide" data-guide="model-picker"></div>
+      <div class="guide" data-guide="reranker"></div>
+      <ul id="alternatives" class="alts"></ul>
+      <h3 class="quiet" id="rejected-title" hidden>Not suggested</h3>
+      <ul id="rejected" class="alts"></ul>
+      <p class="note" id="embed-note"></p>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-org" hidden>
+      <h2>Organization and break-glass admin</h2>
+      <label for="org-name">Organization name</label>
+      <input id="org-name" autocomplete="organization" required>
+      <label for="admin-email">Admin email</label>
+      <input id="admin-email" type="email" autocomplete="email" required>
+      <div class="guide" data-guide="organization"></div>
+      <p class="note">A password is generated and stored in <code>/etc/wingman/admin-credentials</code>. It is not shown here. Keep this account for emergencies. Everyday staff use their directory sign-in.</p>
+      <div class="guide" data-guide="break-glass"></div>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-branding" hidden>
+      <h2>Branding</h2>
+      <div class="guide" data-guide="branding"></div>
+      <p class="note">Skip this step to keep a plain wordmark. The chat product keeps the Open WebUI name and logo unless you record a license exception. The institution logo is not placed beside that logo.</p>
+      <label for="brand-org">Organization name</label>
+      <input id="brand-org" autocomplete="organization">
+      <label for="brand-assistant">Assistant name</label>
+      <input id="brand-assistant" value="Wingman">
+      <div class="row">
+        <div>
+          <label for="brand-accent">Accent color</label>
+          <input id="brand-accent" value="#1d4ed8" spellcheck="false">
+        </div>
+        <div>
+          <label for="brand-primary">Primary color</label>
+          <input id="brand-primary" value="#1e3a8a" spellcheck="false">
+        </div>
+      </div>
+      <p id="brand-contrast" class="banner" hidden></p>
+      <label for="brand-signin">Sign-in message</label>
+      <textarea id="brand-signin" rows="2"></textarea>
+      <label for="brand-welcome">Welcome text</label>
+      <textarea id="brand-welcome" rows="2"></textarea>
+      <label for="brand-support">Support contact</label>
+      <input id="brand-support" autocomplete="off">
+      <label for="brand-footer">Footer and legal text</label>
+      <textarea id="brand-footer" rows="2"></textarea>
+      <label for="brand-logo-light">Logo for a light background (PNG or SVG)</label>
+      <input id="brand-logo-light" type="file" accept=".png,.svg,image/png,image/svg+xml">
+      <label for="brand-logo-dark">Logo for a dark background (PNG or SVG)</label>
+      <input id="brand-logo-dark" type="file" accept=".png,.svg,image/png,image/svg+xml">
+      <label for="brand-favicon">Favicon (PNG or SVG)</label>
+      <input id="brand-favicon" type="file" accept=".png,.svg,image/png,image/svg+xml">
+      <fieldset>
+        <legend>Chat product name</legend>
+        <label class="check"><input type="radio" name="brand-exception" value="" checked> Keep the Open WebUI name and logo</label>
+        <label class="check"><input type="radio" name="brand-exception" value="under_50"> Attest that end users will not exceed 50 in any 30 days</label>
+        <label class="check"><input type="radio" name="brand-exception" value="written_permission"> We have prior written permission from the copyright holder</label>
+        <label class="check"><input type="radio" name="brand-exception" value="enterprise"> We have an enterprise license that allows this change</label>
+      </fieldset>
+      <label for="brand-reference">Attestation or license reference</label>
+      <textarea id="brand-reference" rows="2"></textarea>
+      <p id="brand-license-note" class="note"></p>
+      <div id="brand-preview" class="preview">
+        <header id="brand-preview-bar"><h3 id="brand-preview-title"></h3></header>
+        <div class="body">
+          <img id="brand-preview-logo" alt="" hidden>
+          <p id="brand-preview-message"></p>
+          <p id="brand-preview-welcome"></p>
+          <p id="brand-preview-chat"></p>
+        </div>
+        <footer id="brand-preview-footer"></footer>
+      </div>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-auth" hidden>
+      <h2>How people sign in</h2>
+      <div class="guide" data-guide="sign-in"></div>
+      <fieldset>
+        <legend>Directory</legend>
+        <label class="check"><input type="radio" name="auth" value="entra" checked> Microsoft Entra ID (work accounts, including AD synced with Entra Connect)</label>
+        <label class="check"><input type="radio" name="auth" value="ldap"> On-premises Active Directory (LDAPS on port 636)</label>
+        <label class="check"><input type="radio" name="auth" value="later"> Not yet — break-glass admin only, connect the directory later</label>
+      </fieldset>
+      <div id="entra-fields">
+        <div class="guide" data-guide="entra"></div>
+        <div class="row">
+          <div><label for="entra-tenant">Tenant ID</label><input id="entra-tenant" spellcheck="false"></div>
+          <div><label for="entra-client">Client ID</label><input id="entra-client" spellcheck="false"></div>
+        </div>
+        <label for="entra-secret">Client secret</label>
+        <input id="entra-secret" type="password" autocomplete="new-password">
+        <button id="test-entra" class="secondary" type="button">Test Entra connection</button>
+        <p id="entra-result" class="banner" hidden></p>
+      </div>
+      <div id="ldap-fields" hidden>
+        <div class="guide" data-guide="ldap"></div>
+        <div class="row">
+          <div><label for="ldap-host">Domain controller</label><input id="ldap-host" spellcheck="false"></div>
+          <div><label for="ldap-port">Port</label><input id="ldap-port" inputmode="numeric" value="636" readonly></div>
+        </div>
+        <label class="check"><input id="ldap-tls" type="checkbox" checked disabled> LDAPS only (TLS on port 636)</label>
+        <p class="note">LDAP sign-in also asks for an authenticator code. Entra ID uses Microsoft multi-factor authentication, and that is the recommended directory.</p>
+        <label for="ldap-bind">Bind DN</label>
+        <input id="ldap-bind" spellcheck="false" placeholder="CN=wingman,OU=Service,DC=example,DC=edu">
+        <label for="ldap-password">Bind password</label>
+        <input id="ldap-password" type="password" autocomplete="new-password">
+        <label for="ldap-base">Search base</label>
+        <input id="ldap-base" spellcheck="false" placeholder="OU=Staff,DC=example,DC=edu">
+        <button id="test-ldap" class="secondary" type="button">Test LDAP connection</button>
+        <p id="ldap-result" class="banner" hidden></p>
+      </div>
+      <div class="guide" data-guide="sessions"></div>
+      <fieldset>
+        <legend>How long a sign-in lasts</legend>
+        <label class="check"><input type="radio" name="session-hours" value="8" checked> Workday, 8 hours</label>
+        <label class="check"><input type="radio" name="session-hours" value="10"> Long day, 10 hours</label>
+        <label class="check"><input type="radio" name="session-hours" value="12"> Extended day, 12 hours</label>
+      </fieldset>
+      <fieldset>
+        <legend>Idle timeout</legend>
+        <label class="check"><input type="radio" name="idle-minutes" value="30"> 30 minutes</label>
+        <label class="check"><input type="radio" name="idle-minutes" value="60" checked> 60 minutes</label>
+        <label class="check"><input type="radio" name="idle-minutes" value="120"> 120 minutes</label>
+      </fieldset>
+      <fieldset>
+        <legend>If the directory cannot be reached</legend>
+        <label class="check"><input type="radio" name="grace-minutes" value="5"> 5 minutes</label>
+        <label class="check"><input type="radio" name="grace-minutes" value="15" checked> 15 minutes</label>
+        <label class="check"><input type="radio" name="grace-minutes" value="30"> 30 minutes</label>
+      </fieldset>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-groups" hidden>
+      <h2>Groups and shared folders</h2>
+      <div class="guide" data-guide="groups"></div>
+      <p class="note">One folder per directory group. A file dropped in <code>/srv/wingman/shared/&lt;group&gt;</code> is searchable only by members of that group. There is no everyone access.</p>
+      <label for="groups">Group names, one per line</label>
+      <textarea id="groups">staff</textarea>
+      <p class="note">Use the Entra group display name, or the Active Directory group CN. Example: <code>Admissions</code>.</p>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-m365" hidden>
+      <h2>Microsoft 365 <span class="note">(optional)</span></h2>
+      <div class="guide" data-guide="m365"></div>
+      <label class="check"><input id="m365-enabled" type="checkbox"> Let people read their own Outlook, calendar, and files</label>
+      <p class="note">Work or school accounts only. Personal Outlook.com is not supported, and there is no device-code sign-in.</p>
+      <p class="note">Read-only scopes: Mail.Read, Calendars.Read, Files.Read, User.Read. Each person approves their own account. One user cannot use another user's token. Leave the groups blank to keep the tool off until you grant it.</p>
+      <label class="check"><input id="m365-drafts" type="checkbox"> Also allow Outlook drafts for groups you enable later. Mail.ReadWrite is only for saving drafts. Mail is never sent.</label>
+      <div class="row">
+        <div><label for="m365-client">App client ID</label><input id="m365-client" spellcheck="false"></div>
+        <div><label for="m365-tenant">Tenant ID</label><input id="m365-tenant" spellcheck="false"></div>
+      </div>
+      <label for="m365-secret">Client secret</label>
+      <input id="m365-secret" type="password" autocomplete="new-password">
+      <label for="m365-groups">Groups allowed to use it (blank means nobody yet)</label>
+      <input id="m365-groups" placeholder="Admissions">
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-addons" hidden>
+      <h2>Optional add-ons</h2>
+      <div class="guide" data-guide="docling"></div>
+      <div class="guide" data-guide="code-runner"></div>
+      <label class="check"><input id="addon-searxng" type="checkbox"> Private web search (SearXNG). Off for everyone until you grant a group.</label>
+      <div class="guide" data-guide="searxng"></div>
+      <label class="check"><input id="addon-n8n" type="checkbox"> Workflows (n8n). Off by default. The license is for internal use, not for reselling or hosting it for others. An admin password is required on this server only.</label>
+      <div class="guide" data-guide="n8n"></div>
+      <label class="check"><input id="addon-laya" type="checkbox"> Laya (experimental). Off by default. It may only pick a knowledge base the person's groups already allow.</label>
+      <div class="guide" data-guide="laya"></div>
+      <div class="guide" data-guide="copilot"></div>
+      <p class="note">Office files, meeting notes, mailbox help, and spreadsheet answers stay off until an administrator enables them for a group. Mail is never sent.</p>
+      <div class="guide" data-guide="clamav"></div>
+      <div class="guide" data-guide="restic"></div>
+      <div class="guide" data-guide="kuma"></div>
+      <div class="guide" data-guide="updates"></div>
+      <p class="note">The code runner is included and has no outbound network. It is admin-only until you grant a group with <code>sudo wingman grant &lt;group&gt; code</code>.</p>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-security" hidden>
+      <h2>Security choices</h2>
+      <p class="note">Entra ID on the sign-in step is the recommended directory. LDAP sign-in asks for an authenticator code as well as the directory password. The badge on each card marks the choice recommended for most offices.</p>
+      <fieldset>
+        <legend>Disk unlock</legend>
+        <label class="check"><input type="radio" name="luks" value="tpm2" checked> TPM unlock at boot</label>
+        <label class="check"><input type="radio" name="luks" value="passphrase"> Passphrase at the console</label>
+      </fieldset>
+      <div class="guide" data-guide="luks"></div>
+      <fieldset>
+        <legend>Logs and backups off this server</legend>
+        <label class="check"><input type="radio" name="offbox" value="local" checked> Keep them on this server</label>
+        <label class="check"><input type="radio" name="offbox" value="syslog"> Also forward logs to a syslog server</label>
+        <label class="check"><input type="radio" name="offbox" value="sftp"> Also store backups on SFTP</label>
+      </fieldset>
+      <div class="guide" data-guide="offbox"></div>
+      <fieldset>
+        <legend>Prompt and answer text in the audit log</legend>
+        <label class="check"><input type="radio" name="content" value="off" checked> Off</label>
+        <label class="check"><input type="radio" name="content" value="on"> On for groups you name later</label>
+      </fieldset>
+      <div class="guide" data-guide="content-log"></div>
+      <fieldset>
+        <legend>How long chats are kept</legend>
+        <label class="check"><input type="radio" name="chats" value="30"> 30 days</label>
+        <label class="check"><input type="radio" name="chats" value="90"> 90 days</label>
+        <label class="check"><input type="radio" name="chats" value="365" checked> 365 days</label>
+        <label class="check"><input type="radio" name="chats" value="never"> Do not delete on a schedule</label>
+      </fieldset>
+      <fieldset>
+        <legend>How long audit logs are kept</legend>
+        <label class="check"><input type="radio" name="audit-years" value="6" checked> 6 years</label>
+        <label class="check"><input type="radio" name="audit-years" value="1"> 1 year (minimum)</label>
+      </fieldset>
+      <div class="guide" data-guide="retention"></div>
+      <fieldset>
+        <legend>Alerts</legend>
+        <label class="check"><input type="radio" name="alerts" value="dashboard" checked> Dashboard banner</label>
+        <label class="check"><input type="radio" name="alerts" value="smtp"> Also email an SMTP relay</label>
+      </fieldset>
+      <div id="smtp-fields" hidden>
+        <label for="smtp-host">Mail relay</label>
+        <input id="smtp-host" type="text" placeholder="mail.example.edu" autocomplete="off">
+        <label for="smtp-port">Port</label>
+        <input id="smtp-port" type="text" value="587" inputmode="numeric" autocomplete="off">
+        <label for="smtp-security">Encryption</label>
+        <select id="smtp-security">
+          <option value="starttls" selected>STARTTLS</option>
+          <option value="ssl">SSL</option>
+          <option value="none">None</option>
+        </select>
+        <label class="check"><input type="checkbox" id="smtp-tls-verify" checked> Verify the mail relay certificate</label>
+        <label for="smtp-ca">Custom CA file, optional</label>
+        <input id="smtp-ca" type="text" autocomplete="off" placeholder="/etc/wingman/smtp-ca.pem">
+        <label for="smtp-from">From address</label>
+        <input id="smtp-from" type="email" autocomplete="off">
+        <label for="smtp-to">To address</label>
+        <input id="smtp-to" type="email" autocomplete="off">
+        <label for="smtp-user">Username, if the relay requires one</label>
+        <input id="smtp-user" type="text" autocomplete="off">
+        <label for="smtp-password">Password, if the relay requires one</label>
+        <input id="smtp-password" type="password" autocomplete="new-password">
+      </div>
+      <div class="guide" data-guide="alerts"></div>
+      <fieldset>
+        <legend>Reboot after a kernel patch</legend>
+        <label class="check"><input type="radio" name="reboot" value="off" checked> Off, and show a reboot-required alert</label>
+        <label class="check"><input type="radio" name="reboot" value="sun-03"> Sunday at 3:00 if a reboot is required</label>
+      </fieldset>
+      <div class="guide" data-guide="reboot"></div>
+      <fieldset>
+        <legend>HTTPS certificate</legend>
+        <label class="check"><input type="radio" name="tls" value="acme" checked> Public Let's Encrypt certificate</label>
+        <label class="check"><input type="radio" name="tls" value="company"> Company certificate authority</label>
+        <label class="check"><input type="radio" name="tls" value="internal"> Certificate signed by this server</label>
+      </fieldset>
+      <div class="guide" data-guide="tls-source"></div>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-review" hidden>
+      <h2>Review</h2>
+      <div class="guide" data-guide="review"></div>
+      <dl id="review"></dl>
+      <label class="check"><input type="checkbox" id="reset-volumes"> Delete existing localdesk_* and wingman_* Docker volumes and start empty. This removes the previous database and chats.</label>
+      <p class="note" id="volume-note">If Docker volumes from an earlier install are still present, they keep the previous database password and the previous admin password. Leave this unchecked to reuse a saved password. If that file is gone, install stops and lets you delete localdesk_* and wingman_* volumes or type the previous passwords. Checking reset deletes those volumes.</p>
+      <h3 class="quiet">Security checks</h3>
+      <p class="note" id="security-note">Image scans and advisory notes appear here after the first weekly check.</p>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button id="install" type="button">Install</button></div>
+    </section>
+
+    <section id="step-progress" hidden>
+      <h2>Installing</h2>
+      <p id="progress-step" class="progress-label" role="status">Step 0 of 0: Starting</p>
+      <div id="progress-overall" class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Overall progress">
+        <span id="progress-overall-bar"></span>
+      </div>
+      <p id="progress-percent" class="note">0%</p>
+      <p id="progress-remaining" class="note">Estimating time remaining.</p>
+      <p id="progress-heartbeat" class="note">Still working.</p>
+      <div id="progress-download" hidden>
+        <p id="progress-download-label" class="progress-label">Download</p>
+        <div id="progress-file" class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Current download">
+          <span id="progress-file-bar"></span>
+        </div>
+        <p id="progress-download-detail" class="note"></p>
+      </div>
+      <pre id="log" role="log" aria-live="polite"></pre>
+      <p id="progress-error" class="banner bad" hidden></p>
+      <p id="wizard-waiting" class="note" hidden>The setup wizard is still waiting on port 8790. You can try again from this page.</p>
+      <div id="volume-choice" hidden>
+        <p id="volume-choice-text" class="banner bad"></p>
+        <div class="actions">
+          <button type="button" id="volume-reset">Delete localdesk_* and wingman_* volumes and start empty</button>
+          <button type="button" class="secondary" id="volume-keep">Keep the volumes and enter the previous passwords</button>
+        </div>
+        <div id="volume-restore" hidden>
+          <label for="restore-postgres">Previous database password</label>
+          <input id="restore-postgres" type="password" autocomplete="new-password">
+          <label for="restore-admin">Previous admin password</label>
+          <input id="restore-admin" type="password" autocomplete="new-password">
+          <p class="note">These passwords are sent only to this setup page. They are not printed in the log.</p>
+          <div class="actions"><button type="button" id="volume-restore-go">Continue with these passwords</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="step-done" hidden>
+      <h2>Wingman is ready</h2>
+      <p>Open <a id="done-url" href=""></a></p>
+      <div class="stat"><b>Server IP</b><span id="done-ip"></span></div>
+      <div class="stat"><b>Admin</b><span id="done-admin"></span></div>
+      <p class="note">The admin password is in <code id="done-creds"></code>. It was not printed.</p>
+      <h3>A domain and HTTPS</h3>
+      <div class="guide" data-guide="domain"></div>
+      <p id="done-domain"></p>
+      <p class="note">Shared folders are under <code>/srv/wingman/shared</code>. This setup page will close itself.</p>
+    </section>
+  </main>
+  <script>
+    const steps = ["welcome", "hardware", "org", "branding", "auth", "groups", "m365", "addons", "security", "review"];
+    const labels = ["Welcome", "Hardware", "Organization", "Branding", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Security", "Review"];
+    const brandFiles = { logo_light: "", logo_dark: "", favicon: "" };
+    const BRAND_ATTEST = "I attest that end users with direct access will not exceed 50 in any rolling 30 days.";
+    let index = 0;
+    let mode = "setup";
+    let modelChoices = [];
+
+    const $ = (id) => document.getElementById(id);
+
+    async function api(path, body) {
+      const response = await fetch(path, {
+        method: body ? "POST" : "GET",
+        headers: body ? {"Content-Type": "application/json"} : {},
+        body: body ? JSON.stringify(body) : undefined
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok && response.status !== 202) {
+        throw new Error(payload.error || payload.message || response.statusText);
+      }
+      return payload;
+    }
+
+    function show(id) {
+      document.querySelectorAll("main > section").forEach((node) => { node.hidden = node.id !== id; });
+    }
+
+    function paintSteps() {
+      const list = $("step-list");
+      list.replaceChildren();
+      labels.forEach((label, position) => {
+        const item = document.createElement("li");
+        item.textContent = label;
+        if (position === index) item.setAttribute("aria-current", "step");
+        list.append(item);
+      });
+    }
+
+    function authMode() {
+      return document.querySelector('input[name="auth"]:checked').value;
+    }
+
+    function engineMode() {
+      const picked = document.querySelector('input[name="engine"]:checked');
+      return picked ? picked.value : "ollama";
+    }
+
+    function paintModels(selected, note, alternatives) {
+      const select = $("model");
+      const rows = modelChoices;
+      select.replaceChildren();
+      if (!rows.length) {
+        $("model-note").textContent = note || "No model fits this choice.";
+        $("alternatives").replaceChildren();
+        paintModelTradeoff();
+        return;
+      }
+      rows.forEach((choice) => {
+        const option = document.createElement("option");
+        option.value = choice.id;
+        option.textContent = choice.label || choice.id;
+        select.append(option);
+      });
+      const ids = rows.map((choice) => choice.id);
+      select.value = ids.includes(selected) ? selected : ids[0];
+      $("model-note").textContent = note || "";
+      const list = $("alternatives");
+      list.replaceChildren();
+      (alternatives || []).forEach((item) => {
+        const li = document.createElement("li");
+        li.append(document.createTextNode((item.label || item.id) + " — " + (item.why || "")));
+        if (item.pros && item.pros.length) li.append(tradeoffCard(item));
+        list.append(li);
+      });
+      paintModelTradeoff();
+    }
+
+    function bulletColumn(label, items) {
+      const wrap = document.createElement("div");
+      const heading = document.createElement("h4");
+      heading.textContent = label;
+      const list = document.createElement("ul");
+      (items || []).forEach((item) => {
+        const li = document.createElement("li");
+        li.textContent = item;
+        list.append(li);
+      });
+      wrap.append(heading, list);
+      return wrap;
+    }
+
+    function tradeoffCard(option) {
+      const card = document.createElement("div");
+      card.className = "option-card";
+      const heading = document.createElement("p");
+      const strong = document.createElement("strong");
+      strong.textContent = option.title || option.label || option.id || "";
+      heading.append(strong);
+      if (option.recommended || option.recommended_for_most) {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = "Recommended for most";
+        heading.append(badge);
+      }
+      const grid = document.createElement("div");
+      grid.className = "tradeoffs";
+      grid.append(bulletColumn("Pros", option.pros), bulletColumn("Cons", option.cons));
+      card.append(heading, grid);
+      return card;
+    }
+
+    function paintModelTradeoff() {
+      const box = $("model-tradeoff");
+      if (!box) return;
+      const selected = modelChoices.find((item) => item.id === $("model").value);
+      box.replaceChildren();
+      if (!selected || !selected.pros || !selected.pros.length) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
+      box.append(tradeoffCard(selected));
+    }
+
+    function applyHardware(hardware) {
+      $("ram").textContent = hardware.ram_gb + " GB";
+      $("cpu").textContent = (hardware.cpu_cores || "?") + " cores";
+      $("disk").textContent = hardware.disk_free_gb != null ? hardware.disk_free_gb + " GB free" : "Unknown";
+      $("gpu").textContent = hardware.gpu_label || "No NVIDIA GPU detected — CPU mode";
+      if (hardware.concurrency_note) $("concurrency-note").textContent = hardware.concurrency_note;
+      const cpuNote = $("cpu-note");
+      if (cpuNote) {
+        const parts = [hardware.vllm_warning, hardware.speed_note, hardware.docling_note].filter(Boolean);
+        cpuNote.hidden = parts.length === 0;
+        cpuNote.textContent = parts.join(" ");
+      }
+      const engine = hardware.engine || "ollama";
+      const radio = document.querySelector('input[name="engine"][value="' + engine + '"]');
+      if (radio) radio.checked = true;
+      if (hardware.concurrent_users) $("users").value = hardware.concurrent_users;
+      modelChoices = hardware.choices || [];
+      paintModels(hardware.recommended_model, hardware.note, hardware.alternatives || []);
+      const embed = hardware.embed_model || "nomic-embed-text";
+      const rerank = hardware.reranker
+        ? " Reranker: " + hardware.reranker + "."
+        : " No extra reranker is loaded on a machine this size.";
+      $("embed-note").textContent = "Embedding model: " + embed + "." + rerank;
+      paintRejected(hardware.rejected || []);
+    }
+
+    function labeledLine(label, text) {
+      const line = document.createElement("p");
+      const strong = document.createElement("strong");
+      strong.textContent = label;
+      line.append(strong, document.createTextNode(" " + (text || "")));
+      return line;
+    }
+
+    function fillGuides(topics) {
+      (topics || []).forEach((topic) => {
+        const box = document.querySelector('[data-guide="' + topic.id + '"]');
+        if (!box) return;
+        box.replaceChildren();
+        box.append(labeledLine("What is this?", topic.what));
+        box.append(labeledLine("When to pick it", topic.when));
+        box.append(labeledLine("Tip", topic.tip));
+        if (topic.more) {
+          const details = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent = "Learn more";
+          const more = document.createElement("p");
+          more.textContent = topic.more;
+          details.append(summary, more);
+          box.append(details);
+        }
+        (topic.options || []).forEach((option) => box.append(tradeoffCard(option)));
+      });
+    }
+
+    function paintRejected(rows) {
+      const list = $("rejected");
+      const title = $("rejected-title");
+      list.replaceChildren();
+      const items = rows || [];
+      title.hidden = items.length === 0;
+      items.forEach((item) => {
+        const li = document.createElement("li");
+        const engine = item.engine ? " (" + item.engine + ")" : "";
+        li.textContent = (item.id || "model") + engine + " — " + (item.reason || "Not a fit.");
+        list.append(li);
+      });
+    }
+
+    async function refreshModels() {
+      const hardware = await api("/api/models", {
+        engine: engineMode(),
+        concurrent_users: Number($("users").value || "4"),
+        vision: $("vision").checked
+      });
+      applyHardware(hardware);
+    }
+
+    function syncAuth() {
+      const mode = authMode();
+      $("entra-fields").hidden = mode !== "entra";
+      $("ldap-fields").hidden = mode !== "ldap";
+    }
+
+    function syncAlerts() {
+      $("smtp-fields").hidden = picked("alerts") !== "smtp";
+    }
+
+    function picked(name) {
+      const node = document.querySelector('input[name="' + name + '"]:checked');
+      return node ? node.value : "";
+    }
+
+    function collect() {
+      const groups = $("groups").value.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+      const addons = [];
+      if ($("addon-searxng").checked) addons.push("searxng");
+      if ($("addon-n8n").checked) addons.push("n8n");
+      if ($("addon-laya").checked) addons.push("laya");
+      return {
+        org_name: $("org-name").value.trim(),
+        admin_email: $("admin-email").value.trim(),
+        auth: authMode(),
+        entra_tenant_id: $("entra-tenant").value.trim(),
+        entra_client_id: $("entra-client").value.trim(),
+        entra_client_secret: $("entra-secret").value,
+        ldap_host: $("ldap-host").value.trim(),
+        ldap_port: authMode() === "ldap" ? "636" : $("ldap-port").value.trim(),
+        ldap_use_tls: authMode() === "ldap" ? true : $("ldap-tls").checked,
+        ldap_bind_dn: $("ldap-bind").value.trim(),
+        ldap_bind_password: $("ldap-password").value,
+        ldap_search_base: $("ldap-base").value.trim(),
+        groups,
+        model_groups: groups,
+        m365: $("m365-enabled").checked,
+        m365_drafts: $("m365-drafts").checked,
+        ms365_client_id: $("m365-client").value.trim(),
+        ms365_tenant_id: $("m365-tenant").value.trim(),
+        ms365_client_secret: $("m365-secret").value,
+        tool_groups: $("m365-groups").value.split(",").map((part) => part.trim()).filter(Boolean),
+        model: $("model").value,
+        engine: engineMode(),
+        concurrent_users: Number($("users").value || "4"),
+        vision: $("vision").checked,
+        addons,
+        luks_unlock: picked("luks"),
+        offbox: picked("offbox"),
+        content_logging: picked("content"),
+        chat_retention_days: picked("chats"),
+        audit_retention_years: picked("audit-years"),
+        alert_channel: picked("alerts"),
+        smtp_host: $("smtp-host").value.trim(),
+        smtp_port: $("smtp-port").value.trim() || "587",
+        smtp_security: $("smtp-security").value,
+        smtp_tls_verify: $("smtp-tls-verify").checked,
+        smtp_ca_file: $("smtp-ca").value.trim(),
+        smtp_from: $("smtp-from").value.trim(),
+        smtp_to: $("smtp-to").value.trim(),
+        smtp_user: $("smtp-user").value.trim(),
+        smtp_password: $("smtp-password").value,
+        auto_reboot: picked("reboot"),
+        tls_source: picked("tls"),
+        session_hours: picked("session-hours") || "8",
+        idle_minutes: picked("idle-minutes") || "60",
+        grace_minutes: picked("grace-minutes") || "15",
+        branding: collectBrand(),
+        reset_volumes: $("reset-volumes").checked,
+        restore_postgres_password: $("restore-postgres") ? $("restore-postgres").value : "",
+        restore_admin_password: $("restore-admin") ? $("restore-admin").value : ""
+      };
+    }
+
+    function brandException() {
+      return picked("brand-exception");
+    }
+
+    function collectBrand() {
+      const kind = brandException();
+      let reference = $("brand-reference").value.trim();
+      if (kind === "under_50" && !reference) reference = BRAND_ATTEST;
+      return {
+        organization_name: $("brand-org").value.trim() || $("org-name").value.trim(),
+        assistant_name: $("brand-assistant").value.trim() || "Wingman",
+        accent: $("brand-accent").value.trim() || "#1d4ed8",
+        primary: $("brand-primary").value.trim() || "#1e3a8a",
+        sign_in_message: $("brand-signin").value.trim(),
+        welcome: $("brand-welcome").value.trim(),
+        support_contact: $("brand-support").value.trim(),
+        footer: $("brand-footer").value.trim(),
+        license_exception: kind,
+        exception_reference: kind ? reference : "",
+        logo_light_b64: brandFiles.logo_light,
+        logo_dark_b64: brandFiles.logo_dark,
+        favicon_b64: brandFiles.favicon
+      };
+    }
+
+    function channelByte(pair) {
+      const value = parseInt(pair, 16) / 255;
+      return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    }
+
+    function contrast(foreground, background) {
+      function lum(hex) {
+        return 0.2126 * channelByte(hex.slice(1, 3)) + 0.7152 * channelByte(hex.slice(3, 5)) + 0.0722 * channelByte(hex.slice(5, 7));
+      }
+      const lighter = Math.max(lum(foreground), lum(background));
+      const darker = Math.min(lum(foreground), lum(background));
+      return (lighter + 0.05) / (darker + 0.05);
+    }
+
+    function colorOk(value) {
+      return /^#[0-9a-fA-F]{6}$/.test(value) && contrast(value, "#ffffff") >= 4.5;
+    }
+
+    function paintBrand() {
+      if (!$("brand-org").value.trim() && $("org-name").value.trim()) $("brand-org").value = $("org-name").value.trim();
+      const data = collectBrand();
+      const accentOk = colorOk(data.accent);
+      const primaryOk = colorOk(data.primary);
+      const warning = $("brand-contrast");
+      warning.hidden = accentOk && primaryOk;
+      warning.className = "banner bad";
+      warning.textContent = accentOk && primaryOk ? "" : "That color is too light on white. Pick a darker accent and primary.";
+      const kind = data.license_exception;
+      $("brand-reference").disabled = !kind;
+      const license = $("brand-license-note");
+      if (!kind) {
+        license.textContent = "The chat page keeps the Open WebUI name, logo, and favicon. A short Managed by line is added. The institution logo is not placed beside the Open WebUI logo.";
+      } else if (kind === "under_50") {
+        license.textContent = "This records your attestation. The installed chat program still shows the assistant name with (Open WebUI) appended, and it does not replace the favicon. Wingman does not verify the attestation.";
+        if (!$("brand-reference").value.trim()) $("brand-reference").value = BRAND_ATTEST;
+      } else {
+        license.textContent = "Type the reference you were given. Wingman does not check it with the copyright holder. The favicon in the chat image stays, and the institution logo is not placed beside the Open WebUI logo.";
+      }
+      $("brand-preview-bar").style.background = primaryOk ? data.primary : "#1e3a8a";
+      $("brand-preview-title").textContent = data.assistant_name || "Wingman";
+      $("brand-preview-title").style.color = "#ffffff";
+      const logo = $("brand-preview-logo");
+      if (brandFiles.logo_light) {
+        logo.hidden = false;
+        const mime = brandFiles.logo_light.indexOf("PHN2Zy") === 0 || brandFiles.logo_light.indexOf("PD94") === 0 ? "image/svg+xml" : "image/png";
+        logo.src = "data:" + mime + ";base64," + brandFiles.logo_light;
+        logo.alt = data.organization_name || "Logo";
+      } else {
+        logo.hidden = true;
+        logo.removeAttribute("src");
+      }
+      $("brand-preview-message").textContent = data.sign_in_message;
+      $("brand-preview-welcome").textContent = data.welcome;
+      const support = data.support_contact ? "Support: " + data.support_contact : "";
+      $("brand-preview-footer").textContent = [data.footer, support].filter(Boolean).join(" ");
+      const chat = $("brand-preview-chat");
+      if (!kind) chat.textContent = "Chat title: Open WebUI. " + license.textContent;
+      else chat.textContent = "Chat title set to " + (data.assistant_name || "Wingman") + ". The installed program appends (Open WebUI). " + license.textContent;
+    }
+
+    function readBrandFile(input, key) {
+      const file = input.files && input.files[0];
+      if (!file) {
+        brandFiles[key] = "";
+        paintBrand();
+        return;
+      }
+      if (file.size > 120000) {
+        input.value = "";
+        brandFiles[key] = "";
+        banner($("brand-contrast"), false, "That image is too large.");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = function () {
+        const text = String(reader.result || "");
+        brandFiles[key] = text.indexOf(",") >= 0 ? text.split(",").slice(1).join(",") : "";
+        paintBrand();
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function banner(node, ok, message) {
+      node.hidden = false;
+      node.className = "banner " + (ok ? "ok" : "bad");
+      node.textContent = message;
+    }
+
+    function review() {
+      const data = collect();
+      const rows = [
+        ["Organization", data.org_name],
+        ["Branding", data.branding.assistant_name + (data.branding.license_exception ? " (chat name exception recorded)" : " (chat stays Open WebUI)")],
+        ["Admin", data.admin_email],
+        ["Sign-in", data.auth === "entra" ? "Microsoft Entra ID" : data.auth === "ldap" ? "Active Directory LDAP" : "Break-glass only for now"],
+        ["Workday sign-in", data.session_hours + " hours, idle " + data.idle_minutes + " minutes, grace " + data.grace_minutes + " minutes"],
+        ["Engine", data.engine],
+        ["Model", data.model],
+        ["People at once", String(data.concurrent_users)],
+        ["Groups", data.groups.join(", ")],
+        ["Microsoft 365", data.m365 ? (data.m365_drafts ? "Read plus Outlook drafts, never sent" : "Read-only, per user") : "Off"],
+        ["Add-ons", data.addons.length ? data.addons.join(", ") : "None"],
+        ["Disk unlock", data.luks_unlock],
+        ["Off-box logs", data.offbox],
+        ["Prompt logging", data.content_logging],
+        ["Chat retention", data.chat_retention_days],
+        ["Audit retention", data.audit_retention_years + " years"],
+        ["Alerts", data.alert_channel === "smtp" ? "Email via " + (data.smtp_host || "a relay") : data.alert_channel],
+        ["Auto reboot", data.auto_reboot],
+        ["Certificate", data.tls_source],
+        ["Existing volumes", data.reset_volumes ? "Delete localdesk_* and wingman_* volumes and start empty" : "Keep volumes and reuse the saved database password"]
+      ];
+      const root = $("review");
+      root.replaceChildren();
+      rows.forEach(([term, detail]) => {
+        const dt = document.createElement("dt");
+        dt.textContent = term;
+        const dd = document.createElement("dd");
+        dd.textContent = detail;
+        root.append(dt, dd);
+      });
+    }
+
+    function loadVolumeNote() {
+      api("/api/volumes").then((payload) => {
+        if (payload.volumes && payload.volumes.length && payload.message) {
+          $("volume-note").textContent = payload.message;
+        }
+      }).catch(() => {});
+    }
+
+    function go(next) {
+      if (next > index && !validate(steps[index])) return;
+      index = next;
+      paintSteps();
+      if (steps[index] === "branding") paintBrand();
+      if (steps[index] === "review") {
+        review();
+        loadVolumeNote();
+      }
+      show("step-" + steps[index]);
+      const heading = document.querySelector("#step-" + steps[index] + " h2");
+      if (heading) {
+        heading.setAttribute("tabindex", "-1");
+        heading.focus();
+      }
+    }
+
+    function validate(step) {
+      if (step === "branding" && (!colorOk($("brand-accent").value.trim()) || !colorOk($("brand-primary").value.trim()))) {
+        $("brand-accent").focus();
+        paintBrand();
+        return false;
+      }
+      if (step === "branding" && brandException() === "written_permission" && $("brand-reference").value.trim().split(/\s+/).length < 2) {
+        $("brand-reference").focus();
+        return false;
+      }
+      if (step === "branding" && brandException() === "enterprise" && $("brand-reference").value.trim().split(/\s+/).length < 2) {
+        $("brand-reference").focus();
+        return false;
+      }
+      if (step === "org" && (!$("org-name").value.trim() || !$("admin-email").value.includes("@"))) {
+        $("admin-email").focus();
+        return false;
+      }
+      if (step === "hardware" && (!$("model").value || Number($("users").value) < 1)) {
+        $("model").focus();
+        return false;
+      }
+      if (step === "groups" && !$("groups").value.trim()) {
+        $("groups").focus();
+        return false;
+      }
+      if (step === "security" && picked("alerts") === "smtp") {
+        if (!$("smtp-host").value.trim() || !$("smtp-from").value.includes("@") || !$("smtp-to").value.includes("@")) {
+          $("smtp-host").focus();
+          return false;
+        }
+      }
+      return true;
+    }
+
+    ["brand-org", "brand-assistant", "brand-accent", "brand-primary", "brand-signin", "brand-welcome", "brand-support", "brand-footer", "brand-reference"].forEach((id) => {
+      $(id).addEventListener("input", paintBrand);
+    });
+    document.querySelectorAll('input[name="brand-exception"]').forEach((node) => node.addEventListener("change", paintBrand));
+    $("brand-logo-light").addEventListener("change", () => readBrandFile($("brand-logo-light"), "logo_light"));
+    $("brand-logo-dark").addEventListener("change", () => readBrandFile($("brand-logo-dark"), "logo_dark"));
+    $("brand-favicon").addEventListener("change", () => readBrandFile($("brand-favicon"), "favicon"));
+    document.querySelectorAll("[data-next]").forEach((button) => button.addEventListener("click", () => go(index + 1)));
+    document.querySelectorAll("[data-back]").forEach((button) => button.addEventListener("click", () => go(index - 1)));
+    document.querySelectorAll('input[name="auth"]').forEach((input) => input.addEventListener("change", syncAuth));
+    document.querySelectorAll('input[name="alerts"]').forEach((input) => input.addEventListener("change", syncAlerts));
+    document.querySelectorAll('input[name="engine"]').forEach((input) => input.addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; })));
+    $("users").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
+    $("model").addEventListener("change", paintModelTradeoff);
+    $("vision").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
+    $("ldap-port").value = "636";
+
+    $("unlock").addEventListener("click", async () => {
+      try {
+        await api("/api/session", mode === "settings" ? {password: $("code").value} : {code: $("code").value});
+        const state = await api("/api/state");
+        const guide = await api("/api/guide");
+        fillGuides(guide.topics);
+        applyHardware(state.hardware);
+        const security = await api("/api/security");
+        const securityNote = $("security-note");
+        if (securityNote) {
+          const sig = security.signatures && security.signatures.level ? " ClamAV signatures: " + security.signatures.level + "." : "";
+          securityNote.textContent = (security.scanned_at
+            ? "Last scan " + security.scanned_at + "."
+            : (security.note || "No scan yet.")) + sig;
+        }
+        if (state.answers.org_name) $("org-name").value = state.answers.org_name;
+        if (state.answers.admin_email) $("admin-email").value = state.answers.admin_email;
+        if (state.answers.groups) $("groups").value = state.answers.groups.join("\n");
+        show("step-welcome");
+        paintSteps();
+      } catch (error) {
+        banner($("gate-error"), false, error.message);
+      }
+    });
+
+    $("test-entra").addEventListener("click", async () => {
+      const result = await api("/api/test/entra", {tenant_id: $("entra-tenant").value, client_id: $("entra-client").value});
+      banner($("entra-result"), result.ok, result.message);
+    });
+    $("test-ldap").addEventListener("click", async () => {
+      const result = await api("/api/test/ldap", {
+        host: $("ldap-host").value,
+        port: Number($("ldap-port").value),
+        use_tls: $("ldap-tls").checked,
+        bind_dn: $("ldap-bind").value,
+        password: $("ldap-password").value,
+        search_base: $("ldap-base").value
+      });
+      banner($("ldap-result"), result.ok, result.message);
+    });
+
+    function paintBar(bar, percent) {
+      const value = Math.max(0, Math.min(100, Number(percent) || 0));
+      bar.style.width = value + "%";
+      bar.parentElement.setAttribute("aria-valuenow", String(Math.round(value)));
+    }
+
+    function formatDuration(seconds) {
+      const total = Math.max(0, Math.round(Number(seconds) || 0));
+      const minutes = Math.floor(total / 60);
+      const rest = total % 60;
+      if (minutes) return minutes + "m " + rest + "s";
+      return rest + "s";
+    }
+
+    function paintProgress(progress) {
+      const step = progress.step || 0;
+      const total = progress.steps || 0;
+      const name = progress.step_name || "Starting";
+      $("progress-step").textContent = "Step " + step + " of " + total + ": " + name;
+      paintBar($("progress-overall-bar"), progress.percent || 0);
+      $("progress-percent").textContent = (progress.percent || 0) + "%";
+      $("progress-remaining").textContent = "About " + formatDuration(progress.remaining_seconds) + " remaining.";
+      const elapsed = formatDuration(progress.elapsed_seconds);
+      const usual = progress.usual_minutes || 1;
+      $("progress-heartbeat").textContent = "Elapsed " + elapsed + ". Still working, this step usually takes ~" + usual + " min.";
+      const download = progress.download;
+      const box = $("progress-download");
+      if (!download) {
+        box.hidden = true;
+      } else {
+        box.hidden = false;
+        $("progress-download-label").textContent = download.label || "Download";
+        paintBar($("progress-file-bar"), download.percent || 0);
+        const done = download.done_mb == null ? "?" : Math.round(download.done_mb);
+        const all = download.total_mb == null ? "?" : Math.round(download.total_mb);
+        const speed = download.speed_mb_s ? download.speed_mb_s.toFixed(1) + " MB/s" : "speed still settling";
+        const eta = download.eta_seconds ? "ETA " + formatDuration(download.eta_seconds) : "ETA unknown";
+        $("progress-download-detail").textContent = done + " MB of " + all + " MB, " + speed + ", " + eta;
+      }
+      $("log").textContent = (progress.lines || []).join("\n");
+      $("log").scrollTop = $("log").scrollHeight;
+    }
+
+    let installTimer = null;
+
+    function showFailure(progress) {
+      banner($("progress-error"), false, progress.error || "");
+      $("wizard-waiting").hidden = false;
+      const failure = progress.failure || {};
+      if (failure.choice === "volumes") {
+        $("volume-choice").hidden = false;
+        $("volume-choice-text").textContent = failure.why || progress.error || "";
+      } else {
+        $("volume-choice").hidden = true;
+      }
+    }
+
+    async function startInstall(payload) {
+      if (installTimer) {
+        clearInterval(installTimer);
+        installTimer = null;
+      }
+      $("install").disabled = true;
+      $("volume-choice").hidden = true;
+      $("volume-restore").hidden = true;
+      $("wizard-waiting").hidden = true;
+      $("progress-error").hidden = true;
+      show("step-progress");
+      await api("/api/install", payload);
+      installTimer = setInterval(async () => {
+        try {
+          const progress = await api("/api/progress");
+          paintProgress(progress);
+          if (!progress.done) return;
+          clearInterval(installTimer);
+          installTimer = null;
+          if (progress.error) {
+            showFailure(progress);
+            $("install").disabled = false;
+            return;
+          }
+          const result = progress.result || {};
+          $("done-url").textContent = result.url || "";
+          $("done-url").href = result.url || "";
+          $("done-ip").textContent = result.ip || "";
+          $("done-admin").textContent = result.admin_email || "";
+          $("done-creds").textContent = result.credentials_file || "";
+          $("done-domain").textContent = result.domain_help || "";
+          show("step-done");
+        } catch (error) {
+          clearInterval(installTimer);
+          installTimer = null;
+          banner($("progress-error"), false, error.message);
+          $("wizard-waiting").hidden = false;
+          $("install").disabled = false;
+        }
+      }, 1000);
+    }
+
+    $("install").addEventListener("click", async () => {
+      try {
+        await startInstall(collect());
+      } catch (error) {
+        banner($("progress-error"), false, error.message);
+        $("wizard-waiting").hidden = false;
+        $("install").disabled = false;
+      }
+    });
+    $("volume-reset").addEventListener("click", async () => {
+      $("reset-volumes").checked = true;
+      $("restore-postgres").value = "";
+      $("restore-admin").value = "";
+      try {
+        await startInstall(collect());
+      } catch (error) {
+        banner($("progress-error"), false, error.message);
+        $("wizard-waiting").hidden = false;
+        $("install").disabled = false;
+      }
+    });
+    $("volume-keep").addEventListener("click", () => {
+      $("volume-restore").hidden = false;
+    });
+    $("volume-restore-go").addEventListener("click", async () => {
+      $("reset-volumes").checked = false;
+      try {
+        await startInstall(collect());
+      } catch (error) {
+        banner($("progress-error"), false, error.message);
+        $("wizard-waiting").hidden = false;
+        $("install").disabled = false;
+      }
+    });
+
+    window.wingmanPaintProgress = paintProgress;
+    window.wingmanShowFailure = showFailure;
+    window.localdeskPaintProgress = paintProgress;
+    api("/api/meta").then((meta) => {
+      mode = meta.mode;
+      if (mode === "settings") {
+        $("title").textContent = "Wingman settings";
+        $("gate-title").textContent = "Admin sign-in";
+        $("gate-help").textContent = "Use the break-glass admin password from /etc/wingman/admin-credentials.";
+        $("code").type = "password";
+        document.querySelector("label[for=code]").textContent = "Admin password";
+        $("install").textContent = "Save";
+      }
+    });
+    syncAuth();
+    syncAlerts();
+  </script>
+</body>
+</html>

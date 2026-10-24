@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily refresh of the Wingman egress allowlist
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target

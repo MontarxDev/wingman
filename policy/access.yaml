@@ -1,0 +1,6 @@
+# Deny by default. A knowledge base with no entry is closed.
+# deny_groups win over allow_groups. Names match Entra or the Active Directory CN.
+# LocalDesk-Users and LocalDesk-Admins still count as these same roles.
+users_group: Wingman-Users
+admins_group: Wingman-Admins
+knowledge: {}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly Wingman vulnerability scan
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target

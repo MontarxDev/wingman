@@ -1,0 +1,1 @@
+"""Wingman installer library."""

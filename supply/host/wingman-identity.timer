@@ -1,0 +1,10 @@
+[Unit]
+Description=Directory group sync and offboarding
+
+[Timer]
+Unit=wingman-job@identity.service
+OnCalendar=*:0/15
+Persistent=true
+
+[Install]
+WantedBy=timers.target

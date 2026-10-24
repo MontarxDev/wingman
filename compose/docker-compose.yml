@@ -1,0 +1,656 @@
+name: localdesk
+# The Compose project name stays localdesk so existing volumes such as localdesk_pgdata stay attached.
+
+# Only Caddy is on the office network. Admin UIs stay on 127.0.0.1.
+# private and sandbox have no route out. egress is filtered by the host allowlist.
+# Registries and Hugging Face are allowed only while /etc/wingman/egress-updates-open exists.
+# Docling has no standing egress. ClamAV is the Ubuntu package, not a container.
+# Image names come from VERSIONS and include a digest. No Docker socket is mounted.
+
+networks:
+  web:
+  private:
+    internal: true
+  egress:
+  sandbox:
+    internal: true
+  automation:
+
+volumes:
+  pgdata:
+  ollama:
+  webui:
+  caddy-data:
+  caddy-config:
+  n8n:
+  searxng:
+  hf-cache:
+  kuma:
+  skillspector:
+
+x-lockdown: &lockdown
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  read_only: true
+
+services:
+  caddy:
+    <<: *lockdown
+    image: ${CADDY_IMAGE}
+    restart: unless-stopped
+    cap_add:
+      - NET_BIND_SERVICE
+    ports:
+      - "80:80"
+      - "443:443"
+    env_file:
+      - ./telemetry.env
+    environment:
+      ACME_EMAIL: ${WEBUI_ADMIN_EMAIL}
+    volumes:
+      - ${WINGMAN_STATE_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+      - ${WINGMAN_STATE_DIR}/caddy-log:/var/log/caddy
+    tmpfs:
+      - /tmp
+      - /run
+    mem_limit: 256m
+    pids_limit: 128
+    networks: [web]
+    depends_on:
+      - chat-gate
+      - admin
+
+  admin:
+    <<: *lockdown
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      PYTHONPATH: /opt/wingman
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      WINGMAN_ADMIN_SOCKET: /run/wingman/admin.sock
+      WINGMAN_ADMIN_TOKEN_FILE: /run/secrets/admin-agent.token
+      WINGMAN_ADMIN_ALLOWLIST: /etc/wingman/runtime/admin-allowlist.txt
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+      - ${WINGMAN_STATE_DIR}/secrets/admin-agent.token:/run/secrets/admin-agent.token:ro
+      - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime:ro
+      - /run/wingman:/run/wingman:ro
+    tmpfs:
+      - /tmp
+    command: ["python", "/opt/wingman/lib/admin/web.py"]
+    mem_limit: 256m
+    pids_limit: 64
+    networks: [web]
+
+  db:
+    <<: *lockdown
+    image: ${POSTGRES_IMAGE}
+    # The image entrypoint starts as root, repairs the data directory, then
+    # drops to the postgres user. no-new-privileges blocks that drop and the
+    # container never becomes healthy.
+    user: "0:0"
+    security_opt:
+      - no-new-privileges:false
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    read_only: true
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    entrypoint: ["/bin/sh", "/usr/local/bin/wingman-postgres.sh"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ${WINGMAN_STATE_DIR}/secrets/postgres/server.crt:/certs/server.crt:ro
+      - ${WINGMAN_STATE_DIR}/secrets/postgres/server.key:/certs/server.key:ro
+      - ${WINGMAN_INSTALL_DIR}/compose/postgres-entrypoint.sh:/usr/local/bin/wingman-postgres.sh:ro
+    tmpfs:
+      - /tmp:uid=999,gid=999,mode=1777
+      - /run/postgresql:uid=999,gid=999,mode=0770
+      - /var/run/postgresql:uid=999,gid=999,mode=0770
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    mem_limit: 1g
+    pids_limit: 128
+    networks: [private]
+
+  ollama:
+    <<: *lockdown
+    image: ${OLLAMA_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_HOST: 0.0.0.0:11434
+    volumes:
+      - ollama:/root/.ollama
+    tmpfs:
+      - /tmp
+      - /run
+    mem_limit: 8g
+    pids_limit: 512
+    networks: [private, egress]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 20s
+
+  ollama-proxy:
+    <<: *lockdown
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      WINGMAN_OLLAMA_UPSTREAM: http://ollama:11434
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}/compose/ollama_proxy.py:/opt/wingman/ollama_proxy.py:ro
+    tmpfs:
+      - /tmp
+      - /run
+    command: ["python", "-u", "/opt/wingman/ollama_proxy.py"]
+    mem_limit: 128m
+    pids_limit: 64
+    networks: [private]
+    depends_on:
+      - ollama
+
+  open-webui:
+    <<: *lockdown
+    image: ${OPEN_WEBUI_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ${WINGMAN_ENV_FILE}
+      - ./telemetry.env
+    volumes:
+      - webui:/app/backend/data
+      - ${WINGMAN_STATE_DIR}/ldap-ca.crt:/etc/wingman/ldap-ca.crt:ro
+      - ${WINGMAN_INSTALL_DIR}/lib:/opt/wingman/lib:ro
+      - ${WINGMAN_INSTALL_DIR}/share/filters:/opt/wingman/share/filters:ro
+      - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
+      - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime:ro
+    environment:
+      # Container-only listener. This service publishes no host port.
+      PORT: "8080"
+      PYTHONPATH: /opt/wingman
+      WINGMAN_ACCESS: /etc/wingman/access.yaml
+      WINGMAN_CATALOG: /etc/wingman/runtime/retrieval-catalog.json
+      WINGMAN_MEMBERSHIP: /etc/wingman/runtime/membership.json
+    tmpfs:
+      - /tmp
+      - /run
+      - /root/.cache
+    mem_limit: 2g
+    pids_limit: 256
+    depends_on:
+      db:
+        condition: service_healthy
+    # Not on the sandbox network. User code must not open a connection to port 8080.
+    networks: [private]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+
+  chat-gate:
+    <<: *lockdown
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ${WINGMAN_ENV_FILE}
+      - ./telemetry.env
+    environment:
+      PYTHONPATH: /opt/wingman
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      WINGMAN_UPSTREAM: http://open-webui:8080
+      WINGMAN_ACCESS: /etc/wingman/access.yaml
+      WINGMAN_CATALOG: /etc/wingman/runtime/retrieval-catalog.json
+      WINGMAN_MEMBERSHIP: /etc/wingman/runtime/membership.json
+      WINGMAN_SECRETS: /etc/wingman/secrets
+      WINGMAN_SESSIONS: /etc/wingman/runtime/chat-sessions.json
+      WINGMAN_AUDIT_DIR: /audit
+      WINGMAN_SKILLSPECTOR_SOCKET: /skillspector/skillspector.sock
+      CLAMD_HOST: ${CLAMD_HOST}
+      CLAMD_SOCKET: ${CLAMD_SOCKET:-/run/clamav/clamd.ctl}
+      CLAMD_REQUIRED: ${CLAMD_REQUIRED}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+      - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
+      - ${WINGMAN_STATE_DIR}/secrets:/etc/wingman/secrets:ro
+      - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime
+      - /srv/wingman/audit:/audit
+      - /run/clamav:/run/clamav:ro
+      - skillspector:/skillspector
+    tmpfs:
+      - /tmp
+      - /run
+    command: ["python", "-u", "/opt/wingman/compose/chat_gate.py"]
+    mem_limit: 256m
+    pids_limit: 64
+    networks: [web, private]
+    depends_on:
+      open-webui:
+        condition: service_healthy
+
+  skillspector:
+    <<: *lockdown
+    image: wingman-skillspector:${WINGMAN_VERSION}
+    build:
+      context: ${WINGMAN_INSTALL_DIR}
+      dockerfile: compose/skillspector.Dockerfile
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE}
+    network_mode: "none"
+    restart: unless-stopped
+    environment:
+      PYTHONPATH: /opt/wingman
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      WINGMAN_SKILLSPECTOR_ISOLATED: "1"
+      WINGMAN_SKILLSPECTOR: /opt/skillspector-venv/bin/skillspector
+      WINGMAN_SKILLSPECTOR_LISTEN: /skillspector/skillspector.sock
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+      - skillspector:/skillspector
+    tmpfs:
+      - /tmp
+    command: ["python", "-u", "/opt/wingman/compose/skillspector_sidecar.py"]
+    mem_limit: 512m
+    pids_limit: 64
+
+  ingest:
+    <<: *lockdown
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ${WINGMAN_ENV_FILE}
+      - ./telemetry.env
+    environment:
+      WINGMAN_SHARED: /shared
+      WINGMAN_INGEST_STATE: /state/ingested.json
+      WINGMAN_WEBUI_INTERNAL: http://open-webui:8080
+      CLAMD_HOST: ${CLAMD_HOST}
+      CLAMD_SOCKET: ${CLAMD_SOCKET:-/run/clamav/clamd.ctl}
+      CLAMD_REQUIRED: ${CLAMD_REQUIRED}
+      WINGMAN_MAX_UPLOAD_BYTES: ${WINGMAN_MAX_UPLOAD_BYTES:-104857600}
+      WINGMAN_QUARANTINE: /quarantine
+      WINGMAN_AUDIT_DIR: /audit
+      WINGMAN_SOURCES: /sources
+      WINGMAN_CATALOG: /catalog/retrieval-catalog.json
+      WINGMAN_WEBUI_TOKEN: /state/webui-token
+      PYTHONPATH: /opt/wingman
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+      - ${WINGMAN_SHARED_DIR}:/shared
+      - ${WINGMAN_STATE_DIR}/ingest:/state
+      - /srv/wingman/quarantine:/quarantine
+      - /srv/wingman/audit:/audit
+      - /run/clamav:/run/clamav:ro
+      - ${WINGMAN_STATE_DIR}/sources:/sources:ro
+      - ${WINGMAN_STATE_DIR}/runtime:/catalog
+    tmpfs:
+      - /tmp
+      - /run
+    command: ["python", "/opt/wingman/ingest/ingest.py"]
+    depends_on:
+      open-webui:
+        condition: service_healthy
+    mem_limit: 1g
+    pids_limit: 128
+    networks: [private]
+
+  docling:
+    <<: *lockdown
+    profiles: ["docling"]
+    image: ${DOCLING_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      DOCLING_SERVE_ENABLE_UI: "0"
+      DOCLING_SERVE_API_KEY: ${DOCLING_API_KEY}
+      DOCLING_SERVE_MAX_NUM_PAGES: "100"
+      DOCLING_SERVE_MAX_FILE_SIZE: "104857600"
+      DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT: "600"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_HUB_OFFLINE: "1"
+    tmpfs:
+      - /tmp:size=2g
+      - /run
+    mem_limit: 4g
+    pids_limit: 256
+    networks: [private]
+
+  code-runner:
+    <<: *lockdown
+    profiles: ["code"]
+    # gVisor is the default. runc is not this service's runtime. The sandbox
+    # network is internal, so this container is not given a capability that
+    # can change firewall rules. The image entrypoint starts the terminal
+    # without calling the upstream script that exits when iptables fails.
+    runtime: runsc
+    user: "0:0"
+    security_opt:
+      - no-new-privileges:false
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    # The wrapper is a regular file inside the image. Do not bind-mount it over
+    # /usr/sbin/iptables: that path is a symlink, Docker follows it, and the
+    # wrapper replaces the nft binary and recurses until the pid limit.
+    build:
+      context: ${WINGMAN_INSTALL_DIR}/sandbox
+      args:
+        OPEN_TERMINAL_IMAGE: ${OPEN_TERMINAL_IMAGE}
+    image: wingman-code-runner:${WINGMAN_VERSION}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      OPEN_TERMINAL_API_KEY: ${OPEN_TERMINAL_API_KEY}
+      # Empty and set: the image blocks every new outbound connection.
+      OPEN_TERMINAL_ALLOWED_DOMAINS: ""
+      HOME: /tmp
+      MPLCONFIGDIR: /tmp
+      XDG_CACHE_HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPYCACHEPREFIX: /tmp
+      WINGMAN_IPTABLES_NFT: /usr/lib/wingman/iptables-nft
+      WINGMAN_IPTABLES_LEGACY: /usr/lib/wingman/iptables-legacy
+    # The root is read-only. Charts and the terminal need a home directory
+    # and shared memory, or the runner exits at start.
+    shm_size: 256mb
+    tmpfs:
+      - /tmp
+      - /run
+      - /workspace
+      - /root
+      - /home
+      - /var/tmp
+    networks: [sandbox]
+    mem_limit: 2g
+    cpus: "1.0"
+    pids_limit: 128
+
+  terminal-bridge:
+    <<: *lockdown
+    profiles: ["code"]
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      WINGMAN_TERMINAL_UPSTREAM: code-runner
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}/compose/terminal_bridge.py:/opt/wingman/terminal_bridge.py:ro
+    tmpfs:
+      - /tmp
+    command: ["python", "-u", "/opt/wingman/terminal_bridge.py"]
+    mem_limit: 64m
+    pids_limit: 32
+    networks: [private, sandbox]
+    depends_on:
+      - code-runner
+
+  searxng:
+    <<: *lockdown
+    profiles: ["searxng"]
+    image: ${SEARXNG_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET}
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}/compose/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    tmpfs:
+      - /tmp
+      - /run
+      - /var/cache/searxng
+    networks: [web]
+
+  n8n:
+    <<: *lockdown
+    profiles: ["n8n"]
+    image: ${N8N_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      N8N_HOST: localhost
+      N8N_PROTOCOL: http
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      N8N_HIRING_BANNER_ENABLED: "false"
+      NODES_EXCLUDE: '["n8n-nodes-base.code","n8n-nodes-base.git","n8n-nodes-base.ssh","n8n-nodes-base.executeCommand"]'
+      WEBHOOK_URL: http://127.0.0.1:5678/
+    volumes:
+      - n8n:/home/node/.n8n
+    tmpfs:
+      - /tmp
+      - /run
+      - /home/node/.cache
+    mem_limit: 1g
+    pids_limit: 256
+    networks: [automation]
+
+  oauth2-proxy:
+    <<: *lockdown
+    profiles: ["n8n"]
+    image: ${OAUTH2_PROXY_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      OAUTH2_PROXY_HTTP_ADDRESS: "0.0.0.0:5678"
+      OAUTH2_PROXY_UPSTREAMS: "http://n8n:5678/"
+      OAUTH2_PROXY_PROVIDER: "oidc"
+      OAUTH2_PROXY_OIDC_ISSUER_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/v2.0"
+      OAUTH2_PROXY_SKIP_OIDC_DISCOVERY: "true"
+      OAUTH2_PROXY_LOGIN_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/oauth2/v2.0/authorize"
+      OAUTH2_PROXY_REDEEM_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/oauth2/v2.0/token"
+      OAUTH2_PROXY_OIDC_JWKS_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/discovery/v2.0/keys"
+      OAUTH2_PROXY_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-wingman}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_HTPASSWD_FILE: "/etc/oauth2/htpasswd"
+      OAUTH2_PROXY_DISPLAY_HTPASSWD_FORM: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+    ports:
+      - "127.0.0.1:5678:5678"
+    volumes:
+      - ${WINGMAN_STATE_DIR}/oauth2.htpasswd:/etc/oauth2/htpasswd:ro
+    tmpfs:
+      - /tmp
+      - /run
+    mem_limit: 128m
+    pids_limit: 64
+    networks: [web, automation]
+
+  kuma:
+    <<: *lockdown
+    profiles: ["kuma"]
+    # Uptime Kuma's data directory is root-owned and the image then drops to node.
+    # no-new-privileges blocks that drop and the container restart-loops.
+    user: "0:0"
+    security_opt:
+      - no-new-privileges:false
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    image: ${KUMA_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    volumes:
+      - kuma:/app/data
+    tmpfs:
+      - /tmp
+      - /run
+    mem_limit: 512m
+    pids_limit: 128
+    networks: [web]
+
+  oauth2-kuma:
+    <<: *lockdown
+    profiles: ["kuma"]
+    image: ${OAUTH2_PROXY_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      OAUTH2_PROXY_HTTP_ADDRESS: "0.0.0.0:3001"
+      OAUTH2_PROXY_UPSTREAMS: "http://kuma:3001/"
+      OAUTH2_PROXY_PROVIDER: "oidc"
+      OAUTH2_PROXY_OIDC_ISSUER_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/v2.0"
+      OAUTH2_PROXY_SKIP_OIDC_DISCOVERY: "true"
+      OAUTH2_PROXY_LOGIN_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/oauth2/v2.0/authorize"
+      OAUTH2_PROXY_REDEEM_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/oauth2/v2.0/token"
+      OAUTH2_PROXY_OIDC_JWKS_URL: "https://login.microsoftonline.com/${MICROSOFT_CLIENT_TENANT_ID:-common}/discovery/v2.0/keys"
+      OAUTH2_PROXY_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-wingman}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET_KUMA}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET_KUMA}
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_HTPASSWD_FILE: "/etc/oauth2/htpasswd"
+      OAUTH2_PROXY_DISPLAY_HTPASSWD_FORM: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - ${WINGMAN_STATE_DIR}/oauth2.htpasswd:/etc/oauth2/htpasswd:ro
+    tmpfs:
+      - /tmp
+      - /run
+    mem_limit: 128m
+    pids_limit: 64
+    networks: [web]
+
+  ms365:
+    <<: *lockdown
+    profiles: ["m365"]
+    image: ${MS365_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      MS365_MCP_CLIENT_ID: ${MS365_CLIENT_ID}
+      MS365_MCP_CLIENT_SECRET: ${MS365_CLIENT_SECRET}
+      MS365_MCP_TENANT_ID: ${MS365_TENANT_ID}
+      MS365_MCP_ORG_MODE: "true"
+    # Work and school accounts only (--org-mode). Personal Outlook.com is not supported.
+    # HTTP mode uses the caller's own bearer token. Do not add a shared token.
+    command:
+      - --http
+      - "3000"
+      - --org-mode
+      - --read-only
+      - --allowed-scopes
+      - ${MS365_SCOPES}
+      - --no-dynamic-registration
+      - --public-url
+      - ${MS365_PUBLIC_URL}
+    tmpfs:
+      - /tmp
+      - /run
+    mem_limit: 256m
+    pids_limit: 64
+    networks: [private, egress]
+
+  vllm:
+    <<: *lockdown
+    profiles: ["vllm"]
+    image: ${VLLM_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
+      VLLM_NO_USAGE_STATS: "1"
+      VLLM_API_KEY: ${VLLM_API_KEY:-wingman}
+    command:
+      - --model
+      - ${VLLM_MODEL:-Qwen/Qwen2.5-7B-Instruct-AWQ}
+      - --revision
+      - ${VLLM_REVISION:-b25037543e9394b818fdfca67ab2a00ecc7dd641}
+      - --load-format
+      - safetensors
+      - --served-model-name
+      - ${VLLM_SERVED_NAME:-qwen2.5:7b}
+      - --quantization
+      - ${VLLM_QUANTIZATION:-awq}
+      - --max-model-len
+      - ${VLLM_MAX_MODEL_LEN:-32768}
+      - --gpu-memory-utilization
+      - "0.90"
+      - --tensor-parallel-size
+      - ${VLLM_TENSOR_PARALLEL:-1}
+      - --api-key
+      - ${VLLM_API_KEY:-wingman}
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    tmpfs:
+      - /tmp
+      - /run
+    shm_size: 8gb
+    networks: [private, egress]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

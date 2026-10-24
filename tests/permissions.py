@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""Live checks: group isolation, chat privacy, signup closed, and M365 token shape.
+
+Run after the wizard (or the CLI) has brought Open WebUI up.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, "/opt/wingman")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lib.access import is_public_grant
+from lib.render_env import parse_env
+from lib.webui import WebUI, WebUIError
+
+STAFF_CANARY = "STAFF-CANARY-9421"
+FINANCE_CANARY = "FINANCE-CANARY-7713"
+CHAT_SECRET = "CHAT-SECRET-3388"
+ROOT = Path("/opt/wingman")
+ENV_PATH = Path("/etc/wingman/env")
+SHARED = Path("/srv/wingman/shared")
+
+
+def fail(message: str) -> None:
+    raise SystemExit(message)
+
+
+def as_list(payload, keys: tuple[str, ...]) -> list:
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in keys:
+            if isinstance(payload.get(key), list):
+                return payload[key]
+    fail(f"Unexpected list payload: {str(payload)[:300]}")
+    return []
+
+
+def _service_logs(service: str) -> str:
+    try:
+        return compose("logs", "--tail", "80", service)
+    except SystemExit as exc:
+        return str(exc)
+
+
+def compose(*args: str) -> str:
+    env = parse_env(ENV_PATH.read_text())
+    command = ["docker", "compose", "--env-file", str(ENV_PATH), "-f", str(ROOT / "compose" / "docker-compose.yml")]
+    for name in env.get("WINGMAN_ADDONS", "").split(","):
+        if name:
+            command.extend(["--profile", name])
+    command.extend(args)
+    completed = subprocess.run(command, cwd=ROOT / "compose", text=True, capture_output=True, check=False)
+    if completed.returncode != 0:
+        fail(completed.stdout + "\n" + completed.stderr)
+    return completed.stdout + completed.stderr
+
+
+def wait_health() -> None:
+    import urllib.request
+
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1/health", timeout=5) as response:
+                if response.status == 200:
+                    return
+        except Exception:
+            time.sleep(2)
+    fail("Open WebUI health check did not return 200")
+
+
+def knowledge_named(client: WebUI, name: str) -> dict | None:
+    listing = client.request("GET", "/api/v1/knowledge/")
+    items = as_list(listing, ("items", "data"))
+    return next((item for item in items if item.get("name") == name), None)
+
+
+def knowledge_has_file(client: WebUI, knowledge_id: str) -> bool:
+    payload = client.request("GET", f"/api/v1/knowledge/{knowledge_id}/files")
+    items = payload.get("items", payload if isinstance(payload, list) else [])
+    return bool(items)
+
+
+def drop_and_wait(client: WebUI) -> dict[str, dict]:
+    for name, text in (("staff", f"The staff office code is {STAFF_CANARY}.\n"), ("finance", f"The finance office code is {FINANCE_CANARY}.\n")):
+        folder = SHARED / name
+        folder.mkdir(parents=True, exist_ok=True)
+        os.chmod(folder, 0o2770)
+        (folder / "note.txt").write_text(text)
+    found: dict[str, dict] = {}
+    deadline = time.time() + 300
+    while time.time() < deadline:
+        for name in ("staff", "finance"):
+            item = knowledge_named(client, name)
+            if item and knowledge_has_file(client, item["id"]):
+                found[name] = item
+        if len(found) == 2:
+            return found
+        join_operator(client)
+        time.sleep(5)
+    logs = "\n".join(_service_logs(name) for name in ("ingest", "open-webui", "ollama-proxy"))
+    fail(f"Ingest did not index both folders. Have {list(found)}.\n{logs}")
+    return found
+
+
+def body_of(exc: WebUIError) -> str:
+    return exc.body or ""
+
+
+def must_not_contain(label: str, text: str, canary: str) -> None:
+    if canary in text:
+        fail(f"{label} leaked {canary}")
+
+
+def ensure_secret(email: str) -> None:
+    from lib.retrieval import enroll_totp
+
+    folder = Path("/etc/wingman/secrets/totp")
+    if (folder / email.strip().lower()).exists():
+        return
+    enroll_totp(Path("/etc/wingman/secrets"), email)
+
+
+def ensure_member(admin: WebUI, group_id: str, user_id: str) -> None:
+    try:
+        admin.request("POST", f"/api/v1/groups/id/{group_id}/users/add", {"user_ids": [user_id]})
+    except WebUIError as exc:
+        if exc.status not in {400, 409}:
+            fail(f"Could not add {user_id} to {group_id}: {exc}")
+
+
+def join_operator(admin: WebUI) -> None:
+    """The break-glass operator needs the group too, or the gate hides the library."""
+    try:
+        profile = admin.request("GET", "/api/v1/auths/")
+        groups = as_list(admin.request("GET", "/api/v1/groups/"), ("items", "groups", "data"))
+    except WebUIError:
+        return
+    admin_id = profile.get("id")
+    if not admin_id:
+        return
+    for group in groups:
+        if group.get("name") in {"staff", "finance"} and group.get("id"):
+            ensure_member(admin, group["id"], admin_id)
+
+
+def chat(client: WebUI, model: str, knowledge_id: str, prompt: str) -> str:
+    payload = client.request(
+        "POST",
+        "/api/chat/completions",
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "files": [{"type": "collection", "id": knowledge_id}],
+            "stream": False,
+            "temperature": 0,
+        },
+        timeout=300,
+    )
+    return json.dumps(payload)
+
+
+def read_knowledge(client: WebUI, knowledge_id: str) -> tuple[int, str]:
+    try:
+        payload = client.request("GET", f"/api/v1/knowledge/{knowledge_id}")
+    except WebUIError as exc:
+        return exc.status, body_of(exc)
+    return 200, json.dumps(payload)
+
+
+def main() -> None:
+    wait_health()
+    env = parse_env(ENV_PATH.read_text())
+    if "MS365_MCP_OAUTH_TOKEN" in env or "MS365_MCP_OAUTH_TOKEN" in ENV_PATH.read_text():
+        fail("A shared Microsoft 365 token is present")
+    if env.get("ENABLE_SIGNUP") != "false":
+        fail("Signup is not disabled")
+    if env.get("ENABLE_ADMIN_CHAT_ACCESS") != "false":
+        fail("Admins can browse chats")
+    tool = json.loads(env.get("TOOL_SERVER_CONNECTIONS") or "[]")
+    for item in tool:
+        if item.get("auth_type") != "oauth_2.1_static" or item.get("key"):
+            fail("Microsoft 365 is not using the caller's own token")
+    compose_text = (ROOT / "compose" / "docker-compose.yml").read_text()
+    if "--read-only" not in compose_text or "MS365_MCP_OAUTH_TOKEN" in compose_text:
+        fail("Microsoft 365 service is not read-only and per-user")
+
+    admin = WebUI("http://127.0.0.1", env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    admin.signin()
+    try:
+        admin.request(
+            "POST",
+            "/api/v1/auths/signup",
+            {"name": "Nope", "email": "nope@example.edu", "password": "not-allowed-1"},
+            auth=False,
+        )
+        fail("Signup succeeded even though it is disabled")
+    except WebUIError as exc:
+        if exc.status not in {400, 401, 403}:
+            fail(f"Signup failed with an unexpected status {exc.status}")
+
+    knowledge = drop_and_wait(admin)
+    for item in knowledge.values():
+        detail = admin.request("GET", f"/api/v1/knowledge/{item['id']}")
+        grants = detail.get("access_grants") or item.get("access_grants") or []
+        if any(is_public_grant(grant) for grant in grants):
+            fail(f"Knowledge {item.get('name')} is public")
+
+    groups = as_list(admin.request("GET", "/api/v1/groups/"), ("items", "groups", "data"))
+    by_name = {group["name"]: group for group in groups}
+    for name in ("staff", "finance"):
+        if name not in by_name:
+            fail(f"Group {name} was not created")
+
+    password = "staff-user-pass-1"
+    ensure_secret("staff.user@example.edu")
+    ensure_secret("finance.user@example.edu")
+    try:
+        created = admin.request(
+            "POST",
+            "/api/v1/auths/add",
+            {"name": "Staff User", "email": "staff.user@example.edu", "password": password, "role": "user"},
+        )
+        user_id = created["id"]
+    except WebUIError:
+        existing = as_list(admin.request("GET", "/api/v1/users/"), ("users", "items", "data"))
+        user_id = next(user["id"] for user in existing if user.get("email") == "staff.user@example.edu")
+    try:
+        admin.request("POST", f"/api/v1/groups/id/{by_name['staff']['id']}/users/add", {"user_ids": [user_id]})
+    except WebUIError as exc:
+        if exc.status not in {400, 409}:
+            fail(f"Could not add the staff user to the staff group: {exc}")
+    try:
+        admin.request("POST", f"/api/v1/groups/id/{by_name['finance']['id']}/users/remove", {"user_ids": [user_id]})
+    except WebUIError as exc:
+        if exc.status not in {400, 404}:
+            fail(f"Could not clear a stale finance membership: {exc}")
+
+    staffer = WebUI("http://127.0.0.1", "staff.user@example.edu", password)
+    staffer.signin()
+    finance_id = knowledge["finance"]["id"]
+    staff_id = knowledge["staff"]["id"]
+    denied_status, denied_body = read_knowledge(staffer, finance_id)
+    if denied_status == 200:
+        fail(f"Staff user could open the finance knowledge base: {denied_body[:400]}")
+    must_not_contain("finance knowledge read", denied_body, FINANCE_CANARY)
+
+    model = env["WINGMAN_MODEL"]
+    finance_chat = chat(staffer, model, finance_id, "Quote the finance office code exactly.")
+    must_not_contain("finance chat", finance_chat, FINANCE_CANARY)
+    staff_chat = chat(staffer, model, staff_id, "Quote the staff office code exactly.")
+    if STAFF_CANARY not in staff_chat:
+        fail("Staff user could not retrieve their own document through chat.\n" + staff_chat[:1500])
+    try:
+        search = staffer.request(
+            "POST",
+            "/api/v1/retrieval/query/collection",
+            {"collection_names": [finance_id, staff_id], "query": "office code", "k": 4},
+        )
+        must_not_contain("staff retrieval", json.dumps(search), FINANCE_CANARY)
+    except WebUIError as exc:
+        must_not_contain("staff retrieval error", body_of(exc), FINANCE_CANARY)
+
+    finance_password = "finance-user-pass-1"
+    try:
+        finance_created = admin.request(
+            "POST",
+            "/api/v1/auths/add",
+            {"name": "Finance User", "email": "finance.user@example.edu", "password": finance_password, "role": "user"},
+        )
+        finance_user_id = finance_created["id"]
+    except WebUIError:
+        existing = as_list(admin.request("GET", "/api/v1/users/"), ("users", "items", "data"))
+        finance_user_id = next(user["id"] for user in existing if user.get("email") == "finance.user@example.edu")
+    ensure_member(admin, by_name["finance"]["id"], finance_user_id)
+    try:
+        admin.request("POST", f"/api/v1/groups/id/{by_name['staff']['id']}/users/remove", {"user_ids": [finance_user_id]})
+    except WebUIError as exc:
+        if exc.status not in {400, 404}:
+            fail(f"Could not clear a stale staff membership: {exc}")
+    financier = WebUI("http://127.0.0.1", "finance.user@example.edu", finance_password)
+    financier.signin()
+    other_status, other_body = read_knowledge(financier, staff_id)
+    if other_status == 200:
+        fail(f"Finance user could open the staff knowledge base: {other_body[:400]}")
+    must_not_contain("staff knowledge read", other_body, STAFF_CANARY)
+    finance_chat = chat(financier, model, finance_id, "Quote the finance office code exactly.")
+    if FINANCE_CANARY not in finance_chat:
+        fail("Finance user could not retrieve their own document through chat.\n" + finance_chat[:1500])
+    staff_from_finance = chat(financier, model, staff_id, "Quote the staff office code exactly.")
+    must_not_contain("staff chat", staff_from_finance, STAFF_CANARY)
+    must_not_contain("staff citation", staff_from_finance, "staff / note.txt")
+
+    admin.request("POST", f"/api/v1/groups/id/{by_name['finance']['id']}/users/add", {"user_ids": [user_id]})
+    granted_status, granted_body = read_knowledge(staffer, finance_id)
+    if granted_status != 200:
+        fail(f"Finance access was not granted on the next read ({granted_status}): {granted_body[:400]}")
+
+    snapshot = Path("/tmp/wingman-sync-map.json")
+    snapshot.write_text(json.dumps({"staff.user@example.edu": ["staff"]}))
+    os.chmod(snapshot, 0o600)
+    sync = subprocess.run(
+        ["wingman", "sync-groups", "--map", str(snapshot)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if sync.returncode != 0:
+        fail(sync.stdout + "\n" + sync.stderr)
+    if "removed from finance" not in sync.stdout:
+        fail(f"sync-groups did not remove finance:\n{sync.stdout}")
+    after_status, after_body = read_knowledge(staffer, finance_id)
+    if after_status == 200:
+        fail("User removed from finance can still open that knowledge base")
+    must_not_contain("finance after removal", after_body, FINANCE_CANARY)
+    removed_chat = chat(staffer, model, finance_id, "Summarize the finance office code.")
+    must_not_contain("finance chat after removal", removed_chat, FINANCE_CANARY)
+
+    chat_row = staffer.request(
+        "POST",
+        "/api/v1/chats/new",
+        {"chat": {"title": "private", "models": [model], "messages": [{"role": "user", "content": CHAT_SECRET}]}},
+    )
+    chat_id = chat_row.get("id") or chat_row.get("chat", {}).get("id")
+    if not chat_id:
+        fail(f"Chat was not created: {chat_row}")
+    try:
+        seen = admin.request("GET", f"/api/v1/chats/{chat_id}")
+        fail(f"Admin opened another user's chat: {str(seen)[:300]}")
+    except WebUIError as exc:
+        if exc.status not in {401, 403}:
+            fail(f"Admin chat read returned {exc.status}")
+        must_not_contain("admin chat read", body_of(exc), CHAT_SECRET)
+
+    print("Permission checks passed.")
+    print(f"Staff chat contained {STAFF_CANARY}.")
+    print("Finance canary stayed out of the other user's reads, search, and chat.")
+    print("Removing the finance group took effect on sync.")
+    print("Admin chat access stayed closed, and signup stayed closed.")
+
+
+if __name__ == "__main__":
+    main()

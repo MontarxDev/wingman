@@ -1,0 +1,1 @@
+This assistant keeps files on this server. Do not paste passwords, social security numbers, or card numbers. Use only documents your group is allowed to see, and check an answer before you send it on.

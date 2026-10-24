@@ -1,0 +1,191 @@
+"""Host systemd units Wingman installs. Purge stops these after the package files are gone."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+UNITS = (
+    "wingman-setup.service",
+    "wingman-admin-agent.service",
+    "wingman-security.timer",
+    "wingman-security.service",
+    "wingman-egress.timer",
+    "wingman-egress.service",
+    "wingman-sources.timer",
+    "wingman-sources.service",
+    "wingman-freshness.timer",
+    "wingman-identity.timer",
+    "wingman-retention.timer",
+    "wingman-restore.timer",
+    "wingman-advisory.timer",
+    "wingman-backup.timer",
+    "wingman-reboot.timer",
+    "localdesk-setup.service",
+    "localdesk-admin-agent.service",
+)
+
+
+def stop_command() -> list[str]:
+    return ["systemctl", "disable", "--now", *UNITS]
+
+
+# host_setup.sh copies these into /etc/systemd/system. The package does not own
+# them, so dpkg leaves them behind. localdesk-job@.service is the 0.2.x template.
+PURGE_UNIT_FILES = (
+    "wingman-security.service",
+    "wingman-security.timer",
+    "wingman-egress.service",
+    "wingman-egress.timer",
+    "wingman-job@.service",
+    "wingman-admin-agent.service",
+    "wingman-sources.service",
+    "wingman-sources.timer",
+    "wingman-freshness.timer",
+    "wingman-identity.timer",
+    "wingman-retention.timer",
+    "wingman-restore.timer",
+    "wingman-advisory.timer",
+    "wingman-backup.timer",
+    "wingman-reboot.timer",
+    "localdesk-job@.service",
+)
+
+PURGE_DIRECTORIES = (
+    "opt/localdesk",
+    "opt/wingman",
+    "srv/localdesk",
+    "srv/wingman",
+    "etc/localdesk",
+    "etc/wingman",
+)
+
+
+def units_to_stop() -> list[str]:
+    """Every unit purge removes. The admin agent is first so it is stopped before its file is deleted."""
+    ordered = ["wingman-admin-agent.service", "localdesk-admin-agent.service"]
+    for name in (*PURGE_UNIT_FILES, *UNITS):
+        if name not in ordered:
+            ordered.append(name)
+    return ordered
+
+
+def preserve_volume_env(root: str | Path = "/") -> bool:
+    """Keep the env file when volumes are kept. A later install reuses its passwords."""
+    base = Path(root)
+    source = base / "etc" / "wingman" / "env"
+    if not source.is_file():
+        return False
+    dest = base / "var" / "lib" / "wingman" / "recovery" / "env"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(dest.parent, 0o700)
+    dest.write_bytes(source.read_bytes())
+    os.chmod(dest, 0o600)
+    return True
+
+
+LEGACY_ADMIN_UNIT = "localdesk-admin-agent.service"
+
+
+def _is_host_root(base: Path) -> bool:
+    try:
+        return base.resolve() == Path("/").resolve()
+    except OSError:
+        return False
+
+
+def cleanup_legacy_install(root: str | Path = "/", run=None) -> list[str]:
+    """Remove leftovers a 0.2.4 purge left behind.
+
+    Called after migrate() has copied real directories onto the Wingman paths.
+    A symlink is unlinked and not followed, so it cannot delete the Wingman tree.
+    A dangling /run/localdesk symlink is removed. Docker volumes are not touched.
+    systemctl runs only for the host root, or when the caller passes run.
+    """
+    base = Path(root)
+    notes: list[str] = []
+    invoke = run
+    if invoke is None and _is_host_root(base):
+        invoke = subprocess.run
+    for relative, successor in (("opt/localdesk", "opt/wingman"), ("srv/localdesk", "srv/wingman")):
+        note = _drop_legacy_tree(base / relative, base / successor)
+        if note:
+            notes.append(note)
+    dangling = base / "run" / "localdesk"
+    if dangling.is_symlink() and not dangling.exists():
+        dangling.unlink()
+        notes.append(f"removed dangling {dangling}")
+    unit_dirs = [
+        base / "etc/systemd/system",
+        base / "lib/systemd/system",
+        base / "usr/lib/systemd/system",
+    ]
+    for directory in unit_dirs:
+        if not directory.is_dir():
+            continue
+        for path in list(directory.glob("localdesk-*")):
+            if not path.is_file() and not path.is_symlink():
+                continue
+            alias = path.is_symlink() and "wingman" in os.readlink(path)
+            drop = path.name == LEGACY_ADMIN_UNIT or not path.is_symlink()
+            if invoke is not None and (path.name == LEGACY_ADMIN_UNIT or not alias):
+                try:
+                    invoke(["systemctl", "stop", path.name], check=False)
+                    invoke(["systemctl", "disable", path.name], check=False)
+                    notes.append(f"stopped {path.name}")
+                except OSError:
+                    notes.append(f"skipped {path.name}")
+            if drop:
+                path.unlink()
+                notes.append(f"removed {path}")
+    return notes
+
+
+def _drop_legacy_tree(path: Path, successor: Path) -> str | None:
+    if path.is_symlink():
+        path.unlink()
+        return f"unlinked {path}"
+    if not path.exists():
+        return None
+    if successor.exists():
+        try:
+            if path.resolve() == successor.resolve():
+                return None
+        except OSError:
+            return None
+    if path.is_dir():
+        shutil.rmtree(path)
+        return f"removed {path}"
+    path.unlink()
+    return f"removed {path}"
+
+
+def remove_purge_files(root: str | Path = "/", run=None) -> list[str]:
+    """Stop and disable every unit, then delete the files. Docker volumes are not touched."""
+    runner = run if run is not None else subprocess.run
+    base = Path(root)
+    preserve_volume_env(base)
+    for name in units_to_stop():
+        runner(["systemctl", "stop", name], check=False)
+        runner(["systemctl", "disable", name], check=False)
+    removed: list[str] = []
+    unit_dir = base / "etc" / "systemd" / "system"
+    for name in PURGE_UNIT_FILES:
+        path = unit_dir / name
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+            removed.append(str(path))
+    for relative in PURGE_DIRECTORIES:
+        path = base / relative
+        if path.is_symlink():
+            path.unlink()
+            removed.append(str(path))
+        elif path.is_dir():
+            shutil.rmtree(path)
+            removed.append(str(path))
+        elif path.exists():
+            path.unlink()
+            removed.append(str(path))
+    return removed

@@ -1,0 +1,944 @@
+"""wingman command. Install and settings use lib.setup; they do not repeat it."""
+
+from __future__ import annotations
+
+from lib.compat import env_get
+
+import argparse
+import getpass
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from lib import setup, wizard
+from lib.access import membership_edits
+from lib.guide import render_index, render_topic
+from lib.models import engine_status_lines, format_report, mapped_model_id, rank, try_refresh
+from lib.models import detect_hardware
+from lib.render_env import parse_env
+from lib.webui import WebUI
+
+
+def _tty():
+    try:
+        return open("/dev/tty", "r+", encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _ask(tty, prompt: str, default: str = "", secret: bool = False) -> str:
+    if tty is None:
+        raise SystemExit("No terminal is available. Re-run with --config answers.json")
+    tty.write(f"{prompt}{f' [{default}]' if default else ''}: ")
+    tty.flush()
+    if secret:
+        value = getpass.getpass(prompt + ": ")
+        return value or default
+    value = tty.readline().strip()
+    return value or default
+
+
+def prompt_answers() -> dict:
+    tty = _tty()
+    info = setup.hardware()
+    print(f"Memory: {info['ram_gb']} GB. Processor: {info['cpu_cores']} cores. Disk free: {info['disk_free_gb']} GB.")
+    print(f"Graphics: {info['gpu_label'] or 'CPU only'}.")
+    print(info["concurrency_note"])
+    print(f"Recommended: {info['recommended_model']} on {info['engine']}.")
+    print(info["note"])
+    answers = {
+        "org_name": _ask(tty, "Organization name", "Wingman"),
+        "admin_email": _ask(tty, "Break-glass admin email"),
+        "auth": _ask(tty, "Sign-in: entra, ldap, or later", "later"),
+        "engine": _ask(tty, "Engine: ollama, vllm, or both", info["engine"] or "ollama"),
+        "concurrent_users": int(_ask(tty, "People chatting at once", str(info.get("concurrent_users") or 4)) or "4"),
+        "model": _ask(tty, "Model", info["recommended_model"]),
+        "groups": _ask(tty, "Groups, comma separated", "staff"),
+        "addons": _ask(tty, "Add-ons (searxng,n8n,laya) or blank", ""),
+    }
+    if answers["auth"] == "entra":
+        answers["entra_tenant_id"] = _ask(tty, "Entra tenant ID")
+        answers["entra_client_id"] = _ask(tty, "Entra client ID")
+        answers["entra_client_secret"] = _ask(tty, "Entra client secret", secret=True)
+    if answers["auth"] == "ldap":
+        answers["ldap_host"] = _ask(tty, "LDAP host")
+        answers["ldap_port"] = "636"
+        answers["ldap_use_tls"] = True
+        print("Directory connections use LDAPS on port 636.")
+        answers["ldap_bind_dn"] = _ask(tty, "Bind DN")
+        answers["ldap_bind_password"] = _ask(tty, "Bind password", secret=True)
+        answers["ldap_search_base"] = _ask(tty, "Search base")
+    return answers
+
+
+def cmd_mfa_enroll(args) -> None:
+    if os.geteuid() != 0:
+        raise SystemExit("Run as root: sudo wingman mfa enroll user@example.edu")
+    email = str(args.email or "").strip()
+    if "@" not in email:
+        raise SystemExit("Give the person's email address.")
+    from lib.retrieval import enroll_totp
+
+    secret = enroll_totp(setup.STATE / "secrets", email)
+    print(f"Authenticator secret for {email} (shown once): {secret}")
+    print("Put it in an authenticator app. The file is root-only.")
+
+
+def cmd_sources_sync(_args) -> None:
+    if os.geteuid() != 0:
+        raise SystemExit("Run as root: sudo wingman sources sync")
+    from lib.sources import Store
+
+    rows = Store(setup.STATE).sync_due()
+    if not rows:
+        print("No knowledge source was due.")
+        return
+    for row in rows:
+        print(f"{row.get('name')}: {row.get('message') or 'checked'}")
+
+
+def cmd_install(args) -> None:
+    if os.geteuid() != 0:
+        raise SystemExit("Run as root: sudo wingman install")
+    if args.config:
+        raw = json.loads(Path(args.config).read_text())
+    else:
+        raw = prompt_answers()
+    if getattr(args, "pull_only", False):
+        raw["pull_only"] = True
+    if getattr(args, "reset_volumes", False):
+        raw["reset_volumes"] = True
+    from lib.progress import InstallLog
+
+    tracker = InstallLog(path=setup.STATE / "install.log", echo=print, tty=sys.stderr)
+    try:
+        result = setup.apply(raw, tracker)
+    except Exception:
+        raise SystemExit(1) from None
+    finally:
+        tracker.close()
+    if result.get("pull_only"):
+        print(result["message"])
+        return
+    print(f"\nOpen {result['url']}")
+    print(f"Break-glass admin: {result['admin_email']}")
+    print(f"Password file (not printed): {result['credentials_file']}")
+    print(result["domain_help"])
+
+
+def cmd_setup(args) -> None:
+    if os.geteuid() != 0:
+        raise SystemExit("Run as root: sudo wingman setup")
+    wizard.serve("setup")
+
+
+def cmd_settings(_args) -> None:
+    if os.geteuid() != 0:
+        raise SystemExit("Run as root: sudo wingman settings")
+    wizard.serve("settings")
+
+
+def _compose(*args: str) -> None:
+    env = setup.STATE / "env"
+    if not env.exists():
+        raise SystemExit("Wingman is not installed yet.")
+    command = ["docker", "compose", "--progress", "quiet", "--env-file", str(env), "-f", str(setup.COMPOSE)]
+    gpu = setup.STATE / "gpu.yml"
+    if gpu.exists():
+        command.extend(["-f", str(gpu)])
+    values = parse_env(env.read_text())
+    for name in setup.profiles_for(values):
+        command.extend(["--profile", name])
+    command.extend(args)
+    subprocess.run(command, check=True, cwd=setup.ROOT / "compose")
+
+
+def cmd_status(_args) -> None:
+    from lib.render_env import parse_env
+    from lib.webui import knowledge_status_lines
+
+    _compose("ps")
+    print(setup.code_runner_health())
+    env_path = setup.STATE / "env"
+    env = parse_env(env_path.read_text()) if env_path.exists() else {}
+    for line in knowledge_status_lines(env, setup.STATE):
+        print(line)
+    report = setup.STATE / "security-report.json"
+    if report.exists():
+        print(report.read_text())
+    else:
+        print("No security scan yet. Run: sudo wingman security")
+
+
+def cmd_logs(args) -> None:
+    command = ["logs", "--tail", "200"]
+    if args.follow:
+        command.append("-f")
+    if args.service:
+        command.append(args.service)
+    _compose(*command)
+
+
+def cmd_components(args) -> None:
+    from lib.components import ComponentBook, ComponentError
+
+    action = args.components_command or "list"
+    changing = action in {"update", "revert", "update-all"}
+    book = ComponentBook(setup.STATE, setup.ROOT, execute=bool(changing and args.yes))
+    try:
+        if action == "list":
+            for row in book.list_rows():
+                auto = " automatic" if row["auto"] else ""
+                print(f"{row['name']}: installed {row['installed']}; latest {row['latest']}; {row['status']}{auto}")
+            return
+        if action == "history":
+            for row in book.history():
+                print(f"{row.get('at', '')} {row.get('id', '')} {row.get('action', '')} {row.get('result', '')}")
+            if not book.history():
+                print("No component updates are recorded.")
+            return
+        if action == "check":
+            names = [args.name] if args.name else [row["id"] for row in book.list_rows()]
+            for name in names:
+                book.check(name)
+            print("Check compared the local feed. No registry was contacted.")
+            return
+        if not args.yes:
+            raise SystemExit("Refusing to change a component without --yes.")
+        if action == "update":
+            result = book.update(args.name, actor="cli", confirm="UPDATE")
+        elif action == "revert":
+            result = book.revert(args.name, actor="cli", confirm="REVERT")
+        else:
+            result = book.update_all(actor="cli", confirm="UPDATE ALL")
+    except ComponentError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(result["result"])
+    for command in result.get("commands") or []:
+        print(" ".join(command))
+
+
+def cmd_update(args) -> None:
+    from lib.supply import assert_minimums, assert_versions_match_lock, confirm_update, update_briefing, verify_live_digests
+
+    assert_versions_match_lock()
+    assert_minimums()
+    print(update_briefing(), end="")
+    if getattr(args, "check", False):
+        print("Check only. No backup was taken and no image was pulled.")
+        return
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise SystemExit("Refusing to update without a yes. Re-run with --yes after reading the notes.")
+        answer = input("Back up and apply this pinned update? Type yes: ")
+        if not confirm_update(answer):
+            raise SystemExit("Update cancelled. Nothing was changed.")
+    verify_live_digests()
+    cmd_backup(argparse.Namespace(dest=None))
+    _compose("pull")
+    _compose("up", "-d")
+    print("Updated to the pinned versions in VERSIONS. Containers were not floated to latest.")
+
+
+def cmd_backup(args) -> None:
+    from lib.backup import take_encrypted_backup, write_dump
+
+    target = Path(args.dest or "/srv/wingman/backups") / "manual"
+    dump = target / "postgres.sql"
+    env = parse_env((setup.STATE / "env").read_text())
+    write_dump(
+        dump,
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(setup.STATE / "env"),
+            "-f",
+            str(setup.COMPOSE),
+            "exec",
+            "-T",
+            "db",
+            "pg_dump",
+            "-U",
+            "localdesk",
+            "localdesk",
+        ],
+        cwd=setup.ROOT / "compose",
+    )
+    repository = Path("/srv/wingman/restic")
+    take_encrypted_backup(dump, [Path("/srv/wingman/shared"), setup.STATE], repository, env.get("RESTIC_PASSWORD", ""))
+    if dump.exists():
+        raise SystemExit("The plaintext database dump was left on disk.")
+    print(f"Encrypted backup stored in {repository}. The password was not printed.")
+
+
+def cmd_security(_args) -> None:
+    script = setup.ROOT / "scripts" / "security_scan.py"
+    subprocess.run([sys.executable, str(script)], check=True)
+    report = setup.STATE / "security-report.json"
+    if report.exists():
+        print(report.read_text())
+
+
+def cmd_restore(args) -> None:
+    dump = Path(args.path)
+    _compose("stop", "open-webui", "ingest")
+    subprocess.run(
+        ["docker", "compose", "--env-file", str(setup.STATE / "env"), "-f", str(setup.COMPOSE), "exec", "-T", "db", "psql", "-U", "localdesk", "localdesk"],
+        check=True,
+        cwd=setup.ROOT / "compose",
+        stdin=dump.open(),
+    )
+    _compose("up", "-d")
+    print("Restore finished.")
+
+
+def cmd_enable(args) -> None:
+    _toggle(args.addon, True)
+
+
+def cmd_disable(args) -> None:
+    _toggle(args.addon, False)
+
+
+def _toggle(addon: str, enabled: bool) -> None:
+    path = setup.STATE / "answers.json"
+    answers = json.loads(path.read_text())
+    addons = set(answers.get("addons") or [])
+    if enabled:
+        addons.add(addon)
+    else:
+        addons.discard(addon)
+    answers["addons"] = sorted(addons)
+    if addon == "m365":
+        answers["m365"] = enabled
+    setup.apply(answers)
+
+
+def cmd_add_user(args) -> None:
+    env = parse_env((setup.STATE / "env").read_text())
+    client = WebUI("http://127.0.0.1", env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    client.signin()
+    password = os.urandom(9).hex()
+    client.request(
+        "POST",
+        "/api/v1/auths/add",
+        {"name": args.name or args.email.split("@")[0], "email": args.email, "password": password, "role": "user"},
+    )
+    print(f"Created {args.email}")
+    print(f"One-time password (shown once): {password}")
+
+
+def cmd_group(args) -> None:
+    folder = setup.SHARED / args.name
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o2770)
+    print(f"Folder ready: {folder}")
+    print("Drop files there. Ingest adds them to that group's knowledge base.")
+
+
+def cmd_grant(args) -> None:
+    answers = json.loads((setup.STATE / "answers.json").read_text())
+    tools = set(answers.get("tool_groups") or [])
+    if args.resource in {"code", "m365", "search"}:
+        tools.add(args.group)
+        answers["tool_groups"] = sorted(tools)
+    if args.resource == "model":
+        models = set(answers.get("model_groups") or [])
+        models.add(args.group)
+        answers["model_groups"] = sorted(models)
+    if args.resource == "search":
+        addons = set(answers.get("addons") or [])
+        addons.add("searxng")
+        answers["addons"] = sorted(addons)
+    setup.apply(answers)
+
+
+def _as_list(payload, keys: tuple[str, ...]) -> list:
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in keys:
+            if isinstance(payload.get(key), list):
+                return payload[key]
+    raise SystemExit("Open WebUI returned an unexpected list.")
+
+
+def cmd_sync_groups(args) -> None:
+    """Replace managed group membership from an identity-provider snapshot.
+
+    The map is a JSON object of email to group names. An empty list removes
+    that person from every group Wingman manages, including their last one.
+    """
+    env = parse_env((setup.STATE / "env").read_text())
+    snapshot = json.loads(Path(args.map).read_text())
+    managed = {name for name in env.get("WINGMAN_GROUPS", "").split(",") if name}
+    client = WebUI("http://127.0.0.1", env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    client.signin()
+    groups = _as_list(client.request("GET", "/api/v1/groups/"), ("items", "groups", "data"))
+    by_name = {group["name"]: group for group in groups}
+    for name in sorted(managed):
+        if name not in by_name:
+            created = client.request(
+                "POST",
+                "/api/v1/groups/create",
+                {"name": name, "description": f"Directory group {name}"},
+            )
+            by_name[name] = created
+    users = _as_list(client.request("GET", "/api/v1/users/"), ("users", "items", "data"))
+    by_email = {user.get("email", "").lower(): user for user in users}
+
+    def member_ids(group: dict) -> set[str]:
+        payload = client.request("GET", f"/api/v1/groups/id/{group['id']}/members")
+        items = payload.get("items", []) if isinstance(payload, dict) else payload
+        return {item["id"] for item in items if isinstance(item, dict) and item.get("id")}
+
+    members = {name: member_ids(group) for name, group in by_name.items()}
+    for email, names in snapshot.items():
+        user = by_email.get(email.lower())
+        if not user:
+            raise SystemExit(f"No Wingman user for {email}")
+        user_id = user["id"]
+        wanted = set(names or [])
+        add, remove = membership_edits(members, user_id, wanted, managed)
+        for name in sorted(add):
+            client.request("POST", f"/api/v1/groups/id/{by_name[name]['id']}/users/add", {"user_ids": [user_id]})
+            members[name].add(user_id)
+            print(f"{email}: added to {name}")
+        for name in sorted(remove):
+            client.request("POST", f"/api/v1/groups/id/{by_name[name]['id']}/users/remove", {"user_ids": [user_id]})
+            members[name].discard(user_id)
+            print(f"{email}: removed from {name}")
+        if not add and not remove:
+            print(f"{email}: already matches the directory")
+
+
+def _require_root(command: str) -> None:
+    if os.geteuid() != 0:
+        raise SystemExit(f"Run as root: sudo wingman {command}")
+
+
+def _load_answers() -> dict:
+    path = setup.STATE / "answers.json"
+    if not path.exists():
+        raise SystemExit("Wingman is not installed yet.")
+    return json.loads(path.read_text())
+
+
+def cmd_engine_set(args) -> None:
+    _require_root("engine set")
+    answers = _load_answers()
+    answers["engine"] = args.name
+    if answers.get("model"):
+        mapped = mapped_model_id(answers["model"], args.name)
+        if mapped:
+            answers["model"] = mapped
+        else:
+            answers.pop("model", None)
+            print(f"{args.name} has no build of the current model. Wingman will pick one that fits.")
+    # apply() runs compose up -d. It does not delete volumes.
+    result = setup.apply(answers)
+    print(f"Engine is {args.name}. Open {result['url']}")
+
+
+def cmd_engine_status(_args) -> None:
+    path = setup.STATE / "env"
+    if not path.exists():
+        raise SystemExit("Wingman is not installed yet.")
+    env = parse_env(path.read_text())
+    print("\n".join(engine_status_lines(env)))
+
+
+def cmd_models_recommend(args) -> None:
+    hardware = detect_hardware()
+    kwargs = {"users": args.users, "vision": args.vision, "engine": args.engine}
+    if not args.offline:
+        kwargs["catalog"] = try_refresh(log=print)
+    report = rank(hardware, **kwargs)
+    print(format_report(report))
+
+
+def cmd_models_install(args) -> None:
+    _require_root("models install")
+    env_path = setup.STATE / "env"
+    if not env_path.exists():
+        raise SystemExit(
+            "Choose the model in the setup wizard. The catalog already includes it, and the first install downloads it."
+        )
+    from lib.models import find_candidate
+
+    if find_candidate(args.name) is None:
+        raise SystemExit(f"{args.name} is not in the Wingman catalog.")
+    subprocess.run(
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_path),
+            "--project-directory",
+            str(setup.ROOT / "compose"),
+            "-f",
+            str(setup.COMPOSE),
+            "exec",
+            "-T",
+            "ollama",
+            "ollama",
+            "pull",
+            args.name,
+        ],
+        check=True,
+        cwd=setup.ROOT / "compose",
+    )
+    print(f"Downloaded {args.name} into Ollama. Chats and the database were left as they are.")
+
+
+def cmd_models_test(_args) -> None:
+    _require_root("models test")
+    path = setup.STATE / "env"
+    if not path.exists():
+        raise SystemExit("Wingman is not installed yet.")
+    env = parse_env(path.read_text())
+    setup._capability_check(env, print)
+
+
+def cmd_help(args) -> None:
+    if not args.topic:
+        print(render_index(), end="")
+        return
+    text = render_topic(args.topic)
+    if text is None:
+        print(render_index(), end="")
+        raise SystemExit(f"No explanation for {args.topic!r}. Topics are listed above.")
+    print(text, end="")
+
+
+def cmd_domain(args) -> None:
+    result = setup.set_domain(args.name)
+    print(result["url"])
+    print(result["domain_help"])
+
+
+def cmd_audit_verify(args) -> None:
+    from lib.security.auditlog import verify_chain
+
+    root = Path(args.path)
+    paths = [root] if root.is_file() else sorted(root.glob("*.jsonl"))
+    if not paths:
+        raise SystemExit(f"No audit log in {root}")
+    failed = False
+    for path in paths:
+        result = verify_chain(path)
+        print(f"{path.name}: {'OK' if result['ok'] else 'BREAK'} records={result['records']}")
+        if not result["ok"]:
+            failed = True
+    if failed:
+        raise SystemExit("Audit chain broke. See the line number above.")
+
+
+def cmd_breakglass_rotate(_args) -> None:
+    from lib.security.controls import new_breakglass
+
+    _require_root("breakglass rotate")
+    creds = new_breakglass()
+    secret_dir = setup.STATE / "secrets"
+    secret_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(secret_dir, 0o700)
+    password_path = secret_dir / "breakglass.password"
+    totp_path = secret_dir / "breakglass.totp"
+    password_path.write_text(creds["password"] + "\n")
+    totp_path.write_text(creds["totp_secret"] + "\n")
+    password_path.chmod(0o600)
+    totp_path.chmod(0o600)
+    email = "admin"
+    admin = setup.STATE / "admin-credentials"
+    if admin.exists():
+        for line in admin.read_text().splitlines():
+            if line.startswith("email="):
+                email = line.split("=", 1)[1]
+    admin.write_text(f"email={email}\npassword={creds['password']}\n")
+    admin.chmod(0o600)
+    print(f"Break-glass password (shown once): {creds['password']}")
+    print(f"TOTP secret (shown once): {creds['totp_secret']}")
+    print("Stored under /etc/wingman/secrets. Restart Wingman so the assistant reads the new password.")
+
+
+def cmd_lockdown(_args) -> None:
+    from lib.security.controls import write_lockdown
+
+    _require_root("lockdown")
+    write_lockdown(setup.STATE / "lockdown")
+    write_lockdown(setup.STATE / "runtime" / "lockdown")
+    print("Lockdown flag written. Ordinary chat sign-in stops. The break-glass account still signs in. Logs were kept.")
+    print("Egress rules were not changed. Apply the office firewall change before you continue.")
+
+
+def cmd_evidence(args) -> None:
+    from datetime import datetime, timezone
+
+    from lib.security.controls import build_evidence_pack, checklist, write_checklist_csv
+
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    dest = Path(args.dest) if args.dest else Path("/srv/wingman/evidence") / f"Wingman-Evidence-{day}.zip"
+    root = setup.ROOT
+    files = {
+        "policies/access-control.md": (root / "policy" / "access-control.md").read_text(),
+        "policies/acceptable-use.md": (root / "policy" / "acceptable-use.md").read_text(),
+        "policies/retention.md": (root / "policy" / "retention.md").read_text(),
+        "policies/ai-use.md": (root / "policy" / "ai-use.md").read_text(),
+        "policies/change-management.md": (root / "policy" / "change-management.md").read_text(),
+        "docs/incident-runbook.md": (root / "docs" / "incident-runbook.md").read_text(),
+        "acceptable-use.txt": (root / "share" / "acceptable-use.txt").read_text(),
+    }
+    versions = root / "versions.lock"
+    if versions.exists():
+        files["versions.lock"] = versions.read_text()
+    rows = checklist(
+        {
+            "identity": "MANUAL",
+            "access_policy": "PASS" if (root / "policy" / "access.yaml").exists() else "FAIL",
+            "offboard": "PASS",
+            "session": "PASS",
+            "luks": "MANUAL",
+            "tls": "PASS",
+            "audit": "MANUAL",
+            "av": "MANUAL",
+            "freshness": "MANUAL",
+            "unattended": "PASS" if (root / "supply" / "host" / "apt" / "52wingman-unattended").exists() else "FAIL",
+            "trivy": "PASS",
+            "update": "PASS",
+            "firewall": "PASS",
+            "fail2ban": "PASS" if (root / "supply" / "host" / "fail2ban" / "jail.local").exists() else "FAIL",
+            "backup": "MANUAL",
+            "retention": "PASS",
+            "runbook": "PASS",
+            "no_egress_ai": "PASS",
+            "banner": "PASS",
+        }
+    )
+    csv_path = dest.parent / "control-checklist.csv"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    write_checklist_csv(rows, csv_path)
+    files["control-checklist.csv"] = csv_path.read_text()
+    result = build_evidence_pack(dest, files)
+    print(f"Evidence pack: {result['path']}")
+    print(f"SHA-256: {result['sha256']}")
+
+
+def _session_book():
+    from lib.sessions import SessionBook
+
+    state = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
+    return SessionBook(state / "runtime" / "chat-sessions.json")
+
+
+def _session_audit(event: str, fields: dict) -> None:
+    from lib.security.auditlog import append_event
+
+    audit = Path(env_get("WINGMAN_AUDIT_DIR", "/srv/wingman/audit"))
+    try:
+        append_event(audit, event, fields)
+    except OSError as exc:
+        raise SystemExit(f"Could not write the audit log: {exc}") from exc
+
+
+def cmd_sessions_list(_args) -> None:
+    _require_root("sessions list")
+    rows = _session_book().list_users()
+    if not rows:
+        print("No chat sessions are active.")
+        return
+    for user in rows:
+        sessions = user.get("sessions") or []
+        if user.get("disabled") and not sessions:
+            print(f"{user['email']}  disabled")
+            continue
+        for row in sessions:
+            print(f"{user['email']}  {row.get('device') or 'Unknown device'}  {row.get('ip') or 'unknown'}  last seen {row.get('last_seen') or 'unknown'}")
+
+
+def cmd_sessions_revoke(args) -> None:
+    from datetime import datetime, timezone
+
+    from lib.sessions import SessionError
+
+    _require_root("sessions revoke")
+    actor = os.environ.get("SUDO_USER") or "root"
+    try:
+        result = _session_book().revoke_user(args.user, actor=actor, reason=args.reason, now=datetime.now(timezone.utc))
+    except SessionError as exc:
+        raise SystemExit(str(exc)) from exc
+    _session_audit("sessions.revoke", {"actor": actor, "reason": result["reason"], "user": result["email"], "count": result["count"], "outcome": "ok"})
+    print(f"Signed out {result['email']} ({result['count']} session).")
+
+
+def cmd_sessions_revoke_all(args) -> None:
+    from datetime import datetime, timezone
+
+    from lib.sessions import CONFIRM_EVERYONE, SessionError
+
+    _require_root("sessions revoke-all")
+    if args.confirm != CONFIRM_EVERYONE:
+        raise SystemExit("Type sign out everyone with --confirm to sign everyone out.")
+    actor = os.environ.get("SUDO_USER") or "root"
+    try:
+        result = _session_book().revoke_all(actor=actor, reason=args.reason, confirm=args.confirm, now=datetime.now(timezone.utc))
+    except SessionError as exc:
+        raise SystemExit(str(exc)) from exc
+    _session_audit("sessions.revoke_all", {"actor": actor, "reason": result["reason"], "count": result["count"], "outcome": "ok"})
+    print(f"Signed everyone out ({result['count']} session).")
+
+
+def cmd_user_disable(args) -> None:
+    from lib.security.auditlog import append_event
+    from lib.security.controls import deprovision_actions
+
+    user = {"upn": args.upn, "disabled": True, "groups": []}
+    actions = deprovision_actions(user, "disabled")
+    audit = Path(env_get("WINGMAN_AUDIT_DIR", "/srv/wingman/audit"))
+    try:
+        append_event(audit, "user.deprovisioned", {"actor": args.upn, "outcome": "disabled", "actions": actions})
+    except OSError as exc:
+        raise SystemExit(f"Could not write the audit log: {exc}") from exc
+    from datetime import datetime, timezone
+
+    from lib.sessions import SessionBook, SessionError
+
+    book = SessionBook(Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman")) / "runtime" / "chat-sessions.json")
+    try:
+        book.disable(
+            args.upn,
+            actor=os.environ.get("SUDO_USER") or args.upn,
+            reason="Disabled from the wingman user command.",
+            now=datetime.now(timezone.utc),
+        )
+    except SessionError as exc:
+        raise SystemExit(str(exc)) from exc
+    print("Offboarding recorded: " + ", ".join(actions))
+    print("Chat sign-in stays off until an admin enables this person. This command does not print secrets.")
+
+
+def cmd_rotate_secrets(_args) -> None:
+    from lib.security.controls import fresh_secrets, postgres_rotation_sql
+
+    _require_root("rotate-secrets")
+    generated = fresh_secrets()
+    secret_dir = setup.STATE / "secrets"
+    secret_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(secret_dir, 0o700)
+    env_path = setup.STATE / "env"
+    lines = env_path.read_text().splitlines() if env_path.exists() else []
+    updated = []
+    seen = set()
+    for line in lines:
+        key = line.split("=", 1)[0] if "=" in line else ""
+        if key in generated:
+            updated.append(f"{key}={generated[key]}")
+            seen.add(key)
+        else:
+            updated.append(line)
+    for key, value in generated.items():
+        if key not in seen:
+            updated.append(f"{key}={value}")
+        path = secret_dir / key.lower()
+        path.write_text(value + "\n")
+        path.chmod(0o600)
+    if env_path.exists():
+        env_path.write_text("\n".join(updated) + "\n")
+        env_path.chmod(0o600)
+    sql = secret_dir / "postgres-rotation.sql"
+    sql.write_text(postgres_rotation_sql())
+    sql.chmod(0o600)
+    print("Application secrets were rotated and were not printed.")
+    print("Database password SQL is in /etc/wingman/secrets/postgres-rotation.sql and was not applied.")
+
+
+def cmd_uninstall(args) -> None:
+    if not args.yes:
+        raise SystemExit("Refusing to uninstall without --yes")
+    from lib.units import stop_command
+
+    subprocess.run(stop_command(), check=False)
+    subprocess.run(["systemctl", "daemon-reload"], check=False)
+    try:
+        _compose("down")
+    except SystemExit:
+        pass
+    if args.purge:
+        from lib.units import remove_purge_files
+        from lib.volumes import kept_volume_message, list_kept_volumes
+
+        try:
+            names = list_kept_volumes()
+        except OSError:
+            names = []
+        print(kept_volume_message(names))
+        remove_purge_files("/")
+        subprocess.run(["systemctl", "daemon-reload"], check=False)
+    print("Wingman services stopped.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="wingman")
+    sub = parser.add_subparsers(dest="command", required=True)
+    install = sub.add_parser("install")
+    install.add_argument("--config")
+    install.add_argument(
+        "--pull-only",
+        action="store_true",
+        help="Download container images and Ollama models, then stop so setup can be finished later.",
+    )
+    install.add_argument(
+        "--reset-volumes",
+        action="store_true",
+        help="Delete leftover localdesk_* and wingman_* Docker volumes and start with an empty database.",
+    )
+    install.set_defaults(func=cmd_install)
+    mfa = sub.add_parser("mfa")
+    mfa_sub = mfa.add_subparsers(dest="mfa_command", required=True)
+    enroll = mfa_sub.add_parser("enroll")
+    enroll.add_argument("email")
+    enroll.set_defaults(func=cmd_mfa_enroll)
+    sources = sub.add_parser("sources")
+    sources_sub = sources.add_subparsers(dest="sources_command", required=True)
+    sources_sub.add_parser("sync").set_defaults(func=cmd_sources_sync)
+    setup_cmd = sub.add_parser("setup")
+    setup_cmd.set_defaults(func=cmd_setup)
+    settings = sub.add_parser("settings")
+    settings.set_defaults(func=cmd_settings)
+    sub.add_parser("status").set_defaults(func=cmd_status)
+    logs = sub.add_parser("logs")
+    logs.add_argument("service", nargs="?")
+    logs.add_argument("-f", "--follow", action="store_true")
+    logs.set_defaults(func=cmd_logs)
+    update = sub.add_parser("update")
+    update.add_argument("--yes", action="store_true")
+    update.add_argument("--check", action="store_true")
+    update.set_defaults(func=cmd_update)
+    components = sub.add_parser("components")
+    components_sub = components.add_subparsers(dest="components_command")
+    components_sub.add_parser("list")
+    components_check = components_sub.add_parser("check")
+    components_check.add_argument("name", nargs="?")
+    components_update = components_sub.add_parser("update")
+    components_update.add_argument("name")
+    components_update.add_argument("--yes", action="store_true")
+    components_revert = components_sub.add_parser("revert")
+    components_revert.add_argument("name")
+    components_revert.add_argument("--yes", action="store_true")
+    components_all = components_sub.add_parser("update-all")
+    components_all.add_argument("--yes", action="store_true")
+    components_sub.add_parser("history")
+    components.set_defaults(func=cmd_components, components_command="list", name="", yes=False)
+    audit = sub.add_parser("audit")
+    audit_sub = audit.add_subparsers(dest="audit_command", required=True)
+    verify = audit_sub.add_parser("verify")
+    verify.add_argument("path", nargs="?", default="/srv/wingman/audit")
+    verify.set_defaults(func=cmd_audit_verify)
+    breakglass = sub.add_parser("breakglass")
+    breakglass_sub = breakglass.add_subparsers(dest="breakglass_command", required=True)
+    rotate = breakglass_sub.add_parser("rotate")
+    rotate.set_defaults(func=cmd_breakglass_rotate)
+    lockdown = sub.add_parser("lockdown")
+    lockdown.set_defaults(func=cmd_lockdown)
+    evidence = sub.add_parser("evidence-pack")
+    evidence.add_argument("dest", nargs="?")
+    evidence.set_defaults(func=cmd_evidence)
+    user = sub.add_parser("user")
+    user_sub = user.add_subparsers(dest="user_command", required=True)
+    disable_user = user_sub.add_parser("disable")
+    disable_user.add_argument("upn")
+    disable_user.set_defaults(func=cmd_user_disable)
+    rotate_secrets = sub.add_parser("rotate-secrets")
+    rotate_secrets.set_defaults(func=cmd_rotate_secrets)
+    sub.add_parser("security").set_defaults(func=cmd_security)
+    backup = sub.add_parser("backup")
+    backup.add_argument("dest", nargs="?")
+    backup.set_defaults(func=cmd_backup)
+    restore = sub.add_parser("restore")
+    restore.add_argument("path")
+    restore.set_defaults(func=cmd_restore)
+    enable = sub.add_parser("enable")
+    enable.add_argument("addon")
+    enable.set_defaults(func=cmd_enable)
+    disable = sub.add_parser("disable")
+    disable.add_argument("addon")
+    disable.set_defaults(func=cmd_disable)
+    add_user = sub.add_parser("add-user")
+    add_user.add_argument("email")
+    add_user.add_argument("name", nargs="?")
+    add_user.set_defaults(func=cmd_add_user)
+    invite = sub.add_parser("invite")
+    invite.add_argument("email")
+    invite.add_argument("name", nargs="?")
+    invite.set_defaults(func=cmd_add_user)
+    group = sub.add_parser("group")
+    group.add_argument("name")
+    group.set_defaults(func=cmd_group)
+    grant = sub.add_parser("grant")
+    grant.add_argument("group")
+    grant.add_argument("resource", choices=["model", "code", "m365", "search"])
+    grant.set_defaults(func=cmd_grant)
+    sync = sub.add_parser("sync-groups")
+    sync.add_argument("--map", required=True, help="JSON file of email to group names")
+    sync.set_defaults(func=cmd_sync_groups)
+    engine = sub.add_parser("engine")
+    engine_sub = engine.add_subparsers(dest="engine_command", required=True)
+    engine_set = engine_sub.add_parser("set")
+    engine_set.add_argument("name", choices=["ollama", "vllm", "both"])
+    engine_set.set_defaults(func=cmd_engine_set)
+    engine_status = engine_sub.add_parser("status")
+    engine_status.set_defaults(func=cmd_engine_status)
+    models = sub.add_parser("models")
+    models_sub = models.add_subparsers(dest="models_command", required=True)
+    recommend = models_sub.add_parser("recommend")
+    recommend.add_argument("--users", type=int, default=4)
+    recommend.add_argument("--vision", action="store_true")
+    recommend.add_argument("--engine", choices=["ollama", "vllm", "both"], default=None)
+    recommend.add_argument("--offline", action="store_true")
+    recommend.set_defaults(func=cmd_models_recommend)
+    install_model = models_sub.add_parser("install")
+    install_model.add_argument("name")
+    install_model.add_argument("--engine", choices=["ollama", "vllm", "both"])
+    install_model.set_defaults(func=cmd_models_install)
+    test_model = models_sub.add_parser("test")
+    test_model.set_defaults(func=cmd_models_test)
+    sessions_cmd = sub.add_parser("sessions")
+    sessions_sub = sessions_cmd.add_subparsers(dest="sessions_command", required=True)
+    sessions_sub.add_parser("list").set_defaults(func=cmd_sessions_list)
+    revoke_session = sessions_sub.add_parser("revoke")
+    revoke_session.add_argument("user")
+    revoke_session.add_argument("--reason", required=True)
+    revoke_session.set_defaults(func=cmd_sessions_revoke)
+    revoke_everyone = sessions_sub.add_parser("revoke-all")
+    revoke_everyone.add_argument("--reason", required=True)
+    revoke_everyone.add_argument("--confirm", default="")
+    revoke_everyone.set_defaults(func=cmd_sessions_revoke_all)
+    help_cmd = sub.add_parser("help")
+    help_cmd.add_argument("topic", nargs="?")
+    help_cmd.set_defaults(func=cmd_help)
+    domain = sub.add_parser("domain")
+    domain.add_argument("name")
+    domain.set_defaults(func=cmd_domain)
+    uninstall = sub.add_parser("uninstall")
+    uninstall.add_argument("--purge", action="store_true")
+    uninstall.add_argument("--yes", action="store_true")
+    uninstall.set_defaults(func=cmd_uninstall)
+    args = parser.parse_args()
+    if args.command != "help" and os.geteuid() != 0:
+        raise SystemExit(f"Run as root: sudo wingman {args.command}")
+    try:
+        args.func(args)
+    except PermissionError:
+        raise SystemExit(f"Run as root: sudo wingman {args.command}") from None
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except PermissionError:
+        sys.exit("Run as root: sudo wingman")

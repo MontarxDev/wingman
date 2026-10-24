@@ -1,0 +1,320 @@
+"""Small Open WebUI client used by ingest, access setup, and tests."""
+
+from __future__ import annotations
+
+from lib.compat import env_get
+
+import json
+import mimetypes
+import os
+import time
+import uuid
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+
+def _totp_for(email: str) -> str:
+    """Authenticator code for the chat gate. Empty when this host has no secret yet."""
+    secrets = Path(env_get("WINGMAN_SECRETS", "/etc/wingman/secrets"))
+    if not secrets.exists():
+        return ""
+    admin = os.environ.get("WEBUI_ADMIN_EMAIL", "")
+    env_path = Path(env_get("WINGMAN_ENV_FILE", "/etc/wingman/env"))
+    if not admin and env_path.is_file():
+        for line in env_path.read_text().splitlines():
+            if line.startswith("WEBUI_ADMIN_EMAIL="):
+                admin = line.split("=", 1)[1].strip().strip('"').strip("'")
+    from lib.retrieval import totp_secret
+    from lib.security.controls import totp_code
+
+    secret = totp_secret(secrets, email, admin)
+    if not secret:
+        return ""
+    return totp_code(secret, int(time.time()))
+
+
+class WebUIError(RuntimeError):
+    def __init__(self, status: int, body: str, path: str):
+        super().__init__(f"{path} -> {status}: {body[:500]}")
+        self.status = status
+        self.body = body
+        self.path = path
+
+
+class WebUI:
+    def __init__(self, base_url: str, email: str, password: str, token_path: Path | None = None):
+        self.base_url = base_url.rstrip("/")
+        self.email = email
+        self.password = password
+        self.token_path = token_path
+        self.token = ""
+        self._signed_in_at = 0.0
+        if token_path is not None and token_path.is_file():
+            self.token = token_path.read_text().strip()
+
+    def _remember_token(self, token: str) -> None:
+        self.token = token
+        if self.token_path is None or not token:
+            return
+        self.token_path.parent.mkdir(parents=True, exist_ok=True)
+        self.token_path.write_text(token + "\n")
+        try:
+            os.chmod(self.token_path, 0o600)
+        except OSError:
+            pass
+
+    def _forget_token(self) -> None:
+        self.token = ""
+        if self.token_path is not None:
+            self.token_path.unlink(missing_ok=True)
+
+    def signin(self, totp: str | None = None, *, force: bool = False) -> dict:
+        now = time.time()
+        if self.token and not force:
+            return {"token": self.token}
+        if not force and self._signed_in_at and now - self._signed_in_at < 60:
+            raise WebUIError(429, "Sign-in is cooling down so Open WebUI is not rate limited.", "/api/v1/auths/signin")
+        payload = {"email": self.email, "password": self.password}
+        code = totp if totp is not None else _totp_for(self.email)
+        if code:
+            payload["totp"] = code
+        self._signed_in_at = now
+        data = self.request("POST", "/api/v1/auths/signin", payload, auth=False)
+        self._remember_token(str(data.get("token") or ""))
+        return data
+
+    def request(self, method: str, path: str, payload=None, *, auth: bool = True, ok=(200, 201), timeout: int = 120, _retry: bool = False):
+        body = None if payload is None else json.dumps(payload).encode()
+        headers = {"Accept": "application/json"}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        if auth:
+            if not self.token:
+                self.signin()
+            headers["Authorization"] = f"Bearer {self.token}"
+        request = urllib.request.Request(self.base_url + path, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read().decode()
+                status = response.status
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode()
+            status = exc.code
+        if status == 401 and auth and not _retry:
+            self._forget_token()
+            self.signin(force=True)
+            return self.request(method, path, payload, auth=auth, ok=ok, timeout=timeout, _retry=True)
+        if status not in ok:
+            raise WebUIError(status, raw, path)
+        if not raw:
+            return {}
+        return json.loads(raw)
+
+    def upload_file(self, path: Path, display_name: str | None = None) -> dict:
+        if not self.token:
+            self.signin()
+        filename = citation_filename(display_name or path.name)
+        body, content_type = encode_upload(path, filename)
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": content_type,
+            "Accept": "application/json",
+        }
+        # Process in this request so Docling stores the citation name, not a later rename.
+        request = urllib.request.Request(
+            self.base_url + "/api/v1/files/?process=true&process_in_background=false",
+            data=body,
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=600) as response:
+                raw = response.read().decode()
+                status = response.status
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode()
+            status = exc.code
+        if status not in (200, 201):
+            raise WebUIError(status, raw, "/api/v1/files/")
+        uploaded = json.loads(raw)
+        file_id = _uploaded_id(uploaded)
+        if file_id:
+            self.request("POST", f"/api/v1/files/{file_id}/rename", {"filename": filename})
+        return uploaded
+
+
+def citation_filename(relative: str) -> str:
+    """File name only. The group folder is not the label a person sees."""
+    parts = [part for part in Path(str(relative).replace(" / ", "/")).parts if part not in {"", ".", ".."}]
+    name = parts[-1] if parts else Path(str(relative)).name
+    return name.replace('"', "'").replace("\r", " ").replace("\n", " ").strip()
+
+
+def _user_rows(payload) -> list:
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict):
+        for key in ("users", "items", "data"):
+            rows = payload.get(key)
+            if isinstance(rows, list):
+                return [item for item in rows if isinstance(item, dict)]
+    return []
+
+
+def bcrypt_hash(password: str) -> str:
+    """bcrypt hash for Open WebUI and oauth2-proxy. The plaintext is not returned."""
+    import crypt
+
+    if not hasattr(crypt, "METHOD_BLOWFISH"):
+        raise RuntimeError("This system cannot hash a bcrypt password.")
+    hashed = crypt.crypt(password, crypt.mksalt(crypt.METHOD_BLOWFISH))
+    if not str(hashed).startswith("$2"):
+        raise RuntimeError("The admin gate needs a bcrypt password hash.")
+    if password and password == hashed:
+        raise RuntimeError("Refusing to store the admin password.")
+    return hashed
+
+
+def admin_password_update(email: str, password: str) -> tuple[list[str], str]:
+    """psql argv and stdin that set the Open WebUI auth hash.
+
+    The plaintext password is not an argument and is not in the script.
+    The hash travels as a psql variable, which is substituted only because the
+    statement is read from stdin.
+    """
+    from lib.security.chats import psql_script
+
+    hashed = bcrypt_hash(password)
+    argv, script = psql_script(
+        "UPDATE auth SET password = :'wingman_hash' WHERE lower(email) = lower(:'wingman_email')",
+        {"wingman_hash": hashed, "wingman_email": email},
+    )
+    if password and (password in argv or password in script):
+        raise RuntimeError("The admin password was not passed to the database.")
+    return argv, script
+
+
+def push_user_password(client, email: str, password: str) -> str:
+    """Set an existing chat password with the user update API. Add only a new account."""
+    address = email.strip().lower()
+    try:
+        payload = client.request("GET", "/api/v1/users/all")
+    except WebUIError:
+        payload = client.request("GET", "/api/v1/users/")
+    match = None
+    for row in _user_rows(payload):
+        if str(row.get("email") or "").strip().lower() == address:
+            match = row
+            break
+    if match and match.get("id"):
+        client.request(
+            "POST",
+            f"/api/v1/users/{match['id']}/update",
+            {
+                "role": match.get("role") or "user",
+                "name": match.get("name") or address.split("@", 1)[0],
+                "email": match.get("email") or address,
+                "profile_image_url": match.get("profile_image_url") or "/user.png",
+                "password": password,
+            },
+        )
+    else:
+        client.request(
+            "POST",
+            "/api/v1/auths/add",
+            {"name": address.split("@", 1)[0], "email": address, "password": password, "role": "user"},
+        )
+    return "The chat service accepted a new local password."
+
+
+def encode_upload(path: Path, filename: str) -> tuple[bytes, str]:
+    boundary = uuid.uuid4().hex
+    mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    metadata = json.dumps({"name": filename}, separators=(",", ":")).encode()
+    content = path.read_bytes()
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f"Content-Type: {mime}\r\n\r\n"
+    ).encode() + content + (
+        f"\r\n--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="metadata"\r\n'
+        f"Content-Type: application/json\r\n\r\n"
+    ).encode() + metadata + f"\r\n--{boundary}--\r\n".encode()
+    return body, f"multipart/form-data; boundary={boundary}"
+
+
+def _uploaded_id(payload: dict) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    if payload.get("id"):
+        return str(payload["id"])
+    nested = payload.get("file")
+    if isinstance(nested, dict) and nested.get("id"):
+        return str(nested["id"])
+    data = payload.get("data")
+    if isinstance(data, dict) and data.get("id"):
+        return str(data["id"])
+    return ""
+
+
+def knowledge_counts_from_files(files: dict) -> list[dict]:
+    counts: dict[str, int] = {}
+    for key in files:
+        group = str(key).split("/", 1)[0] or "files"
+        counts[group] = counts.get(group, 0) + 1
+    return [{"name": name, "indexed": counts[name]} for name in sorted(counts)]
+
+
+def _webui_port_open(host: str = "127.0.0.1", port: int = 80) -> bool:
+    import socket
+
+    try:
+        with socket.create_connection((host, port), timeout=0.2):
+            return True
+    except OSError:
+        return False
+
+
+def knowledge_status(env: dict, state: Path) -> tuple[list[dict], str]:
+    """Indexed file counts per knowledge base. Open WebUI when it answers, else the drop-folder index."""
+    disk_files: dict = {}
+    index_path = state / "ingest" / "ingested.json"
+    if index_path.exists():
+        try:
+            disk_files = json.loads(index_path.read_text()).get("files") or {}
+        except json.JSONDecodeError:
+            disk_files = {}
+    disk_rows = knowledge_counts_from_files(disk_files)
+    web_rows = None
+    if _webui_port_open() and env.get("WEBUI_ADMIN_EMAIL") and env.get("WEBUI_ADMIN_PASSWORD"):
+        try:
+            client = WebUI("http://127.0.0.1", env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+            listing = client.request("GET", "/api/v1/knowledge/", timeout=8)
+            items = listing.get("items", listing if isinstance(listing, list) else [])
+            rows = []
+            for item in items:
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                detail = client.request("GET", f"/api/v1/knowledge/{item['id']}", timeout=8)
+                files = detail.get("files") or []
+                rows.append({"name": str(item.get("name") or item["id"]), "indexed": len(files)})
+            web_rows = rows
+        except (WebUIError, OSError, KeyError, TypeError, json.JSONDecodeError, TimeoutError):
+            web_rows = None
+    disk_total = sum(row["indexed"] for row in disk_rows)
+    web_total = sum(row["indexed"] for row in web_rows) if web_rows is not None else -1
+    if web_rows is None or (web_total == 0 and disk_total > 0):
+        return disk_rows, "drop-folder index"
+    return web_rows, "Open WebUI"
+
+
+def knowledge_status_lines(env: dict, state: Path) -> list[str]:
+    rows, source = knowledge_status(env, state)
+    if not rows:
+        return ["Knowledge bases: none indexed yet."]
+    lines = [f"Knowledge bases ({source}):"]
+    for row in rows:
+        lines.append(f"  {row['name']}: {row['indexed']} indexed")
+    return lines

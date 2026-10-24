@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wingman admin</title>
+  <link rel="icon" href="/admin/favicon">
+  <link rel="manifest" href="/admin/manifest.webmanifest">
+  <link rel="stylesheet" href="/admin/app.css">
+  <link rel="stylesheet" id="brand-css" href="/admin/brand.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <section id="login">
+    <img id="login-logo" alt="" hidden>
+    <h1 id="login-title">Wingman admin</h1>
+    <p id="login-message" class="lede" hidden></p>
+    <p class="lede">Sign in with your work email, password, and the code from your authenticator. This console is for Wingman admins, auditors, and helpdesk. The code is required every time.</p>
+    <form id="login-form">
+      <label for="upn">Work email</label>
+      <input id="upn" name="upn" type="email" autocomplete="username" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <label for="totp">Authenticator code</label>
+      <input id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" required>
+      <div class="actions">
+        <button type="submit">Sign in</button>
+      </div>
+    </form>
+    <p id="login-error" class="banner bad" role="alert" hidden></p>
+    <p id="login-footer" class="note"></p>
+  </section>
+
+  <div id="app" hidden>
+    <div class="frame">
+    <aside class="sidebar">
+      <p class="brand"><img id="nav-logo" alt="" hidden> <span id="nav-brand">Wingman</span> <span>Admin</span></p>
+      <nav aria-label="Admin pages">
+        <button type="button" data-page="overview">Overview</button>
+        <button type="button" data-page="antivirus">Antivirus</button>
+        <button type="button" data-page="audit">Audit log</button>
+        <button type="button" data-page="access">Users and access</button>
+        <button type="button" data-page="skills">Skills</button>
+        <button type="button" data-page="connections">Connections</button>
+        <button type="button" data-page="copilot">Office and meetings</button>
+        <button type="button" data-page="branding">Branding</button>
+        <button type="button" data-page="models">Models and engine</button>
+        <button type="button" data-page="sources">Knowledge sources</button>
+        <button type="button" data-page="documents">Documents</button>
+        <button type="button" data-page="updates">Updates & Components</button>
+        <button type="button" data-page="backups">Backups</button>
+        <button type="button" data-page="security">Security</button>
+        <button type="button" data-page="alerts">Alerts</button>
+        <button type="button" data-page="settings">Settings</button>
+        <button type="button" data-page="compliance">Compliance</button>
+        <button type="button" data-page="logs">Logs</button>
+      </nav>
+      <button type="button" id="theme-toggle" class="secondary">Dark theme</button>
+    </aside>
+    <div class="main-col">
+    <header class="topbar">
+      <div>
+        <h1 id="app-title">Wingman admin</h1>
+        <p class="lede">Health, documents, and the settings that keep this server private.</p>
+      </div>
+      <div class="who">
+        <p id="who" class="note"></p>
+        <label for="reauth-code">Authenticator code for a sensitive action</label>
+        <input id="reauth-code" inputmode="numeric" autocomplete="one-time-code">
+        <button type="button" class="secondary" id="logout">Sign out</button>
+      </div>
+    </header>
+    <main class="shell" id="main">
+      <p id="page-state" class="page-state" role="status" hidden></p>
+      <p id="status" class="banner" role="status" hidden></p>
+
+      <section id="page-overview" data-page-panel="overview">
+        <h2 data-help="overview">Overview</h2>
+        <p class="note">Whether each part is running, how busy the computer is, and which alerts need a person.</p>
+        <div class="actions"><button type="button" id="refresh-health">Refresh</button></div>
+        <div id="services" class="card"></div>
+        <p id="code-runner-health" class="note"></p>
+        <div id="meters" class="grid"></div>
+        <div id="alerts"></div>
+      </section>
+
+      <section id="page-antivirus" data-page-panel="antivirus" hidden>
+        <h2>Antivirus</h2>
+        <p id="av-status" class="note"></p>
+        <div class="actions">
+          <button type="button" id="av-update" data-help="av-update">Update signatures now</button>
+          <button type="button" id="av-eicar" class="secondary" data-help="av-eicar">Run the EICAR self-test</button>
+        </div>
+        <h3>Quarantine</h3>
+        <div id="quarantine"></div>
+        <h3>Recent scan events</h3>
+        <div id="av-history"></div>
+      </section>
+
+      <section id="page-audit" data-page-panel="audit" hidden>
+        <h2 data-help="audit-search">Audit log</h2>
+        <div class="row">
+          <div>
+            <label for="audit-user">Person</label>
+            <input id="audit-user" type="text">
+          </div>
+          <div>
+            <label for="audit-action">Action</label>
+            <input id="audit-action" type="text" placeholder="for example av.detected">
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="audit-document">Document</label>
+            <input id="audit-document" type="text">
+          </div>
+          <div class="row">
+            <div>
+              <label for="audit-start">From</label>
+              <input id="audit-start" type="date">
+            </div>
+            <div>
+              <label for="audit-end">To</label>
+              <input id="audit-end" type="date">
+            </div>
+          </div>
+        </div>
+        <div class="actions">
+          <button type="button" id="audit-search">Search</button>
+          <button type="button" class="secondary" id="audit-who" data-help="audit-who">Who accessed this</button>
+          <button type="button" class="secondary" id="audit-csv" data-help="audit-csv">Download CSV</button>
+          <button type="button" class="secondary" id="audit-verify" data-help="audit-verify">Check the log chain</button>
+        </div>
+        <div id="audit-results"></div>
+      </section>
+
+      <section id="page-access" data-page-panel="access" hidden>
+        <h2 data-help="access-save">Users and access</h2>
+        <p class="note">Map a directory group to a document collection. People outside the allowed groups see nothing from that collection.</p>
+        <div id="access-current"></div>
+        <div class="row">
+          <div>
+            <label for="collection">Collection</label>
+            <input id="collection" type="text">
+          </div>
+          <div>
+            <label for="allow-groups">Groups who can use it</label>
+            <input id="allow-groups" type="text" placeholder="Admissions, Finance">
+          </div>
+        </div>
+        <label for="deny-groups">Groups who are blocked even if they are also allowed</label>
+        <input id="deny-groups" type="text">
+        <div class="actions">
+          <button type="button" id="access-add" class="secondary">Add to the map</button>
+          <button type="button" id="access-save" data-help="access-save">Save the map</button>
+        </div>
+        <h3 data-help="access-check">What can this person see?</h3>
+        <label for="check-upn">Work email</label>
+        <input id="check-upn" type="email">
+        <div class="actions"><button type="button" id="access-check" class="secondary">Check</button></div>
+        <div id="access-result"></div>
+        <h3>Directory and sessions</h3>
+        <div class="actions">
+          <button type="button" id="access-sync" class="secondary" data-help="access-sync">Re-check directory membership</button>
+        </div>
+        <label for="disable-upn">Disable this person</label>
+        <input id="disable-upn" type="email">
+        <div class="actions"><button type="button" id="access-disable" class="danger" data-help="access-disable">Disable</button></div>
+        <h3>Password and authenticator</h3>
+        <p class="note">An administrator can reset a local password and the Wingman authenticator. LDAP is changed only when the directory permits it. An Entra account is reset in the Entra admin center. The one-time secret is shown on this page and is not written to the audit log.</p>
+        <label for="reset-email">Work email</label>
+        <input id="reset-email" type="email" autocomplete="off">
+        <div class="actions"><button type="button" id="account-reset" class="danger" data-help="account-reset">Reset password and authenticator</button></div>
+        <div id="reset-result"></div>
+        <h3>Chat sessions</h3>
+        <p class="note">Sign out ends every chat session for that person. The next request, including a new chat connection, is refused. A socket this gate does not hold is not torn down from here. Disable blocks sign-in on this server until you enable them. It does not change Active Directory or Entra.</p>
+        <label for="chat-reason">Reason</label>
+        <input id="chat-reason" type="text">
+        <div class="actions">
+          <button type="button" id="signout-all" class="danger" data-help="chat-signout-all">Sign out everyone</button>
+        </div>
+        <div id="chat-sessions"></div>
+        <fieldset>
+          <legend>Workday sign-in</legend>
+          <label class="check"><input type="radio" name="session-hours" value="8" data-help="session-8" checked> 8 hours</label>
+          <label class="check"><input type="radio" name="session-hours" value="10" data-help="session-10"> 10 hours</label>
+          <label class="check"><input type="radio" name="session-hours" value="12" data-help="session-12"> 12 hours</label>
+        </fieldset>
+        <fieldset>
+          <legend>Idle timeout</legend>
+          <label class="check"><input type="radio" name="idle-minutes" value="30" data-help="idle-30"> 30 minutes</label>
+          <label class="check"><input type="radio" name="idle-minutes" value="60" data-help="idle-60" checked> 60 minutes</label>
+          <label class="check"><input type="radio" name="idle-minutes" value="120" data-help="idle-120"> 120 minutes</label>
+        </fieldset>
+        <fieldset>
+          <legend>Directory grace</legend>
+          <label class="check"><input type="radio" name="grace-minutes" value="5" data-help="grace-5"> 5 minutes</label>
+          <label class="check"><input type="radio" name="grace-minutes" value="15" data-help="grace-15" checked> 15 minutes</label>
+          <label class="check"><input type="radio" name="grace-minutes" value="30" data-help="grace-30"> 30 minutes</label>
+        </fieldset>
+        <div class="actions"><button type="button" id="session-save" data-help="session-save">Save session limits</button></div>
+        <div id="sessions"></div>
+      </section>
+
+      <section id="page-skills" data-page-panel="skills" hidden>
+        <h2>Skills</h2>
+        <p class="note">A skill is an instruction a person wrote for the assistant. It is private until they submit it. SkillSpector scans it offline before anyone can approve it. A high or malicious result is blocked. A medium result needs an administrator. A group share of a low result needs you or a team lead you named for that group. An organization-wide skill, and any skill that uses tools, the code runner, web search, a connector, or an outside address, still needs an administrator. A skill never opens a file or a group the reader cannot already use.</p>
+        <h3 data-help="skillspector-policy">Scanner</h3>
+        <p id="skillspector-pin" class="note"></p>
+        <label for="skillspector-block">Block at</label>
+        <select id="skillspector-block" data-help="skillspector-policy">
+          <option value="high">High and malicious</option>
+          <option value="critical">Critical only</option>
+          <option value="medium">Medium and above</option>
+        </select>
+        <label class="check" data-help="skillspector-review">
+          <input id="skillspector-llm" type="checkbox">
+          Allow a deeper review on this server's model
+        </label>
+        <div class="actions">
+          <button type="button" id="skillspector-save" data-help="skillspector-policy">Save scanner policy</button>
+          <button type="button" id="skillspector-update" data-help="skillspector-update">Approve scanner update and rescan</button>
+        </div>
+        <h3 data-help="skills-pending">Waiting for approval</h3>
+        <div id="skills-pending"></div>
+        <h3 data-help="skills-library">Shared library</h3>
+        <div id="skills-library"></div>
+        <h3 data-help="skills-notices">Who was told</h3>
+        <div id="skills-notices"></div>
+        <h3 data-help="skills-approvers">Team leads who can approve a group</h3>
+        <div id="skills-approver-list"></div>
+        <label for="skill-approver-group">Group</label>
+        <input id="skill-approver-group" type="text">
+        <label for="skill-approver-emails">Email addresses, separated by commas</label>
+        <input id="skill-approver-emails" type="text">
+        <label for="skill-reason">Reason for a rejection, a change request, or a revoke</label>
+        <input id="skill-reason" type="text">
+        <div class="actions">
+          <button type="button" id="skill-approvers-save" data-help="skills-approvers-save">Save approvers</button>
+        </div>
+      </section>
+      <section id="page-connections" data-page-panel="connections" hidden>
+        <h2>Connections</h2>
+        <p data-help="connections-catalog">Approved apps only. Each person connects their own account. This page does not call the app.</p>
+        <div id="connections-catalog"></div>
+        <h3>Connect an account</h3>
+        <label>App
+          <select id="connection-product" data-help="connections-save"></select>
+        </label>
+        <label>Salesforce address
+          <input id="connection-org" type="text" autocomplete="off">
+        </label>
+        <label>Access token
+          <input id="connection-token" type="password" autocomplete="off">
+        </label>
+        <label>Groups that may see it
+          <input id="connection-groups" type="text" value="staff">
+        </label>
+        <label data-help="connections-write">
+          <input id="connection-write" type="checkbox">
+          Allow this connection to change data
+        </label>
+        <button type="button" id="connection-save">Save connection</button>
+        <h3 data-help="connections-approve">Connected accounts</h3>
+        <p class="note" data-help="connections-disconnect">The scanner result is attached before this list is shown.</p>
+        <div id="connections-list"></div>
+      </section>
+      <section id="page-copilot" data-page-panel="copilot" hidden>
+        <h2 data-help="copilot-save">Office, meetings, mail, and spreadsheets</h2>
+        <p class="note">These stay off until you enable them for a directory group. Files stay on this server. Mail is never sent.</p>
+        <p id="copilot-state" class="note"></p>
+        <label for="copilot-group">Directory group</label>
+        <input id="copilot-group" type="text" value="staff">
+        <label class="check" data-help="copilot-office"><input id="copilot-office" type="checkbox"> Office files (Word, Excel, PowerPoint, PDF)</label>
+        <label class="check" data-help="copilot-meetings"><input id="copilot-meetings" type="checkbox"> Meeting notes</label>
+        <label class="check" data-help="copilot-mail"><input id="copilot-mail" type="checkbox"> Mailbox help for each person's own account</label>
+        <label class="check" data-help="copilot-drafts"><input id="copilot-drafts" type="checkbox"> Save Outlook drafts. Mail.ReadWrite is only for drafts. Mail is never sent.</label>
+        <label class="check" data-help="copilot-analysis"><input id="copilot-analysis" type="checkbox"> Spreadsheet questions</label>
+        <button type="button" id="copilot-save">Save for this group</button>
+        <h3 data-help="copilot-template">Company template</h3>
+        <label for="copilot-template-kind">Template type</label>
+        <select id="copilot-template-kind">
+          <option value="docx">Word</option>
+          <option value="xlsx">Excel</option>
+          <option value="pptx">PowerPoint</option>
+        </select>
+        <label for="copilot-template-file">Template file</label>
+        <input id="copilot-template-file" type="file">
+        <button type="button" id="copilot-template-save">Upload template</button>
+      </section>
+      <section id="page-branding" data-page-panel="branding" hidden>
+        <h2 data-help="branding-save">Branding</h2>
+        <p id="branding-state" class="note"></p>
+        <label for="brand-org">Organization name</label>
+        <input id="brand-org" type="text" autocomplete="organization">
+        <label for="brand-assistant">Assistant name</label>
+        <input id="brand-assistant" type="text" value="Wingman">
+        <label for="brand-accent" data-help="branding-colors">Accent color</label>
+        <input id="brand-accent" type="text" value="#1d4ed8" spellcheck="false">
+        <label for="brand-primary">Primary color</label>
+        <input id="brand-primary" type="text" value="#1e3a8a" spellcheck="false">
+        <label for="brand-signin" data-help="branding-message">Sign-in message</label>
+        <textarea id="brand-signin" rows="2"></textarea>
+        <label for="brand-welcome">Welcome text</label>
+        <textarea id="brand-welcome" rows="2"></textarea>
+        <label for="brand-support" data-help="branding-footer">Support contact</label>
+        <input id="brand-support" type="text" autocomplete="off">
+        <label for="brand-footer">Footer and legal text</label>
+        <textarea id="brand-footer" rows="2"></textarea>
+        <label for="brand-logo-light" data-help="branding-logo">Light logo (PNG or SVG)</label>
+        <input id="brand-logo-light" type="file" accept=".png,.svg,image/png,image/svg+xml">
+        <label for="brand-logo-dark">Dark logo (PNG or SVG)</label>
+        <input id="brand-logo-dark" type="file" accept=".png,.svg,image/png,image/svg+xml">
+        <label for="brand-favicon">Favicon (PNG or SVG)</label>
+        <input id="brand-favicon" type="file" accept=".png,.svg,image/png,image/svg+xml">
+        <fieldset data-help="branding-exception">
+          <legend>Chat product name</legend>
+          <label class="check"><input type="radio" name="brand-exception" value="" checked> Keep the Open WebUI name and logo</label>
+          <label class="check"><input type="radio" name="brand-exception" value="under_50"> Attest that end users will not exceed 50 in any 30 days</label>
+          <label class="check"><input type="radio" name="brand-exception" value="written_permission"> Prior written permission from the copyright holder</label>
+          <label class="check"><input type="radio" name="brand-exception" value="enterprise"> Enterprise license that allows this change</label>
+        </fieldset>
+        <label for="brand-reference">Attestation or license reference</label>
+        <textarea id="brand-reference" rows="2"></textarea>
+        <button type="button" id="branding-save">Save branding</button>
+        <p id="brand-footer-live" class="note"></p>
+      </section>
+      <section id="page-models" data-page-panel="models" hidden>
+        <h2>Models and engine</h2>
+        <p id="engine-now" class="note"></p>
+        <fieldset>
+          <legend>Chat engine</legend>
+          <label class="check"><input type="radio" name="engine" value="ollama" data-help="ollama"> Ollama</label>
+          <label class="check"><input type="radio" name="engine" value="vllm" data-help="vllm"> vLLM</label>
+          <label class="check"><input type="radio" name="engine" value="both" data-help="both"> Both</label>
+        </fieldset>
+        <div class="actions"><button type="button" id="engine-set">Use this engine</button></div>
+        <div class="actions">
+          <button type="button" id="model-recommend" class="secondary" data-help="model-recommend">Recommend a model</button>
+          <button type="button" id="model-test" class="secondary" data-help="model-test">Record a capability test</button>
+        </div>
+        <pre id="model-report" hidden></pre>
+        <label for="model-name">Catalog model</label>
+        <select id="model-name"></select>
+        <div class="actions">
+          <button type="button" id="model-install" data-help="model-install">Install</button>
+          <button type="button" id="model-remove" class="danger" data-help="model-remove">Remove</button>
+        </div>
+        <div id="gpu"></div>
+      </section>
+
+      <section id="page-sources" data-page-panel="sources" hidden>
+        <h2 data-help="sources">Knowledge sources</h2>
+        <p class="note">Add a place the assistant is allowed to read. Wingman copies matching files in and scans them. It does not change or delete the original.</p>
+        <div id="sources-list"></div>
+        <h3>Add or edit a source</h3>
+        <input id="source-id" type="hidden">
+        <label for="source-name">Name</label>
+        <input id="source-name" type="text" autocomplete="off">
+        <label for="source-type">Kind of location</label>
+        <select id="source-type">
+          <option value="local">Folder on this server</option>
+          <option value="smb">Windows share (SMB)</option>
+          <option value="nfs">NFS export</option>
+          <option value="sharepoint">SharePoint library</option>
+          <option value="onedrive">OneDrive (work or school)</option>
+          <option value="webdav">WebDAV or Nextcloud</option>
+          <option value="s3">S3-compatible bucket</option>
+          <option value="gdrive">Google Drive (optional)</option>
+        </select>
+        <div data-help="source-local" id="help-source-local"></div>
+        <div data-help="source-smb" id="help-source-smb"></div>
+        <div data-help="source-nfs" id="help-source-nfs"></div>
+        <div data-help="source-sharepoint" id="help-source-sharepoint"></div>
+        <div data-help="source-onedrive" id="help-source-onedrive"></div>
+        <div data-help="source-webdav" id="help-source-webdav"></div>
+        <div data-help="source-s3" id="help-source-s3"></div>
+        <div data-help="source-gdrive" id="help-source-gdrive"></div>
+        <label for="source-interval">How often to look for new files</label>
+        <select id="source-interval">
+          <option value="0">Only when I click Reindex</option>
+          <option value="15">Every 15 minutes</option>
+          <option value="60" selected>Hourly</option>
+          <option value="360">Every 6 hours</option>
+          <option value="1440">Daily</option>
+        </select>
+        <div id="source-local-fields">
+          <label for="source-path">Folder on this server</label>
+          <input id="source-path" type="text" placeholder="/srv/files/handbooks">
+        </div>
+        <div id="source-host-fields" hidden>
+          <label for="source-host">Server</label>
+          <input id="source-host" type="text" autocomplete="off">
+        </div>
+        <div id="source-share-fields" hidden>
+          <label for="source-share">Share name</label>
+          <input id="source-share" type="text" autocomplete="off">
+        </div>
+        <div id="source-export-fields" hidden>
+          <label for="source-export">NFS export</label>
+          <input id="source-export" type="text" placeholder="/export/staff">
+        </div>
+        <div id="source-url-fields" hidden>
+          <label for="source-url">https address</label>
+          <input id="source-url" type="url" placeholder="https://cloud.example.edu/remote.php/dav/files/service/">
+        </div>
+        <div id="source-site-fields" hidden>
+          <label for="source-site">SharePoint site</label>
+          <input id="source-site" type="text" placeholder="contoso.sharepoint.com:/sites/Finance">
+          <label for="source-library">Document library</label>
+          <input id="source-library" type="text" value="Documents">
+        </div>
+        <div id="source-user-fields" hidden>
+          <label for="source-user">Work account</label>
+          <input id="source-user" type="email" placeholder="files@contoso.com">
+        </div>
+        <div id="source-bucket-fields" hidden>
+          <label for="source-endpoint">Endpoint</label>
+          <input id="source-endpoint" type="url" placeholder="https://s3.example.edu">
+          <label for="source-bucket">Bucket</label>
+          <input id="source-bucket" type="text">
+          <label for="source-prefix">Prefix</label>
+          <input id="source-prefix" type="text">
+          <label for="source-region">Region</label>
+          <input id="source-region" type="text" value="us-east-1">
+        </div>
+        <div id="source-folder-fields" hidden>
+          <label for="source-folder">Google Drive folder id</label>
+          <input id="source-folder" type="text">
+        </div>
+        <div id="source-login-fields" hidden>
+          <label for="source-username">Username</label>
+          <input id="source-username" type="text" autocomplete="off">
+          <label for="source-password">Password</label>
+          <input id="source-password" type="password" autocomplete="new-password">
+          <label for="source-domain">Domain (SMB, optional)</label>
+          <input id="source-domain" type="text" autocomplete="off">
+        </div>
+        <div id="source-graph-fields" hidden>
+          <label for="source-tenant">Tenant id</label>
+          <input id="source-tenant" type="text" autocomplete="off">
+          <label for="source-client">Application client id</label>
+          <input id="source-client" type="text" autocomplete="off">
+          <label for="source-client-secret">Client secret</label>
+          <input id="source-client-secret" type="password" autocomplete="new-password">
+        </div>
+        <div id="source-s3-secret-fields" hidden>
+          <label for="source-access-key">Access key</label>
+          <input id="source-access-key" type="text" autocomplete="off">
+          <label for="source-secret-key">Secret key</label>
+          <input id="source-secret-key" type="password" autocomplete="new-password">
+        </div>
+        <div id="source-gdrive-secret-fields" hidden>
+          <label for="source-client-email">Service account email</label>
+          <input id="source-client-email" type="email" autocomplete="off">
+          <label for="source-private-key">Private key</label>
+          <textarea id="source-private-key" autocomplete="off"></textarea>
+        </div>
+        <label for="source-include">Only these names (optional, comma separated)</label>
+        <input id="source-include" type="text" placeholder="*.pdf, handbook*">
+        <label for="source-exclude">Skip these names</label>
+        <input id="source-exclude" type="text" placeholder="~$*">
+        <label for="source-file-types">File types</label>
+        <input id="source-file-types" type="text" value="pdf, docx, xlsx, pptx, txt, md, csv">
+        <label for="source-groups">Directory groups who may ask about these files</label>
+        <input id="source-groups" type="text" placeholder="Finance, Staff">
+        <div class="actions">
+          <button type="button" id="source-test" class="secondary">Test connection</button>
+          <button type="button" id="source-save">Save source</button>
+          <button type="button" id="source-pause" class="secondary">Pause</button>
+          <button type="button" id="source-reindex" class="secondary">Reindex</button>
+          <button type="button" id="source-remove" class="danger">Remove</button>
+        </div>
+        <p id="source-message" class="note"></p>
+      </section>
+
+      <section id="page-documents" data-page-panel="documents" hidden>
+        <h2>Documents</h2>
+        <p class="note">Indexed files per knowledge base, drop folders, and a way to send one file through again.</p>
+        <div id="folders"></div>
+        <label for="reindex-path" data-help="docs-reindex">File to send through again</label>
+        <input id="reindex-path" type="text" placeholder="Admissions/handbook.pdf">
+        <div class="actions"><button type="button" id="docs-reindex">Reindex this file</button></div>
+        <h3>Failures</h3>
+        <div id="doc-failures"></div>
+      </section>
+
+      <section id="page-updates" data-page-panel="updates" hidden>
+        <h2 data-help="components-update">Updates & Components</h2>
+        <p class="note" data-help="components-revert">Nothing updates by itself except ClamAV signatures. Update takes a backup and a database snapshot, checks the digest, then runs health checks and the model self-test. A failed check restores the previous pin.</p>
+        <div class="actions">
+          <button type="button" id="components-check" class="secondary" data-help="components-check">Check for updates</button>
+          <button type="button" id="components-update-all" data-help="components-update-all">Update all</button>
+        </div>
+        <div id="component-list"></div>
+        <h3>Update history</h3>
+        <div id="component-history"></div>
+        <h3>Pinned set</h3>
+        <div id="update-body"></div>
+        <div class="actions"><button type="button" id="updates-apply" data-help="updates-apply">Apply pinned set</button></div>
+      </section>
+
+      <section id="page-backups" data-page-panel="backups" hidden>
+        <h2>Backups</h2>
+        <div id="backup-body"></div>
+        <div class="actions"><button type="button" id="backups-run" data-help="backups-run">Back up now</button></div>
+        <label for="snapshot">Snapshot name</label>
+        <input id="snapshot" type="text" value="latest">
+        <div class="actions"><button type="button" id="backups-restore" class="danger" data-help="backups-restore">Restore</button></div>
+      </section>
+
+      <section id="page-security" data-page-panel="security" hidden>
+        <h2 data-help="security-posture">Security</h2>
+        <div id="security-body"></div>
+      </section>
+
+      <section id="page-alerts" data-page-panel="alerts" hidden>
+        <h2 data-help="alerts-save">Alerts</h2>
+        <fieldset>
+          <legend>Where alerts go</legend>
+          <label class="check"><input type="radio" name="channel" value="dashboard" data-help="alerts-dashboard"> Dashboard</label>
+          <label class="check"><input type="radio" name="channel" value="smtp" data-help="alerts-smtp"> Email an SMTP relay</label>
+          <label class="check"><input type="radio" name="channel" value="syslog" data-help="alerts-syslog"> Syslog</label>
+        </fieldset>
+        <label for="smtp-host">Mail relay</label>
+        <input id="smtp-host" type="text" placeholder="mail.example.edu" autocomplete="off">
+        <label for="smtp-port">Port</label>
+        <input id="smtp-port" type="text" value="587" inputmode="numeric" autocomplete="off">
+        <label for="smtp-security">Encryption</label>
+        <select id="smtp-security">
+          <option value="starttls">STARTTLS</option>
+          <option value="ssl">SSL</option>
+          <option value="none">None</option>
+        </select>
+        <label class="check"><input type="checkbox" id="smtp-tls-verify" checked> Verify the mail relay certificate</label>
+        <label for="smtp-ca">Custom CA file, optional</label>
+        <input id="smtp-ca" type="text" autocomplete="off" placeholder="/etc/wingman/smtp-ca.pem">
+        <label for="smtp-from">From address</label>
+        <input id="smtp-from" type="email" autocomplete="off">
+        <label for="smtp-to">To address</label>
+        <input id="smtp-to" type="email" autocomplete="off">
+        <label for="smtp-user">Username, if the relay requires one</label>
+        <input id="smtp-user" type="text" autocomplete="off">
+        <label for="smtp-password">Password, if the relay requires one</label>
+        <input id="smtp-password" type="password" autocomplete="new-password">
+        <label for="syslog-host">Syslog host</label>
+        <input id="syslog-host" type="text" placeholder="logs.example.edu">
+        <div class="actions">
+          <button type="button" id="alerts-save">Save destinations</button>
+          <button type="button" id="alerts-test" class="secondary" data-help="alerts-test">Send a test alert</button>
+        </div>
+      </section>
+
+      <section id="page-settings" data-page-panel="settings" hidden>
+        <h2 data-help="retention-save">Retention and legal hold</h2>
+        <fieldset>
+          <legend>How long chats are kept</legend>
+          <label class="check"><input type="radio" name="chats" value="365" data-help="chats-365"> 365 days</label>
+          <label class="check"><input type="radio" name="chats" value="90" data-help="chats-90"> 90 days</label>
+          <label class="check"><input type="radio" name="chats" value="30" data-help="chats-30"> 30 days</label>
+          <label class="check"><input type="radio" name="chats" value="never" data-help="chats-never"> Keep chats</label>
+        </fieldset>
+        <fieldset>
+          <legend>Audit log</legend>
+          <label class="check"><input type="radio" name="audit-years" value="6" data-help="audit-6"> 6 years</label>
+          <label class="check"><input type="radio" name="audit-years" value="1" data-help="audit-1"> 1 year</label>
+        </fieldset>
+        <label for="audit-years-custom">Or type a number of years (at least 1)</label>
+        <input id="audit-years-custom" type="number" min="1" step="1">
+        <fieldset>
+          <legend>Prompt text in logs</legend>
+          <label class="check"><input type="radio" name="content" value="off" data-help="content-off"> Do not store prompt text</label>
+          <label class="check"><input type="radio" name="content" value="on" data-help="content-on"> Store prompt text</label>
+        </fieldset>
+        <div class="actions"><button type="button" id="retention-save">Save retention</button></div>
+        <h3 data-help="privacy-purge">Delete chats older than this window</h3>
+        <p class="note">Held people and held chats are kept. A window of never deletes nothing. A person's own deletion request is the separate erase action, which removes that person's chats even inside the window.</p>
+        <div class="actions"><button type="button" id="privacy-purge" class="danger" data-help="privacy-purge">Delete expired chats</button></div>
+        <div id="purge-result"></div>
+        <h3 data-help="hold-place">Legal hold</h3>
+        <label for="hold-target">Person, group, or collection</label>
+        <input id="hold-target" type="text">
+        <label for="hold-reason">Reason</label>
+        <input id="hold-reason" type="text">
+        <div class="actions">
+          <button type="button" id="hold-place">Place a hold</button>
+          <button type="button" id="hold-release" class="danger" data-help="hold-release">Release the hold</button>
+        </div>
+        <div id="holds"></div>
+      </section>
+
+      <section id="page-compliance" data-page-panel="compliance" hidden>
+        <h2 data-help="evidence-build">Compliance evidence</h2>
+        <p class="note">Build one zip of the policies, the version lock, and the control checklist that is actually on this server.</p>
+        <div class="actions"><button type="button" id="evidence-build">Generate the evidence pack</button></div>
+        <p id="evidence-result" class="note"></p>
+      </section>
+
+      <section id="page-logs" data-page-panel="logs" hidden>
+        <h2 data-help="logs-tail">Logs</h2>
+        <label for="log-service">Service</label>
+        <select id="log-service">
+          <option>caddy</option>
+          <option>open-webui</option>
+          <option>db</option>
+          <option>ollama</option>
+          <option>vllm</option>
+          <option>docling</option>
+          <option>ingest</option>
+          <option>admin</option>
+        </select>
+        <div class="actions"><button type="button" id="logs-tail">Show the latest lines</button></div>
+        <pre id="log-text">Choose a service.</pre>
+      </section>
+    </main>
+    </div>
+    </div>
+  </div>
+
+  <dialog id="confirm">
+    <h2 id="confirm-title">Confirm</h2>
+    <p id="confirm-text"></p>
+    <p>Use the authenticator code in the top bar. A sensitive action is refused without a current code.</p>
+    <label for="confirm-input">Type it here</label>
+    <input id="confirm-input" type="text" autocomplete="off">
+    <div class="actions">
+      <button type="button" class="secondary" id="confirm-cancel">Cancel</button>
+      <button type="button" id="confirm-ok" disabled>Confirm</button>
+    </div>
+  </dialog>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

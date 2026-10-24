@@ -1,0 +1,1093 @@
+"""HTTP gate in front of Open WebUI.
+
+Every browser and API call lands here. Password sign-in needs an authenticator
+code. Microsoft sign-in needs an MFA claim. Retrieval answers are filtered
+again before they leave, including chunks Open WebUI already assembled.
+"""
+
+from __future__ import annotations
+
+from lib.compat import env_get
+
+import json
+import os
+import time
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from lib.retrieval import (
+    Catalog,
+    annotate_citations,
+    filter_chat_body,
+    group_names,
+    jwt_payload,
+    load_policy,
+    scrub_payload,
+    sso_mfa_ok,
+    totp_secret,
+)
+from lib.security.controls import totp_code
+from lib.reuse import dlp_labels
+from lib.copilot import CopilotError
+from lib.copilot import analyze as analyze_sheet
+from lib.copilot import create_meeting, create_office, mail_help, open_download, status_for
+from lib.skills import SkillError, create as create_skill
+from lib.skills import list_visible, submit as submit_skill, update as update_skill, use as use_skill, write_notice
+from lib.skillspector import audit_fields
+from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
+from lib.security.lockout import locked, note_failure, note_success
+from lib.security.ratelimit import RateWindow
+from lib.sessions import SessionBook, SessionError, client_ip, device_label
+
+DENIED_KNOWLEDGE = "You are not allowed to open this knowledge base."
+DENIED_FILE = "You are not allowed to open this file."
+NEED_CODE = "Sign-in needs an authenticator code."
+BAD_CODE = "That authenticator code is not valid."
+NEED_MFA = "Microsoft sign-in needs multi-factor authentication."
+NEED_SESSION = "Sign-in needs a second factor."
+PAUSED = "The directory could not be reached. Chat is paused until it answers. You stay signed in."
+DIRECTORY_END = "The directory rejected this account. Sign in again if it is still active."
+DISABLED_ACCOUNT = "An administrator has disabled this account. Sign-in stays off until they enable it."
+REVOKED_SESSION = "An administrator signed this session out."
+IDLE_SESSION = "This session was idle too long. Sign in again."
+
+
+def counts_as_activity(method: str, target: str) -> bool:
+    """Background polls must not keep a session alive. Sending or changing something does."""
+    del target
+    return method in {"POST", "PUT", "PATCH", "DELETE"}
+WORKDAY_SESSION = "This session reached the workday limit. Sign in again."
+LOCKED_ACCOUNT = "This account is locked after several refused sign-ins. Try again in 15 minutes."
+_SKILL_PAGES = {
+    "/wingman/skills": ("index.html", "text/html; charset=utf-8"),
+    "/wingman/skills/": ("index.html", "text/html; charset=utf-8"),
+    "/wingman/skills/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/wingman/skills/app.css": ("app.css", "text/css; charset=utf-8"),
+}
+_COPILOT_PAGES = {
+    "/wingman/copilot": ("index.html", "text/html; charset=utf-8"),
+    "/wingman/copilot/": ("index.html", "text/html; charset=utf-8"),
+    "/wingman/copilot/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/wingman/copilot/app.css": ("app.css", "text/css; charset=utf-8"),
+}
+_AUTH_PAGES = {
+    "/auth": ("index.html", "text/html; charset=utf-8"),
+    "/auth/": ("index.html", "text/html; charset=utf-8"),
+    "/auth/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/auth/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/auth/app.css": ("app.css", "text/css; charset=utf-8"),
+}
+_SIGNIN_PAGE = ("index.html", "text/html; charset=utf-8")
+LOCKDOWN = "Ordinary sign-in is stopped. The break-glass account on this server is still accepted."
+_STATIC_PREFIXES = ("/_app/", "/static/", "/assets/", "/favicon", "/audio/", "/manifest")
+_STATIC_SUFFIXES = (".js", ".css", ".png", ".svg", ".woff", ".woff2", ".map", ".ico", ".webp", ".gif", ".jpg", ".jpeg")
+
+
+def _static_asset(target: str) -> bool:
+    """The chat page loads many files at once. Those must not trip the sign-in limit."""
+    path = target.split("?", 1)[0]
+    if path.startswith(_STATIC_PREFIXES):
+        return True
+    return path.endswith(_STATIC_SUFFIXES)
+
+
+def _skill_flags(payload: dict) -> dict:
+    return {
+        "tools": bool(payload.get("tools")),
+        "code": bool(payload.get("code")),
+        "web": bool(payload.get("web")),
+        "connectors": bool(payload.get("connectors")),
+    }
+
+
+def _scan_audit(email: str, result: dict) -> dict:
+    fields = audit_fields(result.get("skillspector") if isinstance(result, dict) else {})
+    fields["user"] = email
+    fields["skill_id"] = result.get("id") or ""
+    fields["kind"] = "skill"
+    fields["outcome"] = "blocked" if result.get("status") == "blocked" else "scanned"
+    return fields
+
+
+def _read_json(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text() or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, indent=2) + "\n"
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    try:
+        temporary.write_text(text)
+        temporary.replace(path)
+    except OSError:
+        path.write_text(text)
+
+
+def _when(value) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+class Gate:
+    def __init__(
+        self,
+        upstream: str,
+        policy_path: Path,
+        catalog_path: Path,
+        membership_path: Path,
+        secrets_dir: Path,
+        mode: str = "totp",
+        admin_email: str = "",
+        log=None,
+        clock=None,
+        audit_dir: Path | None = None,
+        sessions_path: Path | None = None,
+        transport=None,
+    ):
+        self.upstream = upstream.rstrip("/")
+        self.policy_path = policy_path
+        self.catalog_path = catalog_path
+        self.membership_path = membership_path
+        self.secrets_dir = secrets_dir
+        self.mode = mode
+        self.admin_email = admin_email
+        self.log = log or (lambda _message: None)
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.audit_dir = audit_dir
+        self.transport = transport
+        self.refresher = None
+        self.sessions_path = sessions_path or (membership_path.parent / "runtime" / "chat-sessions.json")
+        self.lockouts = self.sessions_path.parent / "lockouts.json"
+        self.lockdown_path = self.sessions_path.parent / "lockdown"
+        self.rates = RateWindow()
+        self.book = SessionBook(self.sessions_path)
+        self.sessions: dict[str, str] = {}
+
+    def handler(self):
+        gate = self
+
+        class Handler(BaseHTTPRequestHandler):
+            server_version = "WingmanChat"
+
+            def log_message(self, fmt: str, *args) -> None:
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                self._go("GET")
+
+            def do_POST(self) -> None:  # noqa: N802
+                self._go("POST")
+
+            def do_PUT(self) -> None:  # noqa: N802
+                self._go("PUT")
+
+            def do_DELETE(self) -> None:  # noqa: N802
+                self._go("DELETE")
+
+            def _go(self, method: str) -> None:
+                if "websocket" in (self.headers.get("Upgrade") or "").lower():
+                    gate._relay_websocket(self)
+                    return
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else b""
+                client = self.client_address[0] if isinstance(self.client_address, tuple) else ""
+                status, headers, raw = gate.serve(
+                    method,
+                    self.path,
+                    {key: value for key, value in self.headers.items()},
+                    body,
+                    client,
+                )
+                self.send_response(status)
+                # Upstream responses are already decoded. Forwarding
+                # Transfer-Encoding: chunked makes the browser read the
+                # event stream as chunk sizes, so the model reply never appears.
+                for key, value in headers:
+                    if key.lower() in {"transfer-encoding", "content-length"}:
+                        continue
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(raw)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
+
+        return Handler
+
+    def _note(self, message: str) -> None:
+        self.log(message)
+
+    def _policy(self) -> dict:
+        text = self.policy_path.read_text() if self.policy_path.is_file() else "knowledge: {}\n"
+        return load_policy(text)
+
+    def _catalog(self) -> Catalog:
+        return Catalog.load(self.catalog_path)
+
+    def _member(self, email: str) -> dict:
+        raw = _read_json(self.membership_path).get(email.strip().lower())
+        if isinstance(raw, str):
+            checked = raw
+            groups: list[str] = []
+            extra: dict = {}
+        elif isinstance(raw, dict):
+            checked = str(raw.get("succeeded_at") or raw.get("checked_at") or "")
+            groups = [str(item) for item in raw.get("groups") or [] if str(item).strip()]
+            extra = raw
+        else:
+            checked = ""
+            groups = []
+            extra = {}
+        return {
+            "succeeded_at": checked,
+            "groups": groups,
+            "unreachable_since": str(extra.get("unreachable_since") or ""),
+            "attempted_at": str(extra.get("attempted_at") or ""),
+            "directory_state": str(extra.get("directory_state") or ""),
+            "grace_logged": bool(extra.get("grace_logged")),
+            "pause_logged": bool(extra.get("pause_logged")),
+        }
+
+    def _save_member(self, email: str, member: dict) -> None:
+        payload = _read_json(self.membership_path)
+        payload[email.strip().lower()] = {
+            "checked_at": self.clock().isoformat() if member.get("directory_state") != "paused" else str(member.get("succeeded_at") or ""),
+            "succeeded_at": str(member.get("succeeded_at") or ""),
+            "groups": list(member.get("groups") or []),
+            "unreachable_since": str(member.get("unreachable_since") or ""),
+            "attempted_at": str(member.get("attempted_at") or ""),
+            "directory_state": str(member.get("directory_state") or ""),
+            "grace_logged": bool(member.get("grace_logged")),
+            "pause_logged": bool(member.get("pause_logged")),
+        }
+        _write_json(self.membership_path, payload)
+
+    def _touch(self, email: str, groups: list[str] | None = None) -> None:
+        member = self._member(email)
+        now = self.clock().isoformat()
+        member["succeeded_at"] = now
+        member["directory_state"] = "ok"
+        member["unreachable_since"] = ""
+        member["attempted_at"] = ""
+        member["grace_logged"] = False
+        member["pause_logged"] = False
+        if groups is not None:
+            member["groups"] = groups
+        self._save_member(email, member)
+
+    def serve(self, method: str, path: str, headers: dict, body: bytes, client: str = "") -> tuple[int, list[tuple[str, str]], bytes]:
+        target = path.split("?", 1)[0]
+        if method == "GET" and target in _SKILL_PAGES:
+            return self._skill_file(target)
+        if method == "GET" and target in _COPILOT_PAGES:
+            return self._static_page("copilot", _COPILOT_PAGES[target])
+        if method == "GET" and (
+            target.startswith("/wingman/brand") or target in {"/wingman/manifest.webmanifest", "/wingman/favicon"}
+        ):
+            branded = self._brand_asset(target)
+            if branded is not None:
+                return branded
+        if method == "GET" and target in _AUTH_PAGES:
+            return self._static_page("auth", _AUTH_PAGES[target])
+        if (
+            target not in {"/health", "/healthz"}
+            and not _static_asset(target)
+            and client
+            and not self.rates.allow(client, self.clock())
+        ):
+            self._note("refused: rate limit")
+            return self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."})
+        if method == "POST" and target == "/api/v1/auths/signin":
+            return self._signin(body, headers, client)
+        if target.startswith("/oauth/") and target.endswith("/callback"):
+            return self._oauth(method, path, headers, body, client)
+        if target in {"/health", "/healthz"}:
+            return self._proxy(method, path, headers, body)
+        email, failure = self._authenticate(headers, touch=counts_as_activity(method, target))
+        if failure:
+            if method == "GET" and target == "/":
+                return self._static_page("auth", _SIGNIN_PAGE)
+            self._note(f"refused {method} {target}: session closed")
+            return failure
+        action, groups = self._directory(email, headers)
+        if action == "end":
+            self._note(f"refused {method} {target}: directory rejected the account")
+            return self._end(DIRECTORY_END)
+        user = {"email": email, "groups": groups, "checked_at": self.clock().isoformat()}
+        if self._locked_down() and not self._break_glass(email):
+            self._note(f"refused {method} {target}: lockdown")
+            return self._json(403, {"detail": LOCKDOWN})
+        if target.startswith("/api/wingman/skills"):
+            return self._skill_api(method, user, body)
+        if target.startswith("/api/wingman/copilot"):
+            return self._copilot_api(method, path, user, body)
+        if action == "pause" and (self._content_path(target) or self._upgrade(headers)):
+            self._note(f"paused {method} {target}: directory unreachable")
+            return self._pause()
+        if method == "GET" and self._knowledge_id(target):
+            return self._knowledge_get(target, user, method, path, headers, body)
+        if method == "GET" and self._file_id(target):
+            return self._file_get(target, user, method, path, headers, body)
+        if method == "GET" and target.rstrip("/") == "/api/v1/knowledge":
+            return self._knowledge_list(user, method, path, headers, body)
+        outbound = body
+        if method == "POST" and target in {"/api/chat/completions", "/api/v1/chat/completions"}:
+            outbound = self._chat_request(body, user)
+        status, response_headers, raw = self._proxy(method, path, headers, outbound, token=self._bearer(headers))
+        if status >= 400 or not raw:
+            return status, response_headers, raw
+        if not self._content_path(target):
+            return status, response_headers, raw
+        try:
+            payload = json.loads(raw.decode())
+        except json.JSONDecodeError:
+            return status, response_headers, raw
+        cleaned = scrub_payload(payload, self._policy(), user, self._catalog(), self.clock())
+        cleaned = annotate_citations(cleaned, self._catalog())
+        encoded = json.dumps(cleaned).encode()
+        return self._with_dlp(email, status, [("Content-Type", "application/json")], encoded)
+
+    def _content_path(self, target: str) -> bool:
+        return (
+            target in {"/api/chat/completions", "/api/v1/chat/completions"}
+            or target.startswith("/api/v1/retrieval/")
+            or target.startswith("/api/v1/knowledge")
+            or target.startswith("/api/v1/files")
+        )
+
+    def _knowledge_id(self, target: str) -> str:
+        prefix = "/api/v1/knowledge/"
+        if not target.startswith(prefix):
+            return ""
+        ident = target[len(prefix) :].split("/", 1)[0]
+        return ident if ident and ident != "search" else ""
+
+    def _file_id(self, target: str) -> str:
+        prefix = "/api/v1/files/"
+        if not target.startswith(prefix):
+            return ""
+        ident = target[len(prefix) :].split("/", 1)[0]
+        return ident
+
+    def _knowledge_list(self, user, method, path, headers, body):
+        status, response_headers, raw = self._proxy(method, path, headers, body)
+        try:
+            payload = json.loads(raw.decode() or "{}")
+        except json.JSONDecodeError:
+            return status, response_headers, raw
+        items = payload.get("items", payload if isinstance(payload, list) else [])
+        visible = []
+        policy = self._policy()
+        catalog = self._catalog()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            probe = {"id": item.get("id"), "name": item.get("name"), "type": "collection"}
+            from lib.retrieval import keep_item
+
+            if keep_item(probe, policy, user, catalog, self.clock()):
+                visible.append(item)
+        if isinstance(payload, dict) and "items" in payload:
+            payload["items"] = visible
+            encoded = payload
+        else:
+            encoded = visible
+        return 200, [("Content-Type", "application/json")], json.dumps(encoded).encode()
+
+    def _knowledge_get(self, target, user, method, path, headers, body):
+        ident = self._knowledge_id(target)
+        from lib.retrieval import keep_item
+
+        probe = {"id": ident, "type": "collection"}
+        if not keep_item(probe, self._policy(), user, self._catalog(), self.clock()):
+            self._note(f"refused knowledge {ident}")
+            return self._json(403, {"detail": DENIED_KNOWLEDGE})
+        status, response_headers, raw = self._proxy(method, path, headers, body)
+        return self._scrubbed(status, response_headers, raw, user)
+
+    def _file_get(self, target, user, method, path, headers, body):
+        ident = self._file_id(target)
+        if not ident or "/" in ident:
+            return self._proxy(method, path, headers, body)
+        from lib.retrieval import keep_item
+
+        probe = {"id": ident, "type": "file"}
+        if not keep_item(probe, self._policy(), user, self._catalog(), self.clock()):
+            self._note(f"refused file {ident}")
+            return self._json(403, {"detail": DENIED_FILE})
+        status, response_headers, raw = self._proxy(method, path, headers, body)
+        return self._scrubbed(status, response_headers, raw, user)
+
+    def _scrubbed(self, status, response_headers, raw, user):
+        if status >= 400 or not raw:
+            return status, response_headers, raw
+        try:
+            payload = json.loads(raw.decode())
+        except json.JSONDecodeError:
+            return status, response_headers, raw
+        cleaned = scrub_payload(payload, self._policy(), user, self._catalog(), self.clock())
+        return self._with_dlp(str(user.get("email") or ""), status, [("Content-Type", "application/json")], json.dumps(cleaned).encode())
+
+    def _with_dlp(self, email: str, status: int, headers: list, raw: bytes):
+        labels = dlp_labels(raw.decode("utf-8", "replace") if raw else "")
+        if not labels:
+            return status, headers, raw
+        self._audit("dlp.warning", {"user": email, "labels": labels, "outcome": "warn"})
+        return status, list(headers) + [("X-Wingman-DLP", ",".join(labels))], raw
+
+    def _chat_request(self, body: bytes, user: dict) -> bytes:
+        try:
+            payload = json.loads(body.decode() or "{}")
+        except json.JSONDecodeError:
+            return body
+        if not isinstance(payload, dict):
+            return body
+        filtered = filter_chat_body(payload, self._policy(), user, self._catalog(), self.clock())
+        return json.dumps(filtered).encode()
+
+    def _signin(self, body: bytes, headers: dict, client: str):
+        try:
+            payload = json.loads(body.decode() or "{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"detail": "Sign-in needs an email and a password."})
+        if not isinstance(payload, dict):
+            return self._json(400, {"detail": "Sign-in needs an email and a password."})
+        email = str(payload.get("email") or "").strip()
+        code = str(payload.get("totp") or "").strip()
+        if email and locked(self.lockouts, email, self.clock()):
+            self._note("refused sign-in: account locked")
+            return self._json(429, {"detail": LOCKED_ACCOUNT})
+        if email and self._locked_down() and not self._break_glass(email):
+            self._note("refused sign-in: lockdown")
+            return self._json(403, {"detail": LOCKDOWN})
+        if not email or not code:
+            self._note("refused sign-in: authenticator code missing")
+            return self._json(401, {"detail": NEED_CODE})
+        secret = totp_secret(self.secrets_dir, email, self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", ""))
+        if not secret or not self._code_ok(secret, code):
+            if email:
+                note_failure(self.lockouts, email, self.clock())
+            self._note("refused sign-in: authenticator code rejected")
+            return self._json(401, {"detail": BAD_CODE if secret else NEED_CODE})
+        if self.book.disabled(email):
+            self._note("refused sign-in: account disabled by an administrator")
+            return self._end(DISABLED_ACCOUNT)
+        forward = {key: value for key, value in payload.items() if key != "totp"}
+        status, _headers, raw = self._proxy("POST", "/api/v1/auths/signin", {}, json.dumps(forward).encode())
+        if status != 200:
+            note_failure(self.lockouts, email, self.clock())
+            self._note("refused sign-in: directory rejected the password")
+            return status, [("Content-Type", "application/json")], raw
+        try:
+            parsed = json.loads(raw.decode() or "{}")
+        except json.JSONDecodeError:
+            return self._json(502, {"detail": "Sign-in did not finish."})
+        token = str(parsed.get("token") or "")
+        if not token:
+            return self._json(502, {"detail": "Sign-in did not finish."})
+        note_success(self.lockouts, email)
+        try:
+            self._remember(token, email, headers, client)
+        except Exception as exc:
+            from lib.sessions import SessionError
+
+            if isinstance(exc, SessionError):
+                self._note("refused sign-in: revoked token")
+                return self._end(REVOKED_SESSION)
+            raise
+        self._touch(email)
+        self._note("accepted sign-in")
+        # The browser session is this cookie. Returning only the JSON token leaves
+        # Open WebUI on the splash: later calls have no session and come back 401.
+        cookie = f"token={token}; Path=/; HttpOnly; SameSite=Lax"
+        response_headers = [("Content-Type", "application/json"), ("Set-Cookie", cookie)]
+        for key, value in _headers:
+            if key.lower() == "set-cookie" and not value.lower().startswith("token="):
+                response_headers.append((key, value))
+        return 200, response_headers, raw
+
+    def _code_ok(self, secret: str, code: str) -> bool:
+        import hmac
+
+        moment = int(self.clock().timestamp())
+        for offset in (0, -30, 30):
+            if hmac.compare_digest(code, totp_code(secret, moment + offset)):
+                return True
+        return False
+
+    def _oauth(self, method, path, headers, body, client: str = ""):
+        status, response_headers, raw = self._proxy(method, path, headers, body)
+        claims = {}
+        token_cookie = ""
+        for key, value in response_headers:
+            if key.lower() != "set-cookie":
+                continue
+            name, _, rest = value.partition("=")
+            cookie_value = rest.split(";", 1)[0]
+            if name.strip() == "oauth_id_token":
+                claims = jwt_payload(cookie_value)
+            if name.strip() == "token":
+                token_cookie = cookie_value
+        if self.mode == "entra" and not sso_mfa_ok(claims):
+            self._note("refused Microsoft sign-in: MFA claim missing")
+            return self._json(403, {"detail": NEED_MFA})
+        email = str(claims.get("email") or claims.get("preferred_username") or "")
+        if email and self.book.disabled(email):
+            self._note("refused Microsoft sign-in: account disabled by an administrator")
+            return self._end(DISABLED_ACCOUNT)
+        if token_cookie and email:
+            self._remember(token_cookie, email, headers, client)
+            self._touch(email)
+        kept = [("Content-Type", "application/json")]
+        if token_cookie and sso_mfa_ok(claims):
+            kept.append(("Set-Cookie", f"token={token_cookie}; Path=/; HttpOnly"))
+        return status, kept, raw
+
+    def _remember(self, token: str, email: str, headers: dict, client: str) -> None:
+        self.sessions[token] = email
+        self.book.record(
+            token,
+            email,
+            device=device_label(self._header(headers, "user-agent")),
+            ip=client_ip(headers, client),
+            now=self.clock(),
+        )
+
+    def _authenticate(self, headers: dict, *, touch: bool = True):
+        token = self._bearer(headers)
+        if not token:
+            return "", self._json(401, {"detail": NEED_SESSION})
+        status, record = self.book.accept(token, self.clock(), self.book.settings(), touch=touch)
+        if status != "ok":
+            return "", self._end(self._session_message(status))
+        return str(record.get("email") or ""), None
+
+    def _session_message(self, status: str) -> str:
+        if status == "disabled":
+            return DISABLED_ACCOUNT
+        if status == "idle":
+            return IDLE_SESSION
+        if status == "absolute":
+            return WORKDAY_SESSION
+        if status == "revoked":
+            return REVOKED_SESSION
+        return NEED_SESSION
+
+    def _directory(self, email: str, headers: dict) -> tuple[str, list[str]]:
+        member = self._member(email)
+        settings = self.book.settings()
+        now = self.clock()
+        groups = list(member["groups"])
+        succeeded = _when(member["succeeded_at"])
+        attempted = _when(member["attempted_at"])
+        since = _when(member["unreachable_since"])
+        if not refresh_due(succeeded, attempted, now, int(settings["refresh_minutes"])):
+            if member["directory_state"] == "paused" or self._grace_over(member, now, int(settings["grace_minutes"])):
+                return "pause", groups
+            if not groups:
+                groups = self._groups(headers, email)
+            return "keep", groups
+        result = self._refresh(email, groups)
+        action, new_since = apply_directory_result(result, since, now, int(settings["grace_minutes"]))
+        member["attempted_at"] = now.isoformat()
+        if action == "refresh":
+            member["groups"] = list(result.groups)
+            member["succeeded_at"] = now.isoformat()
+            member["unreachable_since"] = ""
+            member["directory_state"] = "ok"
+            member["grace_logged"] = False
+            member["pause_logged"] = False
+            self._save_member(email, member)
+            return "refresh", list(result.groups)
+        if action == "end":
+            member["directory_state"] = "end"
+            self._save_member(email, member)
+            self._audit("directory.rejected", {"user": email, "reason": result.detail or result.status, "actor": "chat-gate"})
+            try:
+                self.book.revoke_user(email, actor="chat-gate", reason=result.detail or f"The directory reported this account as {result.status}.", now=now)
+            except SessionError:
+                self._note("could not record the directory rejection")
+            return "end", []
+        if action == "grace":
+            kept = list(member["groups"]) or list(result.groups)
+            if not kept:
+                kept = self._groups(headers, email)
+            member["groups"] = kept
+            member["unreachable_since"] = (new_since or now).isoformat()
+            member["directory_state"] = "grace"
+            if not member["grace_logged"]:
+                self._audit(
+                    "directory.grace",
+                    {"user": email, "reason": "The directory could not be reached. Last known groups stay in use.", "actor": "chat-gate"},
+                )
+                member["grace_logged"] = True
+            self._save_member(email, member)
+            return "grace", kept
+        member["unreachable_since"] = (new_since or now).isoformat()
+        member["directory_state"] = "paused"
+        if not member["pause_logged"]:
+            self._audit(
+                "directory.paused",
+                {"user": email, "reason": "The directory stayed unreachable past the grace window. Chat is paused.", "actor": "chat-gate"},
+            )
+            member["pause_logged"] = True
+        self._save_member(email, member)
+        return "pause", list(member["groups"])
+
+    def _grace_over(self, member: dict, now: datetime, grace_minutes: int) -> bool:
+        if member.get("directory_state") not in {"grace", "paused"}:
+            return False
+        since = _when(member.get("unreachable_since"))
+        if since is None:
+            return False
+        return now >= since + timedelta(minutes=grace_minutes)
+
+    def _refresh(self, email: str, groups: list[str]) -> RefreshResult:
+        if self.refresher:
+            result = self.refresher(email, groups)
+            if isinstance(result, RefreshResult):
+                return result
+            return RefreshResult(str(getattr(result, "status", "unreachable")), tuple(getattr(result, "groups", ()) or ()))
+        return refresh_directory(
+            email,
+            auth=env_get("WINGMAN_AUTH", "local"),
+            env=dict(os.environ),
+            transport=self.transport,
+        )
+
+    def _locked_down(self) -> bool:
+        return self.lockdown_path.is_file()
+
+    def _break_glass(self, email: str) -> bool:
+        admin = (self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", "")).strip().lower()
+        return bool(admin) and email.strip().lower() == admin
+
+    def _audit(self, event: str, fields: dict) -> None:
+        if not self.audit_dir:
+            return
+        try:
+            from lib.security.auditlog import append_event
+
+            append_event(self.audit_dir, event, fields)
+        except OSError:
+            self._note(f"audit skipped for {event}")
+
+    def _skill_file(self, target: str):
+        return self._static_page("skills", _SKILL_PAGES[target])
+
+    def _brand_asset(self, target: str):
+        from lib.branding import describe, load, manifest, read_asset, stylesheet
+
+        runtime = self.sessions_path.parent
+        record = load(runtime)
+        if target == "/wingman/brand.js":
+            path = Path(__file__).resolve().parents[1] / "share" / "brand.js"
+            if not path.is_file():
+                return self._json(404, {"detail": "That page is not on this server."})
+            return 200, [("Content-Type", "text/javascript; charset=utf-8")], path.read_bytes()
+        if target == "/wingman/brand.css":
+            return 200, [("Content-Type", "text/css; charset=utf-8")], stylesheet(record).encode()
+        if target == "/wingman/branding.json":
+            return self._json(200, describe(record, "/wingman"))
+        if target == "/wingman/manifest.webmanifest":
+            icon = "/wingman/branding/favicon" if record.get("favicon") else ""
+            body = json.dumps(manifest(record, icon, "/")).encode()
+            return 200, [("Content-Type", "application/manifest+json")], body
+        key = {
+            "/wingman/branding/logo-light": "logo_light",
+            "/wingman/branding/logo-dark": "logo_dark",
+            "/wingman/branding/favicon": "favicon",
+            "/wingman/favicon": "favicon",
+        }.get(target)
+        if key is None:
+            return None
+        raw, content_type = read_asset(runtime, key)
+        if not raw:
+            return self._json(404, {"detail": "That image is not on this server."})
+        return 200, [("Content-Type", content_type), ("X-Content-Type-Options", "nosniff")], raw
+
+    def _static_page(self, folder: str, item: tuple[str, str]):
+        name, content_type = item
+        path = Path(__file__).resolve().parents[1] / "share" / folder / name
+        if not path.is_file():
+            return self._json(404, {"detail": "That page is not on this server."})
+        return 200, [("Content-Type", content_type)], path.read_bytes()
+
+    def _copilot_api(self, method: str, path: str, user: dict, body: bytes):
+        email = str(user.get("email") or "")
+        runtime = self.sessions_path.parent
+        target = path.split("?", 1)[0]
+        if method == "GET" and target.startswith("/api/wingman/copilot/file/"):
+            ident = target.removeprefix("/api/wingman/copilot/file/")
+            part = "chart" if "part=chart" in path else ""
+            try:
+                raw, name, content_type = open_download(runtime, ident, email, part)
+            except CopilotError as exc:
+                return self._json(403, {"detail": str(exc)})
+            disposition = 'attachment; filename="' + Path(name).name.replace('"', "") + '"'
+            return 200, [("Content-Type", content_type), ("Content-Disposition", disposition)], raw
+        if method == "GET":
+            return self._json(200, status_for(runtime, user))
+        if method != "POST":
+            return self._json(405, {"detail": "That action is not available."})
+        try:
+            payload = json.loads(body.decode() or "{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"detail": "That request was not understood."})
+        if not isinstance(payload, dict):
+            return self._json(400, {"detail": "That request was not understood."})
+        action = str(payload.get("action") or "")
+        try:
+            if action == "office":
+                result = create_office(
+                    runtime,
+                    self._catalog(),
+                    self._policy(),
+                    user,
+                    str(payload.get("kind") or ""),
+                    str(payload.get("title") or ""),
+                    str(payload.get("body") or ""),
+                    list(payload.get("source_ids") or []),
+                    self.clock(),
+                )
+                self._audit(
+                    "copilot.office",
+                    {"user": email, "kind": result["kind"], "file_id": result["id"], "skipped": len(result["skipped"]), "outcome": "ok"},
+                )
+            elif action == "meeting":
+                result = create_meeting(
+                    runtime,
+                    user,
+                    str(payload.get("name") or ""),
+                    str(payload.get("content_b64") or ""),
+                    str(payload.get("transcript") or ""),
+                    self.clock(),
+                )
+                self._audit("copilot.meeting", {"user": email, "file_id": result["id"], "outcome": "ok", "diarization": result["diarization"]})
+            elif action == "mail":
+                result = mail_help(
+                    runtime,
+                    user,
+                    str(payload.get("mail_action") or ""),
+                    str(payload.get("mailbox") or email),
+                    payload.get("messages") if isinstance(payload.get("messages"), list) else [],
+                    payload.get("draft") if isinstance(payload.get("draft"), dict) else {},
+                    payload.get("events") if isinstance(payload.get("events"), list) else [],
+                    self.clock(),
+                    int(payload.get("duration_minutes") or 30),
+                )
+                self._audit(
+                    "copilot.mail",
+                    {"user": email, "mail_action": result.get("action"), "sent": False, "outlook_draft": result.get("outlook_draft", False), "outcome": "ok"},
+                )
+            elif action == "analysis":
+                result = analyze_sheet(
+                    runtime,
+                    user,
+                    str(payload.get("name") or ""),
+                    str(payload.get("content_b64") or ""),
+                    str(payload.get("question") or ""),
+                    bool(payload.get("show_code")),
+                    self.clock(),
+                )
+                self._audit("copilot.analysis", {"user": email, "file_id": result["id"], "outcome": "ok", "network": False})
+            else:
+                return self._json(400, {"detail": "That action is not available."})
+        except CopilotError as exc:
+            return self._json(400, {"detail": str(exc)})
+        except (TypeError, ValueError):
+            return self._json(400, {"detail": "That request was not understood."})
+        return self._json(200, result)
+
+    def _skill_api(self, method: str, user: dict, body: bytes):
+        email = str(user.get("email") or "")
+        groups = list(user.get("groups") or [])
+        path = self.sessions_path.parent / "skills.json"
+        notices = self.sessions_path.parent / "skill-notifications.jsonl"
+        try:
+            payload = json.loads(body.decode() or "{}") if method == "POST" else {}
+        except json.JSONDecodeError:
+            return self._json(400, {"detail": "That skill was not understood."})
+        if not isinstance(payload, dict):
+            return self._json(400, {"detail": "That skill was not understood."})
+        try:
+            if method == "GET":
+                result = {"skills": list_visible(path, email, groups), "grants": []}
+            elif method == "POST" and payload.get("action") == "submit":
+                result = submit_skill(
+                    path,
+                    str(payload.get("id") or ""),
+                    email,
+                    str(payload.get("scope") or ""),
+                    str(payload.get("group") or ""),
+                    groups,
+                    self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", ""),
+                    self.clock(),
+                )
+                write_notice(notices, result.get("notify") or [], result["id"], "A skill is waiting for approval.")
+                outcome = "blocked" if result.get("status") == "blocked" else "pending"
+                self._audit("skills.submit", {"user": email, "skill_id": result["id"], "scope": result.get("scope"), "group": result.get("group"), "outcome": outcome})
+                self._audit("skillspector.scan", _scan_audit(email, result))
+            elif method == "POST" and payload.get("action") == "update":
+                result = update_skill(
+                    path,
+                    str(payload.get("id") or ""),
+                    email,
+                    str(payload.get("title") or ""),
+                    str(payload.get("body") or ""),
+                    _skill_flags(payload),
+                    self.clock(),
+                )
+                self._audit("skillspector.scan", _scan_audit(email, result))
+            elif method == "POST" and payload.get("action") == "use":
+                result = use_skill(path, str(payload.get("id") or ""), email, groups, self.clock())
+                self._audit("skills.use", {"user": email, "skill_id": result["id"], "version": result["version"], "outcome": "ok", "grants": []})
+            elif method == "POST":
+                result = create_skill(path, email, str(payload.get("title") or ""), str(payload.get("body") or ""), _skill_flags(payload), self.clock())
+                self._audit("skills.create", {"user": email, "skill_id": result["id"], "outcome": "personal"})
+                self._audit("skillspector.scan", _scan_audit(email, result))
+            else:
+                return self._json(405, {"detail": "That skill action is not available."})
+        except SkillError as exc:
+            return self._json(400, {"detail": str(exc)})
+        return self._json(200, result)
+
+    def _bearer(self, headers: dict) -> str:
+        header = self._header(headers, "authorization")
+        token = header.removeprefix("Bearer ").strip()
+        if token:
+            return token
+        for part in self._header(headers, "cookie").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == "token" and value:
+                return value
+        return ""
+
+    def _header(self, headers: dict, name: str) -> str:
+        for key, value in headers.items():
+            if str(key).lower() == name:
+                return str(value)
+        return ""
+
+    def _upgrade(self, headers: dict) -> bool:
+        return "websocket" in self._header(headers, "upgrade").lower()
+
+    def _end(self, detail: str):
+        return 401, [("Content-Type", "application/json"), ("Connection", "close")], json.dumps({"detail": detail}).encode()
+
+    def _pause(self):
+        return 403, [("Content-Type", "application/json"), ("Connection", "close")], json.dumps({"detail": PAUSED}).encode()
+
+    def _groups(self, headers: dict, email: str) -> list[str]:
+        status, _headers, raw = self._proxy("GET", "/api/v1/auths/", headers, b"")
+        groups: list[str] = []
+        if status == 200:
+            try:
+                payload = json.loads(raw.decode() or "{}")
+            except json.JSONDecodeError:
+                payload = {}
+            groups = group_names(payload.get("groups"))
+        status, _headers, raw = self._proxy("GET", "/api/v1/users/groups", headers, b"")
+        if status == 200:
+            try:
+                payload = json.loads(raw.decode() or "{}")
+            except json.JSONDecodeError:
+                payload = []
+            parsed = group_names(payload if isinstance(payload, list) else payload.get("groups") if isinstance(payload, dict) else [])
+            if parsed:
+                groups = parsed
+        return groups
+
+    def _relay_websocket(self, handler) -> None:
+        """Copy a WebSocket, including the opening handshake, to Open WebUI.
+
+        The chat page asks for the model reply on /ws/socket.io. A normal HTTP
+        proxy never completes that upgrade, so the bubble stays empty and the
+        browser reconnects until the rate limit trips.
+        """
+        import select
+        import socket
+
+        headers = {key: value for key, value in handler.headers.items()}
+        client = handler.client_address[0] if isinstance(handler.client_address, tuple) else ""
+        if client and not self.rates.allow(client, self.clock()):
+            self._note("refused: rate limit")
+            self._write_handler(handler, *self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."}))
+            return
+        _email, failure = self._authenticate(headers, touch=False)
+        if failure:
+            self._write_handler(handler, *failure)
+            return
+        parts = urlsplit(self.upstream)
+        try:
+            upstream = socket.create_connection((parts.hostname, parts.port or 80), timeout=30)
+        except OSError:
+            self._write_handler(handler, *self._json(502, {"detail": "The chat service did not answer."}))
+            return
+        lines = [f"GET {handler.path} HTTP/1.1", f"Host: {parts.hostname}:{parts.port or 80}"]
+        for key, value in headers.items():
+            if key.lower() in {"host", "content-length"} or "\r" in value or "\n" in value:
+                continue
+            lines.append(f"{key}: {value}")
+        token = self._bearer(headers)
+        if token and not any(key.lower() == "authorization" for key in headers):
+            lines.append(f"Authorization: Bearer {token}")
+        try:
+            upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+            data = b""
+            while b"\r\n\r\n" not in data and len(data) < 65536:
+                chunk = upstream.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            handler.connection.sendall(data)
+            status_line = data.split(b"\r\n", 1)[0]
+            if b" 101 " not in status_line:
+                upstream.settimeout(0.5)
+                try:
+                    while True:
+                        more = upstream.recv(65536)
+                        if not more:
+                            break
+                        handler.connection.sendall(more)
+                except TimeoutError:
+                    pass
+                return
+            left = handler.connection
+            right = upstream
+            left.settimeout(None)
+            right.settimeout(None)
+            pair = [left, right]
+            while True:
+                # A chat socket stays open for the whole visit. Re-read the
+                # denylist instead of trusting the handshake for the next 90 seconds.
+                readable, _writable, _errors = select.select(pair, [], [], 1)
+                if not readable:
+                    status, _row = self.book.accept(token, self.clock(), self.book.settings(), touch=False)
+                    if status != "ok":
+                        self._note("refused websocket: session closed")
+                        return
+                    continue
+                for sock in readable:
+                    other = right if sock is left else left
+                    try:
+                        chunk = sock.recv(65536)
+                    except OSError:
+                        return
+                    if not chunk:
+                        return
+                    try:
+                        other.sendall(chunk)
+                    except OSError:
+                        return
+        except OSError:
+            self._note("websocket relay closed")
+        finally:
+            handler.close_connection = True
+            try:
+                upstream.close()
+            except OSError:
+                pass
+
+    def _write_handler(self, handler, status: int, headers: list[tuple[str, str]], raw: bytes) -> None:
+        handler.send_response(status)
+        for key, value in headers:
+            if key.lower() in {"transfer-encoding", "content-length"}:
+                continue
+            handler.send_header(key, value)
+        handler.send_header("Content-Length", str(len(raw)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        handler.wfile.write(raw)
+
+    def _proxy(self, method: str, path: str, headers: dict, body: bytes, token: str = ""):
+        parts = urlsplit(self.upstream)
+        outbound = {}
+        for key, value in headers.items():
+            if key.lower() in {"authorization", "content-type", "accept", "cookie"}:
+                outbound[key] = value
+        session = token or self._bearer(headers)
+        if session and not any(key.lower() == "authorization" for key in outbound):
+            outbound["Authorization"] = f"Bearer {session}"
+        if body and "Content-Type" not in outbound and "content-type" not in {key.lower() for key in outbound}:
+            outbound["Content-Type"] = "application/json"
+        target = path.split("?", 1)[0]
+        retry_status = method == "GET" or target in {"/api/chat/completions", "/api/v1/chat/completions"}
+        # The first chat after the assistant has been idle often dies on the
+        # opening connection. Try again before telling the browser it failed.
+        for attempt in range(3):
+            connection = HTTPConnection(parts.hostname, parts.port or 80, timeout=60)
+            try:
+                connection.request(method, path, body=body or None, headers=outbound)
+                response = connection.getresponse()
+                raw = response.read()
+                response_headers = [(key, value) for key, value in response.getheaders()]
+                if response.status in {502, 503, 504} and retry_status and attempt < 2:
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                return response.status, response_headers, raw
+            except OSError:
+                if attempt < 2:
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                return 502, [("Content-Type", "application/json")], json.dumps({"detail": "The chat service did not answer."}).encode()
+            finally:
+                connection.close()
+        return 502, [("Content-Type", "application/json")], json.dumps({"detail": "The chat service did not answer."}).encode()
+
+    def _json(self, status: int, payload: dict):
+        return status, [("Content-Type", "application/json")], json.dumps(payload).encode()
+
+
+def main() -> None:
+    from http.server import ThreadingHTTPServer
+
+    from lib.security.directory import live_transport
+
+    state = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
+    gate = Gate(
+        upstream=env_get("WINGMAN_UPSTREAM", "http://open-webui:8080"),
+        policy_path=Path(env_get("WINGMAN_ACCESS", str(state / "access.yaml"))),
+        catalog_path=Path(env_get("WINGMAN_CATALOG", str(state / "retrieval-catalog.json"))),
+        membership_path=Path(env_get("WINGMAN_MEMBERSHIP", str(state / "membership.json"))),
+        secrets_dir=Path(env_get("WINGMAN_SECRETS", str(state / "secrets"))),
+        mode=env_get("WINGMAN_MFA", "totp"),
+        admin_email=os.environ.get("WEBUI_ADMIN_EMAIL", ""),
+        log=lambda message: print(message, flush=True),
+        audit_dir=Path(env_get("WINGMAN_AUDIT_DIR", "/audit")),
+        sessions_path=Path(env_get("WINGMAN_SESSIONS", str(state / "runtime" / "chat-sessions.json"))),
+        transport=live_transport,
+    )
+    def _warm() -> None:
+        while True:
+            gate._proxy("GET", "/health", {}, b"")
+            time.sleep(20)
+
+    import threading
+
+    threading.Thread(target=_warm, daemon=True).start()
+    server = ThreadingHTTPServer(("0.0.0.0", 8080), gate.handler())
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

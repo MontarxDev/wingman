@@ -1,0 +1,18 @@
+[Unit]
+Description=Wingman first-run setup wizard
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/etc/wingman/env
+
+[Service]
+Type=simple
+Environment=WINGMAN_SETUP_PORT=8790
+Environment=WINGMAN_ROOT=/opt/wingman
+Environment=PYTHONPATH=/opt/wingman
+# setup.env overrides the port when WINGMAN_SETUP_PORT is set there.
+EnvironmentFile=-/etc/wingman/setup.env
+ExecStart=/usr/bin/wingman setup
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

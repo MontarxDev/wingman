@@ -1,0 +1,11 @@
+# Standing egress. Registries and model hosts are in egress-updates.txt
+# and are included only while /etc/wingman/egress-updates-open exists.
+# SearXNG stays blocked until you add the search sites you accept, one per line,
+# in /etc/wingman/egress-extra.txt.
+login.microsoftonline.com
+graph.microsoft.com
+database.clamav.net
+db.local.clamav.net
+acme-v02.api.letsencrypt.org
+archive.ubuntu.com
+security.ubuntu.com

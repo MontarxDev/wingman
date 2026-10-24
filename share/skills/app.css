@@ -1,0 +1,37 @@
+body {
+  font-family: "Source Sans 3", "Segoe UI", sans-serif;
+  margin: 0;
+  background: #f4f7fb;
+  color: #142033;
+}
+main {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+label, textarea, input, select, button {
+  display: block;
+  width: 100%;
+  margin: 0.4rem 0 0.8rem;
+}
+textarea {
+  min-height: 8rem;
+}
+button {
+  width: auto;
+  background: var(--accent, #1e3a8a);
+  color: #fff;
+  border: 0;
+  border-radius: 0.4rem;
+  padding: 0.5rem 0.8rem;
+}
+.card {
+  background: #fff;
+  border: 1px solid #d5deea;
+  border-radius: 0.5rem;
+  padding: 0.8rem;
+  margin: 0.6rem 0;
+}
+.note {
+  color: #445068;
+}

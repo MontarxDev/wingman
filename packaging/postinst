@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Start the browser wizard once, unless Wingman is already configured.
+set -euo pipefail
+
+if [[ "${1:-}" != "configure" ]]; then
+  exit 0
+fi
+
+if [[ -f /opt/wingman/scripts/promote-env.sh ]]; then
+  # shellcheck disable=SC1091
+  . /opt/wingman/scripts/promote-env.sh
+  promote_wingman_env
+fi
+
+if [[ -f /opt/wingman/scripts/legacy-admin-unit.sh ]]; then
+  # shellcheck disable=SC1091
+  . /opt/wingman/scripts/legacy-admin-unit.sh
+  # A missing unit is normal on 1.0.0-rc6 and on a 0.2.4 upgrade. Do not fail.
+  stop_legacy_admin_unit "${WINGMAN_POSTINST_ROOT:-}"
+fi
+
+if [[ -f /opt/wingman/lib/compat.py ]]; then
+  PYTHONPATH=/opt/wingman python3 -c 'from lib.compat import migrate; migrate()'
+fi
+
+if [[ -f /etc/wingman/env || -f /etc/localdesk/env ]]; then
+  echo "Wingman is already configured. The setup wizard was not started."
+  echo "Change it later with: sudo wingman settings"
+  if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || true
+    systemctl try-restart wingman-admin-agent.service || true
+  fi
+  exit 0
+fi
+
+install -d -m 0750 /etc/wingman
+if [[ -f /etc/wingman/setup.env ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  . /etc/wingman/setup.env
+  set +a
+fi
+export WINGMAN_SETUP_PORT="${WINGMAN_SETUP_PORT:-8790}"
+
+if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload
+  systemctl enable --now wingman-setup.service
+else
+  mkdir -p /var/log
+  nohup /usr/bin/wingman setup >/var/log/wingman-setup.log 2>&1 &
+  echo $! > /run/wingman-setup.pid
+fi
+
+ready=0
+for _ in $(seq 1 40); do
+  if [[ -s /etc/wingman/setup-code && -s /etc/wingman/setup-url ]]; then
+    ready=1
+    break
+  fi
+  sleep 0.25
+done
+
+if [[ "${ready}" != "1" ]]; then
+  echo "The setup wizard did not start." >&2
+  if [[ -f /var/log/wingman-setup.log ]]; then
+    cat /var/log/wingman-setup.log >&2
+  fi
+  exit 1
+fi
+
+echo "Open $(tr -d '[:space:]' < /etc/wingman/setup-url)"
+echo "Setup code: $(tr -d '[:space:]' < /etc/wingman/setup-code)"
+echo "The wizard listens on localhost. From another computer, SSH-forward that port to 127.0.0.1."
+echo "The code is also in /etc/wingman/setup-code (root only)."

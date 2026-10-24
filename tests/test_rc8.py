@@ -1,0 +1,545 @@
+"""rc8 regressions. Each one failed on hardware after the rc7 CI run."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from datetime import timedelta
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lib.backup import apply_backup_restore
+from lib.chatgate import Gate
+from lib.copilot import analyze, save_policy
+from lib.render_env import ADMIN_CSP, CHAT_CSP, build_env, load_versions, render_caddy
+from lib.sessions import SessionBook
+from lib.setup import code_runner_health, normalize
+from tests.test_rc7 import NOW, PYTHON_IMAGE, REPLY, _docker, _pg_env, _require
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class PolicyTests(unittest.TestCase):
+    def test_chat_csp_is_scoped_and_admin_stays_strict(self) -> None:
+        text = render_caddy({})
+        preamble = text.split("\thandle", 1)[0]
+        self.assertNotIn("Content-Security-Policy", preamble)
+        self.assertIn(CHAT_CSP, text)
+        self.assertIn("sha256-IwbGmoRaOLT2V3cavVXQBCapN9X3Jy2mX1vd0rYDIHI=", text)
+        self.assertNotIn("unsafe-eval", text)
+        admin = text.split("handle @wingman_admin", 1)[1].split("\thandle {", 1)[0]
+        self.assertIn(ADMIN_CSP, admin)
+        self.assertNotIn("sha256-", admin)
+        self.assertNotIn("unsafe-inline", admin)
+        self.assertEqual(text.count("reverse_proxy chat-gate:8080"), 1)
+
+    def test_images_are_tagged_with_the_package_version_and_rebuilt(self) -> None:
+        compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+        block = compose.split("\n  code-runner:\n", 1)[1].split("\n  terminal-bridge:\n", 1)[0]
+        self.assertIn("wingman-code-runner:${WINGMAN_VERSION}", block)
+        self.assertNotIn("wingman-code-runner:0.14.2", compose)
+        self.assertIn("wingman-skillspector:${WINGMAN_VERSION}", compose)
+        self.assertIn("/opt/skillspector-venv/bin/skillspector", compose)
+        self.assertNotIn("/opt/wingman/skillspector-venv", compose)
+        self.assertNotIn("- NET_ADMIN", block)
+        self.assertNotIn("- NET_RAW", block)
+        source = (ROOT / "lib" / "setup.py").read_text()
+        self.assertIn('"--build"', source)
+        self.assertIn('"--force-recreate"', source)
+        self.assertIn('"rm", "-s", "-f", "code-runner", "skillspector"', source)
+        env = build_env(normalize({"admin_email": "a@example.edu", "groups": ["staff"], "auth": "later"}), load_versions(ROOT / "VERSIONS"))
+        self.assertEqual(env["WINGMAN_VERSION"], (ROOT / "VERSION").read_text().strip())
+        health = code_runner_health(compose)
+        self.assertNotIn("unhealthy", health)
+        self.assertIn("not given NET_ADMIN", health)
+        dockerfile = (ROOT / "sandbox" / "Dockerfile").read_text()
+        self.assertIn("wingman-entrypoint.sh", dockerfile)
+        self.assertIn('CMD ["run"]', dockerfile)
+        entry = (ROOT / "sandbox" / "entrypoint.sh").read_text()
+        self.assertIn("exec open-terminal", entry)
+        self.assertNotIn("iptables -", entry)
+
+    def test_missing_legacy_admin_unit_does_not_call_systemctl(self) -> None:
+        script = ROOT / "scripts" / "legacy-admin-unit.sh"
+        postinst = (ROOT / "packaging" / "postinst").read_text()
+        self.assertIn("stop_legacy_admin_unit", postinst)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            log = root / "systemctl.log"
+            launcher = bindir / "systemctl"
+            launcher.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$LOG\"\nexit 1\n")
+            launcher.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+            env["LOG"] = str(log)
+            missing = subprocess.run(
+                ["bash", "-c", f'. "{script}"; stop_legacy_admin_unit "{root}"'],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(missing.returncode, 0, missing.stderr)
+            self.assertFalse(log.exists())
+            unit = root / "etc" / "systemd" / "system" / "localdesk-admin-agent.service"
+            unit.parent.mkdir(parents=True)
+            unit.write_text("[Service]\nExecStart=/bin/true\n")
+            present = subprocess.run(
+                ["bash", "-c", f'. "{script}"; stop_legacy_admin_unit "{root}"'],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(present.returncode, 0, present.stderr)
+            self.assertIn("stop", log.read_text())
+            self.assertFalse(unit.exists())
+
+
+class AnalysisTests(unittest.TestCase):
+    def test_the_question_picks_office_instead_of_the_first_text_column(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        runtime = root / "runtime"
+        runtime.mkdir()
+        fake = root / "bin"
+        fake.mkdir()
+        scanner = fake / "clamscan"
+        scanner.write_text("#!/bin/sh\necho \"$1: OK\"\nexit 0\n")
+        scanner.chmod(0o755)
+        previous = os.environ.get("PATH")
+        os.environ["PATH"] = str(fake) + os.pathsep + os.environ.get("PATH", "")
+        os.environ["CLAMD_REQUIRED"] = "0"
+        os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
+        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_QUARANTINE"] = str(root / "quarantine")
+        os.environ["WINGMAN_AUDIT_DIR"] = str(root / "audit")
+        try:
+            from openpyxl import Workbook
+
+            save_policy(runtime, {"groups": {"staff": {"analysis": True}}, "m365_drafts": False})
+            book = Workbook()
+            sheet = book.active
+            sheet.append(["Month", "Points", "Office", "Score"])
+            sheet.append(["Jan", 100, "North", 480])
+            sheet.append(["Apr", 135, "South", 460])
+            handle = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+            handle.close()
+            book.save(handle.name)
+            payload = __import__("base64").b64encode(Path(handle.name).read_bytes()).decode()
+            os.unlink(handle.name)
+            user = {"email": "ada@example.edu", "groups": ["staff"]}
+
+            def ask(question: str) -> str:
+                return analyze(runtime, user, "offices.xlsx", payload, question, False, NOW)["answer"]
+
+            office = ask("Which office beat the other?")
+            self.assertIn("North 480 beat South 460", office)
+            self.assertNotIn("Apr 135 beat Jan 100", office)
+            month = ask("Which month beat the other?")
+            self.assertIn("Apr 135 beat Jan 100", month)
+            self.assertNotIn("North 480 beat South 460", month)
+        finally:
+            if previous is None:
+                os.environ.pop("PATH", None)
+            else:
+                os.environ["PATH"] = previous
+
+
+class DenylistTests(unittest.TestCase):
+    def test_a_live_socket_closes_when_the_denylist_gains_the_token_hash(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        sessions = root / "chat-sessions.json"
+        token = "bob-live"
+        email = "bob@example.edu"
+        SessionBook(sessions).record(token, email, device="Browser", ip="127.0.0.1", now=NOW)
+        upstream = socket.socket()
+        upstream.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        upstream.bind(("127.0.0.1", 0))
+        upstream.listen(4)
+
+        def serve() -> None:
+            try:
+                connection, _address = upstream.accept()
+            except OSError:
+                return
+            data = b""
+            connection.settimeout(5)
+            try:
+                while b"\r\n\r\n" not in data:
+                    chunk = connection.recv(4096)
+                    if not chunk:
+                        return
+                    data += chunk
+                connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nhello-from-upstream")
+                connection.settimeout(30)
+                while connection.recv(4096):
+                    pass
+            except OSError:
+                pass
+            finally:
+                connection.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        gate = Gate(
+            upstream=f"http://127.0.0.1:{upstream.getsockname()[1]}",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "catalog.json",
+            membership_path=root / "membership.json",
+            secrets_dir=root / "secrets",
+            sessions_path=sessions,
+            clock=lambda: NOW,
+        )
+        front = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler())
+        threading.Thread(target=front.serve_forever, daemon=True).start()
+        client = socket.socket()
+        try:
+            client.connect(("127.0.0.1", front.server_address[1]))
+            client.sendall(
+                (
+                    "GET /ws/socket.io/?EIO=4&transport=websocket HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{front.server_address[1]}\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    "Cookie: token=bob-live\r\n"
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                    "Sec-WebSocket-Version: 13\r\n"
+                    "\r\n"
+                ).encode()
+            )
+            opened = b""
+            client.settimeout(5)
+            while b"hello-from-upstream" not in opened:
+                chunk = client.recv(4096)
+                self.assertTrue(chunk, opened)
+                opened += chunk
+            self.assertIn(b" 101 ", opened)
+            digest = sha256(token.encode()).hexdigest()
+            sessions.with_name("revoked-tokens.json").write_text(json.dumps({"tokens": [digest]}) + "\n")
+            later = (NOW + timedelta(seconds=90)).isoformat()
+            sessions.write_text(
+                json.dumps(
+                    {
+                        "sessions": {digest: {"email": email, "device": "Browser", "ip": "127.0.0.1", "issued_at": later, "last_seen": later}},
+                        "cutoffs": {},
+                        "everyone_cutoff": "",
+                        "disabled": {},
+                        "revoked_tokens": [],
+                    }
+                )
+            )
+            started = time.monotonic()
+            client.settimeout(5)
+            try:
+                leftover = client.recv(4096)
+            except (TimeoutError, socket.timeout):
+                self.fail("the chat socket was still open 5s after the denylist was written")
+            except ConnectionResetError:
+                leftover = b""
+            self.assertEqual(leftover, b"")
+            self.assertLess(time.monotonic() - started, 5)
+        finally:
+            client.close()
+            front.shutdown()
+            front.server_close()
+            upstream.close()
+
+    def test_a_percent_encoded_cookie_matches_the_stored_hash(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        sessions = root / "chat-sessions.json"
+        email = "bob@example.edu"
+        (root / "membership.json").write_text(
+            json.dumps({email: {"succeeded_at": NOW.isoformat(), "groups": ["staff"], "directory_state": "ok"}})
+        )
+        SessionBook(sessions).record("abc==", email, device="Browser", ip="127.0.0.1", now=NOW)
+
+        class Upstream(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_GET(self):  # noqa: N802
+                raw = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        gate = Gate(
+            upstream=f"http://127.0.0.1:{upstream.server_address[1]}",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "catalog.json",
+            membership_path=root / "membership.json",
+            secrets_dir=root / "secrets",
+            sessions_path=sessions,
+            clock=lambda: NOW,
+        )
+        front = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler())
+        threading.Thread(target=front.serve_forever, daemon=True).start()
+        port = front.server_address[1]
+
+        def get(cookie: str) -> int:
+            request = urllib.request.Request(f"http://127.0.0.1:{port}/api/config", headers={"Cookie": cookie})
+            try:
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    return response.status
+            except urllib.error.HTTPError as exc:
+                return exc.code
+
+        try:
+            self.assertEqual(get("token=abc%3D%3D"), 200)
+            digest = sha256(b"abc==").hexdigest()
+            sessions.with_name("revoked-tokens.json").write_text(json.dumps({"tokens": [digest]}) + "\n")
+            self.assertEqual(get("token=abc%3D%3D"), 401)
+        finally:
+            front.shutdown()
+            front.server_close()
+            upstream.shutdown()
+            upstream.server_close()
+
+
+class IdleChatTests(unittest.TestCase):
+    def test_the_first_chat_after_a_502_is_retried(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        sessions = root / "chat-sessions.json"
+        email = "ada@example.edu"
+        (root / "membership.json").write_text(
+            json.dumps({email: {"succeeded_at": NOW.isoformat(), "groups": ["staff"], "directory_state": "ok"}})
+        )
+        SessionBook(sessions).record("idle-token", email, device="Browser", ip="127.0.0.1", now=NOW)
+        hits = {"n": 0}
+
+        class Upstream(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                hits["n"] += 1
+                if hits["n"] == 1:
+                    raw = b'{"detail":"idle"}'
+                    status = 502
+                else:
+                    raw = json.dumps({"choices": [{"message": {"content": REPLY}}]}).encode()
+                    status = 200
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        gate = Gate(
+            upstream=f"http://127.0.0.1:{upstream.server_address[1]}",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "catalog.json",
+            membership_path=root / "membership.json",
+            secrets_dir=root / "secrets",
+            sessions_path=sessions,
+            clock=lambda: NOW,
+        )
+        front = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler())
+        threading.Thread(target=front.serve_forever, daemon=True).start()
+        body = json.dumps({"model": "wingman-test", "messages": [{"role": "user", "content": "hi"}]}).encode()
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{front.server_address[1]}/api/chat/completions",
+            data=body,
+            headers={"Authorization": "Bearer idle-token", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                status = response.status
+                raw = response.read()
+            self.assertEqual(status, 200)
+            self.assertIn(REPLY, raw.decode())
+            self.assertGreaterEqual(hits["n"], 2)
+        finally:
+            front.shutdown()
+            front.server_close()
+            upstream.shutdown()
+            upstream.server_close()
+
+
+class RestoreChatTests(unittest.TestCase):
+    def test_a_deleted_chat_returns_and_a_failed_load_restarts(self) -> None:
+        conninfo = os.environ.get("WINGMAN_TEST_DATABASE", "")
+        docker = _docker()
+        _require(self, bool(conninfo), "WINGMAN_TEST_DATABASE is required")
+        _require(self, docker is not None, "docker is required to stop and start a container")
+        _require(self, shutil.which("restic") is not None and shutil.which("psql") is not None, "restic and psql are required")
+        env, _password = _pg_env(conninfo)
+        dbname = f"rc8c{os.getpid()}"
+        admin = dict(env)
+        admin["PGDATABASE"] = "postgres"
+        created = subprocess.run(
+            ["psql", "-v", "ON_ERROR_STOP=1", "-c", f"CREATE DATABASE {dbname}"],
+            capture_output=True,
+            text=True,
+            env=admin,
+            check=False,
+        )
+        self.assertEqual(created.returncode, 0, created.stderr[-400:])
+        env["PGDATABASE"] = dbname
+        previous = {key: os.environ.get(key) for key in ("PGHOST", "PGPORT", "PGUSER", "PGDATABASE", "PGPASSWORD")}
+        os.environ.update({key: value for key, value in env.items() if key.startswith("PG")})
+        folder = Path(tempfile.mkdtemp())
+        repo = folder / "repo"
+        dump = folder / "dump" / "postgres.sql"
+        dump.parent.mkdir()
+        name = f"wingman-rc8-sleep-{os.getpid()}"
+        restic_password = "restic-rc8-only"
+
+        def psql(sql: str) -> str:
+            completed = subprocess.run(
+                ["psql", "-v", "ON_ERROR_STOP=1", "-d", dbname, "-c", sql],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr[-400:])
+            return completed.stdout
+
+        try:
+            psql("CREATE TABLE chat (id text PRIMARY KEY, title text)")
+            psql("CREATE TABLE access_grant (id text PRIMARY KEY)")
+            psql("INSERT INTO chat VALUES ('c1', 'north-office')")
+            psql("INSERT INTO access_grant VALUES ('g1')")
+            dumped = subprocess.run(
+                ["pg_dump", "--no-owner", "--no-privileges", "-d", dbname],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(dumped.returncode, 0, dumped.stderr[-400:])
+            self.assertIn("CREATE TABLE", dumped.stdout)
+            self.assertIn("access_grant", dumped.stdout)
+            self.assertNotIn("DROP TABLE", dumped.stdout)
+            dump.write_text(dumped.stdout)
+            os.chmod(dump, 0o600)
+            subprocess.run(["restic", "init", "--repo", str(repo)], env={**env, "RESTIC_PASSWORD": restic_password}, check=True, capture_output=True)
+            subprocess.run(
+                ["restic", "backup", "--repo", str(repo), str(dump)],
+                env={**env, "RESTIC_PASSWORD": restic_password},
+                check=True,
+                capture_output=True,
+            )
+            psql("DELETE FROM chat")
+            self.assertNotIn("north-office", psql("SELECT title FROM chat"))
+            subprocess.run(docker + ["rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            started = subprocess.run(docker + ["run", "-d", "--name", name, PYTHON_IMAGE, "sleep", "300"], capture_output=True, text=True, check=False)
+            self.assertEqual(started.returncode, 0, started.stderr[-400:])
+            apply_backup_restore(
+                snapshot="latest",
+                repository=repo,
+                password=restic_password,
+                staging=folder / "staging",
+                stop_command=docker + ["stop", name],
+                start_command=docker + ["start", name],
+                psql_command=["psql", "-v", "ON_ERROR_STOP=1", "-d", dbname, "-f", "-"],
+                verify_command=["psql", "-v", "ON_ERROR_STOP=1", "-d", dbname, "-c", "SELECT 1"],
+            )
+            self.assertIn("north-office", psql("SELECT title FROM chat"))
+            self.assertIn("g1", psql("SELECT id FROM access_grant"))
+            dump.write_text("this is not sql;\n")
+            subprocess.run(
+                ["restic", "backup", "--repo", str(repo), str(dump)],
+                env={**env, "RESTIC_PASSWORD": restic_password},
+                check=True,
+                capture_output=True,
+            )
+            with self.assertRaises(RuntimeError) as caught:
+                apply_backup_restore(
+                    snapshot="latest",
+                    repository=repo,
+                    password=restic_password,
+                    staging=folder / "staging-bad",
+                    stop_command=docker + ["stop", name],
+                    start_command=docker + ["start", name],
+                    psql_command=["psql", "-v", "ON_ERROR_STOP=1", "-d", dbname, "-f", "-"],
+                    verify_command=["psql", "-v", "ON_ERROR_STOP=1", "-d", dbname, "-c", "SELECT 1"],
+                )
+            self.assertEqual(str(caught.exception), "The restore did not finish.")
+            self.assertNotIn(restic_password, str(caught.exception))
+            self.assertIn("north-office", psql("SELECT title FROM chat"))
+            running = subprocess.check_output(docker + ["inspect", "-f", "{{.State.Running}}", name], text=True).strip()
+            self.assertEqual(running, "true")
+        finally:
+            subprocess.run(
+                ["psql", "-v", "ON_ERROR_STOP=1", "-c", f"DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"],
+                capture_output=True,
+                text=True,
+                env=admin,
+                check=False,
+            )
+            if docker:
+                subprocess.run(docker + ["rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+class SkillImageTests(unittest.TestCase):
+    def test_a_host_shebang_is_missing_and_the_image_venv_runs_offline(self) -> None:
+        docker = _docker()
+        _require(self, docker is not None, "docker is required")
+        folder = Path(tempfile.mkdtemp())
+        binary = folder / "skillspector"
+        binary.write_text("#!/usr/bin/python3\nprint('ran')\n")
+        binary.chmod(0o755)
+        host = subprocess.run(
+            docker + ["run", "--rm", "-v", f"{binary}:/tmp/skillspector:ro", PYTHON_IMAGE, "sh", "-c", "/tmp/skillspector"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(host.returncode, 0)
+        self.assertIn("not found", (host.stdout + host.stderr).lower())
+        tag = f"wingman-skillspector:rc8shebang-{os.getpid()}"
+        built = subprocess.run(
+            docker + ["build", "-f", str(ROOT / "compose" / "skillspector.Dockerfile"), "-t", tag, str(ROOT)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=600,
+        )
+        self.assertEqual(built.returncode, 0, built.stderr[-800:])
+        try:
+            version = subprocess.run(
+                docker
+                + ["run", "--rm", "--network", "none", "--entrypoint", "/opt/skillspector-venv/bin/skillspector", tag, "--version"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(version.returncode, 0, version.stderr[-800:])
+            self.assertIn("2.13.0", version.stdout + version.stderr)
+        finally:
+            subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+if __name__ == "__main__":
+    unittest.main()

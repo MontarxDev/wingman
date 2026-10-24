@@ -1,0 +1,15 @@
+# Opt-in only. Merged when MS365_DRAFTS=true. Replaces the read-only command.
+# The tool pattern is create-draft-email plus read tools. It does not include send-mail or send-draft-message.
+services:
+  ms365:
+    command:
+      - --http
+      - "3000"
+      - --org-mode
+      - --enabled-tools
+      - ${MS365_ENABLED_TOOLS}
+      - --allowed-scopes
+      - ${MS365_SCOPES}
+      - --no-dynamic-registration
+      - --public-url
+      - ${MS365_PUBLIC_URL}

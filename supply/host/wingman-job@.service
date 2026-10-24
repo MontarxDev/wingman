@@ -1,0 +1,12 @@
+[Unit]
+Description=Wingman scheduled job %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/var/lib/wingman/home
+Environment=XDG_CACHE_HOME=/var/lib/wingman/home/cache
+Environment=RESTIC_CACHE_DIR=/var/lib/wingman/home/restic
+ExecStartPre=/bin/mkdir -p /var/lib/wingman/home/cache
+ExecStart=/usr/bin/python3 /opt/wingman/scripts/jobs.py %i
+Nice=10
