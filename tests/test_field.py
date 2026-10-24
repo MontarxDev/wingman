@@ -1,4 +1,4 @@
-"""Regressions from the StormView install of 0.2.4 (Mint 22.3, RTX 3080 10GB)."""
+"""Regressions from the field-test install of 0.2.4 (Mint 22.3, RTX 3080 10GB)."""
 
 import inspect
 import io
@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class StormViewTests(unittest.TestCase):
+class FieldTests(unittest.TestCase):
     def test_a_postgres_can_drop_privileges_and_serve_tls(self):
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
         db = compose.split("\n  db:\n", 1)[1].split("\n  ollama:\n", 1)[0]
@@ -248,7 +248,7 @@ class StormViewTests(unittest.TestCase):
         self.assertIn("--skip-db-update", command)
         self.assertIn("--timeout", command)
         self.assertIn("@sha256:", command[-1])
-        self.assertEqual(scan_image("example.invalid/not-pulled:stormview"), "not pulled")
+        self.assertEqual(scan_image("example.invalid/not-pulled:unused"), "not pulled")
         self.assertIn("scan timed out", (ROOT / "scripts" / "security_scan.py").read_text())
 
     def test_o_page_polls_do_not_extend_the_idle_timeout(self):

@@ -81,18 +81,18 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | Lockdown honored by the gate | built | `sudo wingman lockdown` writes `/etc/wingman/lockdown` and `/etc/wingman/runtime/lockdown`. Ordinary sign-in and ordinary sessions receive HTTP 403. The break-glass account can still sign in. Firewall rules are not changed. | `tests/test_sessions.py` |
 | One click in the admin UI | not feasible as a second switch | The command is the switch. The page does not add another flag the gate would ignore. | — |
 
-## StormView 0.2.8
+## Field test 0.2.8
 
 The 0.2.4 package was installed on Linux Mint 22.3 with an RTX 3080 (10 GB). These rows are what that run showed, and what 0.2.8 changes. The tests run on a developer machine. This machine did not run Ollama, egress, host setup, or a live database.
 
 | Control | Status | What it does | Test |
 | --- | --- | --- | --- |
-| Database container starts | built | Postgres starts as root so the image can drop to the database user, then serves TLS (`sslmode=require`). | `tests/test_stormview.py` |
-| Encrypted backups | built | Nightly and manual backups copy the dump into restic and delete the plaintext file. The weekly restore test reads a snapshot and does not replace the live database. | `tests/test_stormview.py` |
-| Idle timeout | built | Loading a page does not count as activity. Sending a message does. | `tests/test_stormview.py` |
-| Image scan | built | `wingman security` skips images that are not pulled and skips vLLM unless that engine is selected. Each scan has a short timeout. | `tests/test_stormview.py` |
-| gVisor runtime | built | runsc is the code runner runtime. It is merged into Docker's config with platform systrap, other runtimes stay, and Docker restarts when the file changes. | `tests/test_stormview.py`; `tests/test_rc7.py` |
-| Citation names | built | An empty citation name is filled from the ingest catalog. | `tests/test_stormview.py` |
+| Database container starts | built | Postgres starts as root so the image can drop to the database user, then serves TLS (`sslmode=require`). | `tests/test_field.py` |
+| Encrypted backups | built | Nightly and manual backups copy the dump into restic and delete the plaintext file. The weekly restore test reads a snapshot and does not replace the live database. | `tests/test_field.py` |
+| Idle timeout | built | Loading a page does not count as activity. Sending a message does. | `tests/test_field.py` |
+| Image scan | built | `wingman security` skips images that are not pulled and skips vLLM unless that engine is selected. Each scan has a short timeout. | `tests/test_field.py` |
+| gVisor runtime | built | runsc is the code runner runtime. It is merged into Docker's config with platform systrap, other runtimes stay, and Docker restarts when the file changes. | `tests/test_field.py`; `tests/test_rc7.py` |
+| Citation names | built | An empty citation name is filled from the ingest catalog. | `tests/test_field.py` |
 | Installer end to end in CI | built | GitHub Actions runs the unit tests, builds the `.deb`, and runs the installer with the small E2E model. | `.github/workflows/ci.yml`, `tests/e2e_deb.sh` |
 | Outside app connections | built | A person stores their own token for a catalog MCP server. The token is encrypted. The default is read only. A write needs the words ALLOW WRITE. The module does not open a socket and does not add the server to the chat tool list. | `tests/test_connections.py` |
 
