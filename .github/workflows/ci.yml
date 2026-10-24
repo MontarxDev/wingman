@@ -41,9 +41,9 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-          sudo apt-get install -y python3-venv postgresql-client
+          sudo apt-get install -y python3-venv postgresql-client restic
           python3 -m venv --system-site-packages /tmp/wingman-tests
-          /tmp/wingman-tests/bin/pip install 'python-docx==1.2.0'
+          /tmp/wingman-tests/bin/pip install 'python-docx==1.2.0' 'openpyxl==3.1.5'
           /tmp/wingman-tests/bin/python -m unittest discover -s tests -t . -p 'test_*.py'
       - name: Purge then reinstall over kept volumes
         run: /tmp/wingman-tests/bin/python -m unittest tests.test_rc5.KeptVolumeReinstallTests.test_purge_then_reinstall_over_kept_volumes
@@ -51,7 +51,40 @@ jobs:
         run: |
           /tmp/wingman-tests/bin/pip install playwright
           sudo /tmp/wingman-tests/bin/playwright install --with-deps chromium
-          WINGMAN_BROWSER=1 /tmp/wingman-tests/bin/python -m unittest tests.test_browser_gate
+          WINGMAN_BROWSER=1 /tmp/wingman-tests/bin/python -m unittest tests.test_browser_gate tests.test_rc7.RealChatTests
+      - name: Sandbox code runner
+        run: |
+          case "$(uname -m)" in
+            x86_64) ARCH=x86_64 ;;
+            aarch64|arm64) ARCH=aarch64 ;;
+            *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
+          esac
+          # gVisor publishes a tarball. The old bare runsc URL now returns 404.
+          curl -fsSL -o /tmp/gvisor.tar.bz2 "https://storage.googleapis.com/gvisor/releases/release/latest/${ARCH}/gvisor.tar.bz2"
+          curl -fsSL -o /tmp/gvisor.tar.bz2.sha512 "https://storage.googleapis.com/gvisor/releases/release/latest/${ARCH}/gvisor.tar.bz2.sha512"
+          (cd /tmp && sha512sum -c gvisor.tar.bz2.sha512)
+          tar -C /tmp -xjf /tmp/gvisor.tar.bz2 runsc containerd-shim-runsc-v1
+          sudo install -m 0755 /tmp/runsc /usr/local/bin/runsc
+          sudo install -m 0755 /tmp/containerd-shim-runsc-v1 /usr/local/bin/containerd-shim-runsc-v1
+          sudo runsc install
+          sudo python3 - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path("/etc/docker/daemon.json")
+          data = {}
+          if path.is_file() and path.read_text().strip():
+              data = json.loads(path.read_text())
+          runtimes = data.setdefault("runtimes", {})
+          runsc = runtimes.setdefault("runsc", {})
+          runsc["path"] = runsc.get("path") or "/usr/local/bin/runsc"
+          args = list(runsc.get("runtimeArgs") or [])
+          if "--platform=systrap" not in args:
+              args.append("--platform=systrap")
+          runsc["runtimeArgs"] = args
+          path.write_text(json.dumps(data, indent=2) + "\n")
+          PY
+          sudo systemctl reload docker || sudo kill -SIGHUP "$(pidof dockerd)"
+          WINGMAN_SANDBOX=1 /tmp/wingman-tests/bin/python -m unittest tests.test_rc7.SandboxTests
       - name: Install syft
         run: |
           curl -fsSL -o /tmp/syft.tar.gz https://github.com/anchore/syft/releases/download/v1.55.0/syft_1.55.0_linux_amd64.tar.gz

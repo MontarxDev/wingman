@@ -125,6 +125,10 @@ class SessionBook:
     def __init__(self, path: Path):
         self.path = Path(path)
 
+    def denylist_path(self) -> Path:
+        """Hashes of revoked sign-ins. Rewriting the session file cannot clear this."""
+        return self.path.with_name("revoked-tokens.json")
+
     def settings(self) -> dict:
         path = self.path.parent / "session-policy.json"
         if not path.is_file():
@@ -156,7 +160,7 @@ class SessionBook:
 
         def change(data: dict) -> None:
             digest = _token_hash(token)
-            if digest in _revoked_list(data):
+            if digest in _revoked_list(data) or digest in self._denied_hashes():
                 raise SessionError("That sign-in was revoked.")
             data["sessions"][digest] = {
                 "email": address,
@@ -232,6 +236,7 @@ class SessionBook:
             for key in gone:
                 _deny_token(data, key)
                 data["sessions"].pop(key, None)
+            self._remember_denied(gone)
             counted["count"] = len(gone)
 
         self._mutate(change)
@@ -246,8 +251,10 @@ class SessionBook:
         def change(data: dict) -> None:
             data["everyone_cutoff"] = now.isoformat()
             counted["count"] = len(data["sessions"])
-            for key in list(data["sessions"]):
+            keys = list(data["sessions"])
+            for key in keys:
                 _deny_token(data, key)
+            self._remember_denied(keys)
 
         self._mutate(change)
         return {"count": counted["count"], "actor": actor, "reason": why}
@@ -283,7 +290,7 @@ class SessionBook:
 
     def _judge(self, data: dict, token: str, now: datetime, settings: dict) -> tuple[str, dict]:
         digest = _token_hash(token or "")
-        if digest and digest in _revoked_list(data):
+        if digest and (digest in self._denied_hashes() or digest in _revoked_list(data)):
             return "revoked", {}
         row = (data.get("sessions") or {}).get(digest)
         if not row:
@@ -359,3 +366,54 @@ class SessionBook:
             os.chmod(self.path, 0o600)
         except OSError:
             pass
+
+    def _denied_hashes(self) -> set[str]:
+        path = self.denylist_path()
+        if not path.exists():
+            return set()
+        with path.open("a+", encoding="utf-8") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                return set(self._read_denied(handle))
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    def _remember_denied(self, digests: list[str]) -> None:
+        fresh = [item for item in digests if item]
+        if not fresh:
+            return
+        path = self.denylist_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+", encoding="utf-8") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                current = self._read_denied(handle)
+                for item in fresh:
+                    if item not in current:
+                        current.append(item)
+                text = json.dumps({"tokens": current}, indent=2) + "\n"
+                handle.seek(0)
+                handle.truncate()
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+    def _read_denied(self, handle) -> list[str]:
+        handle.seek(0)
+        raw = handle.read() or ""
+        if not raw.strip():
+            return []
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise SessionError("The revoked sign-in list could not be read.") from exc
+        tokens = data.get("tokens") if isinstance(data, dict) else None
+        if not isinstance(tokens, list):
+            raise SessionError("The revoked sign-in list could not be read.")
+        return [str(item) for item in tokens if item]

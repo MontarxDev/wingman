@@ -1199,7 +1199,7 @@ document.getElementById("backups-run").addEventListener("click", function () {
 });
 document.getElementById("backups-restore").addEventListener("click", function () {
   const snapshot = document.getElementById("snapshot").value.trim();
-  confirmed("RESTORE", "This restores snapshot " + snapshot + " over the data. Type RESTORE.", function () {
+  confirmed("RESTORE", "This stops the assistant, replaces the database and files from snapshot " + snapshot + ", and starts the assistant again. Type RESTORE.", function () {
     return call("backups.restore", { snapshot: snapshot, confirm: "RESTORE" }).then(function (result) {
       if (!result.ran) {
         throw new Error(result.note || "The restore did not run.");

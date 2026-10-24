@@ -1821,22 +1821,49 @@ class AdminAgent:
         del actor
         self._confirm(args, "RESTORE")
         if not self.execute:
-            return {"ran": False, "note": "Restore is armed. It replaces the database and asks for the snapshot you named."}
+            return {
+                "ran": False,
+                "note": "Restore is armed. It stops the assistant, replaces the database and files from the snapshot, and starts the assistant again.",
+            }
         snapshot = _name(str(args.get("snapshot", "latest")))
         values = self._env()
         password = str(values.get("RESTIC_PASSWORD") or "")
         repository = Path(str(values.get("RESTIC_REPOSITORY") or "/srv/wingman/restic"))
         if not password:
             raise AgentError("The restore did not finish.")
-        from lib.supply import restic_environment
+        from lib.backup import apply_backup_restore
+        from lib.security.chats import psql_argv
 
-        completed = self._completed(
-            ["restic", "restore", snapshot, "--target", str(self.data / "restore")],
-            env=restic_environment(repository, password),
+        psql = self._compose_argv("exec", "-T", "db", *psql_argv("SELECT 1", {}))
+        verify = self._compose_argv(
+            "exec",
+            "-T",
+            "db",
+            "psql",
+            "-U",
+            "localdesk",
+            "-d",
+            "localdesk",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            "SELECT 1",
         )
-        if getattr(completed, "returncode", 1):
-            raise AgentError("The restore did not finish.")
-        return {"ran": True, "snapshot": snapshot}
+        try:
+            done = apply_backup_restore(
+                snapshot=snapshot,
+                repository=repository,
+                password=password,
+                staging=self.data / "restore",
+                stop_command=self._compose_argv("stop", "open-webui", "ingest", "chat-gate"),
+                start_command=self._compose_argv("up", "-d", "open-webui", "ingest", "chat-gate"),
+                psql_command=psql,
+                verify_command=verify,
+                run=self.runner,
+            )
+        except Exception:
+            raise AgentError("The restore did not finish.") from None
+        return {"ran": True, "snapshot": snapshot, "files": done.get("files", 0)}
 
     def _recent_quarantine(self) -> bool:
         if not self.quarantine.exists():

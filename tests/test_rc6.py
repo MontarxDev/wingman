@@ -175,23 +175,46 @@ class RestoreTests(Rc6Tests):
         state = root / "state"
         repo = root / "restic"
         secret = "restic-secret-rc6"
-        seen = {}
+        calls = []
 
         def runner(argv, **kwargs):
-            seen["argv"] = list(argv)
-            seen["env"] = kwargs.get("env") or {}
-            if seen["env"].get("RESTIC_PASSWORD") == secret and seen["env"].get("RESTIC_REPOSITORY") == str(repo):
-                return subprocess.CompletedProcess(argv, 0, "restored", "")
-            return subprocess.CompletedProcess(argv, 1, "", "missing repository")
+            env = kwargs.get("env") or {}
+            stdin = kwargs.get("input")
+            if "restore" in argv:
+                kind = "restic"
+                if "--target" in argv:
+                    target = Path(argv[argv.index("--target") + 1])
+                    target.mkdir(parents=True, exist_ok=True)
+                    (target / "postgres.sql").write_text("PostgreSQL database dump\n")
+            elif "psql" in argv and "-f" in argv:
+                kind = "psql"
+            elif "SELECT 1" in argv:
+                kind = "verify"
+            elif "stop" in argv:
+                kind = "stop"
+            elif "up" in argv:
+                kind = "start"
+            else:
+                kind = "other"
+            calls.append({"kind": kind, "argv": list(argv), "env": env, "stdin": stdin})
+            if kind == "restic":
+                if env.get("RESTIC_PASSWORD") == secret and env.get("RESTIC_REPOSITORY") == str(repo):
+                    return subprocess.CompletedProcess(argv, 0, "restored", "")
+                return subprocess.CompletedProcess(argv, 1, "", "missing repository")
+            return subprocess.CompletedProcess(argv, 0, "", "")
 
         agent = AdminAgent(state, root / "data", root / "install", runner=runner, execute=True)
         (state / "env").write_text(f'RESTIC_PASSWORD="{secret}"\nRESTIC_REPOSITORY="{repo}"\n')
         done = agent.backups_restore({"snapshot": "latest", "confirm": "RESTORE"}, "admin@example.edu")
         self.assertTrue(done["ran"])
-        self.assertEqual(seen["argv"][:2], ["restic", "restore"])
-        self.assertEqual(seen["env"]["RESTIC_PASSWORD"], secret)
-        self.assertTrue(seen["env"]["HOME"])
-        self.assertNotIn(secret, json.dumps({key: value for key, value in seen["env"].items() if key != "RESTIC_PASSWORD"}))
+        self.assertEqual([item["kind"] for item in calls][:4], ["stop", "restic", "psql", "start"])
+        restic_call = calls[1]
+        self.assertIn("restore", restic_call["argv"])
+        self.assertEqual(restic_call["env"]["RESTIC_PASSWORD"], secret)
+        self.assertTrue(restic_call["env"]["HOME"])
+        self.assertNotIn(secret, json.dumps({key: value for key, value in restic_call["env"].items() if key != "RESTIC_PASSWORD"}))
+        self.assertIn("PostgreSQL database dump", calls[2]["stdin"])
+        self.assertNotIn(secret, calls[2]["stdin"] or "")
 
         def fail(argv, **kwargs):
             del kwargs
@@ -364,19 +387,24 @@ class MailCertificateTests(Rc6Tests):
 class RunnerTests(Rc6Tests):
     def test_the_code_runner_uses_the_default_runtime_and_says_so(self) -> None:
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
-        block = compose.split("\n  code-runner:\n", 1)[1].split("\n  searxng:\n", 1)[0]
-        self.assertNotIn("runtime: runsc", block)
+        block = compose.split("\n  code-runner:\n", 1)[1].split("\n  terminal-bridge:\n", 1)[0]
+        self.assertIn("runtime: runsc", block)
+        self.assertNotIn("iptables-legacy:/usr/sbin/iptables", block)
         self.assertIn("- NET_RAW", block)
         self.assertIn("internal: true", compose.split("networks:", 1)[1])
         self.assertNotIn("docker.sock", block)
+        webui = compose.split("\n  open-webui:\n", 1)[1].split("\n  chat-gate:\n", 1)[0]
+        network = next(line for line in webui.splitlines() if "networks:" in line)
+        self.assertNotIn("sandbox", network)
         host = (ROOT / "scripts" / "host_setup.sh").read_text()
         wrapper = (ROOT / "sandbox" / "iptables-legacy").read_text()
         for name in ("ip_tables", "iptable_filter", "nf_tables"):
             self.assertIn(name, host)
             self.assertIn(name, wrapper)
+        self.assertIn("would exec itself", wrapper)
         health = code_runner_health(compose)
-        self.assertIn("default runtime", health)
-        self.assertIn("NET_RAW", health)
+        self.assertIn("gVisor", health)
+        self.assertIn("Open WebUI", health)
         self.assertNotIn("unhealthy", health)
         supply = (ROOT / "scripts" / "install_supply.py").read_text()
         self.assertIn("def register_gvisor", supply)
@@ -479,8 +507,8 @@ class InstallPathTests(Rc6Tests):
         readme = (ROOT / "README.md").read_text()
         wizard = (ROOT / "share" / "wizard" / "index.html").read_text()
         version = (ROOT / "VERSION").read_text().strip()
-        self.assertEqual(version, "1.0.0-rc6")
-        self.assertIn("wingman_1.0.0-rc6_amd64.deb", quick)
+        self.assertEqual(version, "1.0.0-rc7")
+        self.assertIn("wingman_1.0.0-rc7_amd64.deb", quick)
         self.assertIn("not a supported install", quick)
         self.assertNotIn("curl -fsSL", quick)
         self.assertIn("https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh", readme)

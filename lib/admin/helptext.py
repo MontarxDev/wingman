@@ -488,7 +488,7 @@ ADMIN_HELP: tuple[Help, ...] = (
     _help(
         "backups-restore",
         "Restore a backup",
-        "Replaces the current database from a snapshot. This is destructive.",
+        "Stops the assistant, replaces the database and files from a snapshot, and starts the assistant again. This is destructive.",
         (
             "A bad day can be rolled back to a snapshot that passed the restore test.",
             "You must type RESTORE, and the audit log records who did it.",

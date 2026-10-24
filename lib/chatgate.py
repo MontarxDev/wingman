@@ -81,6 +81,16 @@ _AUTH_PAGES = {
 }
 _SIGNIN_PAGE = ("index.html", "text/html; charset=utf-8")
 LOCKDOWN = "Ordinary sign-in is stopped. The break-glass account on this server is still accepted."
+_STATIC_PREFIXES = ("/_app/", "/static/", "/assets/", "/favicon", "/audio/", "/manifest")
+_STATIC_SUFFIXES = (".js", ".css", ".png", ".svg", ".woff", ".woff2", ".map", ".ico", ".webp", ".gif", ".jpg", ".jpeg")
+
+
+def _static_asset(target: str) -> bool:
+    """The chat page loads many files at once. Those must not trip the sign-in limit."""
+    path = target.split("?", 1)[0]
+    if path.startswith(_STATIC_PREFIXES):
+        return True
+    return path.endswith(_STATIC_SUFFIXES)
 
 
 def _skill_flags(payload: dict) -> dict:
@@ -191,6 +201,9 @@ class Gate:
                 self._go("DELETE")
 
             def _go(self, method: str) -> None:
+                if "websocket" in (self.headers.get("Upgrade") or "").lower():
+                    gate._relay_websocket(self)
+                    return
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
                 client = self.client_address[0] if isinstance(self.client_address, tuple) else ""
@@ -202,12 +215,20 @@ class Gate:
                     client,
                 )
                 self.send_response(status)
+                # Upstream responses are already decoded. Forwarding
+                # Transfer-Encoding: chunked makes the browser read the
+                # event stream as chunk sizes, so the model reply never appears.
                 for key, value in headers:
+                    if key.lower() in {"transfer-encoding", "content-length"}:
+                        continue
                     self.send_header(key, value)
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
-                self.wfile.write(raw)
+                try:
+                    self.wfile.write(raw)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
 
         return Handler
 
@@ -286,7 +307,12 @@ class Gate:
                 return branded
         if method == "GET" and target in _AUTH_PAGES:
             return self._static_page("auth", _AUTH_PAGES[target])
-        if target not in {"/health", "/healthz"} and client and not self.rates.allow(client, self.clock()):
+        if (
+            target not in {"/health", "/healthz"}
+            and not _static_asset(target)
+            and client
+            and not self.rates.allow(client, self.clock())
+        ):
             self._note("refused: rate limit")
             return self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."})
         if method == "POST" and target == "/api/v1/auths/signin":
@@ -325,7 +351,7 @@ class Gate:
         outbound = body
         if method == "POST" and target in {"/api/chat/completions", "/api/v1/chat/completions"}:
             outbound = self._chat_request(body, user)
-        status, response_headers, raw = self._proxy(method, path, headers, outbound)
+        status, response_headers, raw = self._proxy(method, path, headers, outbound, token=self._bearer(headers))
         if status >= 400 or not raw:
             return status, response_headers, raw
         if not self._content_path(target):
@@ -489,7 +515,14 @@ class Gate:
             raise
         self._touch(email)
         self._note("accepted sign-in")
-        return 200, [("Content-Type", "application/json")], raw
+        # The browser session is this cookie. Returning only the JSON token leaves
+        # Open WebUI on the splash: later calls have no session and come back 401.
+        cookie = f"token={token}; Path=/; HttpOnly; SameSite=Lax"
+        response_headers = [("Content-Type", "application/json"), ("Set-Cookie", cookie)]
+        for key, value in _headers:
+            if key.lower() == "set-cookie" and not value.lower().startswith("token="):
+                response_headers.append((key, value))
+        return 200, response_headers, raw
 
     def _code_ok(self, secret: str, code: str) -> bool:
         import hmac
@@ -883,13 +916,112 @@ class Gate:
                 groups = parsed
         return groups
 
-    def _proxy(self, method: str, path: str, headers: dict, body: bytes):
+    def _relay_websocket(self, handler) -> None:
+        """Copy a WebSocket, including the opening handshake, to Open WebUI.
+
+        The chat page asks for the model reply on /ws/socket.io. A normal HTTP
+        proxy never completes that upgrade, so the bubble stays empty and the
+        browser reconnects until the rate limit trips.
+        """
+        import select
+        import socket
+
+        headers = {key: value for key, value in handler.headers.items()}
+        client = handler.client_address[0] if isinstance(handler.client_address, tuple) else ""
+        if client and not self.rates.allow(client, self.clock()):
+            self._note("refused: rate limit")
+            self._write_handler(handler, *self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."}))
+            return
+        _email, failure = self._authenticate(headers, touch=False)
+        if failure:
+            self._write_handler(handler, *failure)
+            return
+        parts = urlsplit(self.upstream)
+        try:
+            upstream = socket.create_connection((parts.hostname, parts.port or 80), timeout=30)
+        except OSError:
+            self._write_handler(handler, *self._json(502, {"detail": "The chat service did not answer."}))
+            return
+        lines = [f"GET {handler.path} HTTP/1.1", f"Host: {parts.hostname}:{parts.port or 80}"]
+        for key, value in headers.items():
+            if key.lower() in {"host", "content-length"} or "\r" in value or "\n" in value:
+                continue
+            lines.append(f"{key}: {value}")
+        token = self._bearer(headers)
+        if token and not any(key.lower() == "authorization" for key in headers):
+            lines.append(f"Authorization: Bearer {token}")
+        try:
+            upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+            data = b""
+            while b"\r\n\r\n" not in data and len(data) < 65536:
+                chunk = upstream.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            handler.connection.sendall(data)
+            status_line = data.split(b"\r\n", 1)[0]
+            if b" 101 " not in status_line:
+                upstream.settimeout(0.5)
+                try:
+                    while True:
+                        more = upstream.recv(65536)
+                        if not more:
+                            break
+                        handler.connection.sendall(more)
+                except TimeoutError:
+                    pass
+                return
+            left = handler.connection
+            right = upstream
+            left.settimeout(None)
+            right.settimeout(None)
+            pair = [left, right]
+            while True:
+                readable, _writable, _errors = select.select(pair, [], [], 120)
+                if not readable:
+                    break
+                for sock in readable:
+                    other = right if sock is left else left
+                    try:
+                        chunk = sock.recv(65536)
+                    except OSError:
+                        return
+                    if not chunk:
+                        return
+                    try:
+                        other.sendall(chunk)
+                    except OSError:
+                        return
+        except OSError:
+            self._note("websocket relay closed")
+        finally:
+            handler.close_connection = True
+            try:
+                upstream.close()
+            except OSError:
+                pass
+
+    def _write_handler(self, handler, status: int, headers: list[tuple[str, str]], raw: bytes) -> None:
+        handler.send_response(status)
+        for key, value in headers:
+            if key.lower() in {"transfer-encoding", "content-length"}:
+                continue
+            handler.send_header(key, value)
+        handler.send_header("Content-Length", str(len(raw)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        handler.wfile.write(raw)
+
+    def _proxy(self, method: str, path: str, headers: dict, body: bytes, token: str = ""):
         parts = urlsplit(self.upstream)
         connection = HTTPConnection(parts.hostname, parts.port or 80, timeout=60)
         outbound = {}
         for key, value in headers.items():
-            if key.lower() in {"authorization", "content-type", "accept"}:
+            if key.lower() in {"authorization", "content-type", "accept", "cookie"}:
                 outbound[key] = value
+        session = token or self._bearer(headers)
+        if session and not any(key.lower() == "authorization" for key in outbound):
+            outbound["Authorization"] = f"Bearer {session}"
         if body and "Content-Type" not in outbound and "content-type" not in {key.lower() for key in outbound}:
             outbound["Content-Type"] = "application/json"
         try:

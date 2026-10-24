@@ -19,7 +19,9 @@ jobs:
           echo "bb65249542db5fedeeb4d3f9b018b75e7264dbfbbb10486f044581a92f90490d  /tmp/syft.tar.gz" | sha256sum -c
           sudo tar -C /usr/local/bin -xzf /tmp/syft.tar.gz syft
       - name: Build the Debian package
-        run: bash packaging/build-deb.sh
+        run: |
+          bash packaging/build-deb.sh
+          sha256sum dist/wingman_*_amd64.deb
       - uses: softprops/action-gh-release@v2
         with:
           fail_on_unmatched_files: false

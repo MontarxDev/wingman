@@ -202,9 +202,10 @@ class ListenerTests(unittest.TestCase):
 class RunnerAndProxyTests(unittest.TestCase):
     def test_code_runner_skips_nft_and_htpasswd_is_readable(self):
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
-        block = compose.split("\n  code-runner:\n", 1)[1].split("\n  searxng:\n", 1)[0]
+        block = compose.split("\n  code-runner:\n", 1)[1].split("\n  terminal-bridge:\n", 1)[0]
         self.assertIn('OPEN_TERMINAL_ALLOWED_DOMAINS: ""', block)
-        self.assertIn("sandbox/iptables-legacy:/usr/sbin/iptables:ro", block)
+        self.assertIn("runtime: runsc", block)
+        self.assertNotIn("sandbox/iptables-legacy:/usr/sbin/iptables:ro", block)
         self.assertIn("NET_ADMIN", block)
         self.assertNotIn("docker.sock", block)
         wrapper = ROOT / "sandbox" / "iptables-legacy"
@@ -212,6 +213,7 @@ class RunnerAndProxyTests(unittest.TestCase):
         self.assertIn("iptables-nft", text)
         self.assertIn("iptables-legacy", text)
         self.assertIn('exec "$bin"', text)
+        self.assertIn("would exec itself", text)
         self.assertTrue(os.access(wrapper, os.X_OK))
         proxy = compose.split("  oauth2-kuma:", 1)[1].split("  ms365:", 1)[0]
         self.assertIn("oauth2.htpasswd:/etc/oauth2/htpasswd:ro", proxy)
@@ -261,7 +263,7 @@ class PackageModeTests(unittest.TestCase):
         env["SOURCE_DATE_EPOCH"] = "1700000000"
         env.pop("WINGMAN_GPG_FINGERPRINT", None)
         env.pop("LOCALDESK_GPG_FINGERPRINT", None)
-        deb = ROOT / "dist" / "wingman_1.0.0-rc6_amd64.deb"
+        deb = ROOT / "dist" / "wingman_1.0.0-rc7_amd64.deb"
         hashes = []
         for umask in ("022", "0002"):
             proc = subprocess.run(

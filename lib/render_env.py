@@ -374,7 +374,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "id": "wingman-code",
             "name": "Sandboxed code runner",
             "enabled": True,
-            "url": "http://code-runner:8000",
+            "url": "http://terminal-bridge:8000",
             "key": env["OPEN_TERMINAL_API_KEY"],
             "auth_type": "bearer",
             "config": {"access_grants": tool_grants},

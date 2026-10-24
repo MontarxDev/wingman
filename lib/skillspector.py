@@ -304,7 +304,39 @@ def _finish_report(completed, pin: dict, *, llm: bool) -> dict | None:
     return report
 
 
+def _isolated() -> bool:
+    return os.environ.get("WINGMAN_SKILLSPECTOR_ISOLATED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _scan_via_socket(text: str, *, kind: str, llm: bool) -> dict:
+    """Ask the network-none sidecar. The chat gate cannot unshare its own namespace."""
+    import socket
+
+    address = os.environ.get("WINGMAN_SKILLSPECTOR_SOCKET", "").strip()
+    payload = json.dumps({"text": text, "kind": kind, "llm": bool(llm)}) + "\n"
+    try:
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(120)
+        client.connect(address)
+        client.sendall(payload.encode())
+        data = b""
+        while b"\n" not in data and len(data) < 1_000_000:
+            chunk = client.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        client.close()
+        report = json.loads(data.decode() or "{}")
+    except (OSError, json.JSONDecodeError):
+        return _unscanned("SkillSpector could not scan this item, so it stays blocked.")
+    if not isinstance(report, dict):
+        return _unscanned("SkillSpector could not scan this item, so it stays blocked.")
+    return report
+
+
 def _run_cli(text: str, *, kind: str, llm: bool) -> dict:
+    if os.environ.get("WINGMAN_SKILLSPECTOR_SOCKET", "").strip() and not _isolated():
+        return _scan_via_socket(text, kind=kind, llm=llm)
     binary = _binary()
     if not binary:
         return _unscanned("SkillSpector is not installed, so this item stays blocked.")
@@ -312,16 +344,16 @@ def _run_cli(text: str, *, kind: str, llm: bool) -> dict:
     with tempfile.TemporaryDirectory(prefix="wingman-scan-") as tmp:
         root = Path(tmp)
         (root / "SKILL.md").write_text(_markdown(kind, text), encoding="utf-8")
-        # Root must not pass --map-root-user: that user namespace hides files
-        # owned by anyone else, and unshare is often missing inside the chat
-        # gate container. Try the network namespace, then the binary itself.
+        # The chat-gate container cannot unshare. An already isolated scanner
+        # execs the binary. On the host, unshare --net is still tried first.
         # The proxy variables still point at a closed port.
         attempts = []
-        if not llm and shutil.which("unshare"):
-            attempts.append(scan_command(binary, root, llm=False))
-        elif llm and not shutil.which("unshare"):
+        isolated = _isolated()
+        if llm and not isolated and not shutil.which("unshare"):
             return _unscanned("The local review needs the same host tools as the static scan.")
-        if llm:
+        if not llm and not isolated and shutil.which("unshare"):
+            attempts.append(scan_command(binary, root, llm=False))
+        if llm and not isolated:
             attempts.append(scan_command(binary, root, llm=True))
         else:
             attempts.append(_direct_scan(binary, root, llm=False))

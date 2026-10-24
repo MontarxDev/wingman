@@ -1,6 +1,6 @@
 # Wingman quick start
 
-One page for the IT administrator installing release candidate **1.0.0-rc6** on the office server. Staff instructions are in `docs/USER.md`. Limits, hardware, and the directory work your Microsoft 365 or Active Directory admin must do are in `docs/HANDOFF.md`.
+One page for the IT administrator installing release candidate **1.0.0-rc7** on the office server. Staff instructions are in `docs/USER.md`. Limits, hardware, and the directory work your Microsoft 365 or Active Directory admin must do are in `docs/HANDOFF.md`.
 
 ## What you need
 
@@ -8,13 +8,13 @@ An Ubuntu 24.04 server, or a derivative whose `ID_LIKE` contains `ubuntu` and wh
 
 ## Install this candidate
 
-Download `wingman_1.0.0-rc6_amd64.deb` and `SHA256SUMS` from the GitHub Release for this version. That package is the install. Release assets are the download. Actions artifacts are not, and that storage quota is already exhausted. The repository is private, so a raw `install.sh` one-liner returns 404 and is not a supported install.
+Download `wingman_1.0.0-rc7_amd64.deb` and `SHA256SUMS` from the GitHub Release for this version. That package is the install. Release assets are the download. Actions artifacts are not, and that storage quota is already exhausted. A raw copy of install.sh is not a supported install.
 
 On the Release page, while signed in to GitHub, save both files. Then:
 
 ```bash
 sha256sum -c SHA256SUMS
-sudo apt install ./wingman_1.0.0-rc6_amd64.deb
+sudo apt install ./wingman_1.0.0-rc7_amd64.deb
 ```
 
 A fine-grained token that can read this repository's releases can download the same asset without a browser. Use the asset API URL from the Release (it looks like `https://api.github.com/repos/MontarxDev/wingman/releases/assets/<id>`):
@@ -23,13 +23,11 @@ A fine-grained token that can read this repository's releases can download the s
 curl -L \
   -H "Authorization: Bearer $GITHUB_TOKEN" \
   -H "Accept: application/octet-stream" \
-  -o wingman_1.0.0-rc6_amd64.deb \
+  -o wingman_1.0.0-rc7_amd64.deb \
   "https://api.github.com/repos/MontarxDev/wingman/releases/assets/ASSET_ID"
 ```
 
-If you already have the `.deb` on disk, `sudo bash install.sh --deb ./wingman_1.0.0-rc6_amd64.deb` installs that file and does not clone the repository.
-
-Do not install with `curl` of `install.sh`. A private raw URL returns 404. The Release `.deb` above is the path that works. `--version cursor/localdesk-installer-4185` is only a note for this branch. It is not a supported install.
+If you already have the `.deb` on disk, `sudo bash install.sh --deb ./wingman_1.0.0-rc7_amd64.deb` installs that file and does not clone the repository.
 
 The package prints a setup code and `Open http://127.0.0.1:8790/setup`. From your laptop:
 

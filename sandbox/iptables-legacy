@@ -39,4 +39,13 @@ bin=$(choose) || {
   echo "iptables filter table is not available; leaving egress to the sandbox network." >&2
   exit 0
 }
+# A bind mount over the /usr/sbin/iptables symlink used to replace the real
+# nft binary with this script. Executing that path then forked until the
+# process limit. Refuse to exec ourselves.
+self=$(readlink -f "$0" 2>/dev/null || printf '%s\n' "$0")
+target=$(readlink -f "$bin" 2>/dev/null || printf '%s\n' "$bin")
+if [ "$target" = "$self" ]; then
+  echo "iptables wrapper would exec itself; leaving egress to the sandbox network." >&2
+  exit 0
+fi
 exec "$bin" "$@"

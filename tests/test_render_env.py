@@ -43,7 +43,7 @@ class RenderEnvTests(unittest.TestCase):
         self.assertEqual(json.loads(env["TOOL_SERVER_CONNECTIONS"]), [])
         terminal = json.loads(env["TERMINAL_SERVER_CONNECTIONS"])
         self.assertEqual(terminal[0]["config"]["access_grants"], [])
-        self.assertEqual(terminal[0]["url"], "http://code-runner:8000")
+        self.assertEqual(terminal[0]["url"], "http://terminal-bridge:8000")
 
     def test_entra_syncs_groups_and_does_not_share_by_default(self):
         tenant = "72f988bf-86f1-41af-91ab-2d7cd011db47"

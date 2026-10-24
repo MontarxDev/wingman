@@ -42,7 +42,7 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | Prompt-injection fence on retrieved chunks | built | Allowed chunks are wrapped with `[untrusted document]`. The other group's chunk is still dropped. The model's answer is not wrapped. | `tests/test_sessions.py` |
 | Tool-use allowlist | existing | Direct tool servers are off. The code runner starts with an empty group grant. MCP is admin-configured. | `tests/test_render_env.py` |
 | MCP address check | built | Only an HTTP URL on localhost, a single Docker label, `host.docker.internal`, or a private address. | `tests/test_reuse.py` |
-| Code runner limits | existing | Default runtime, NET_RAW, read-only root, no outbound domains, 2g memory, 128 pids, no published port, no Docker socket. gVisor is registered and is not this service's runtime. | `tests/test_hardening.py`; `tests/test_rc6.py` |
+| Code runner limits | existing | gVisor (`runsc`), NET_RAW, read-only root, no outbound domains, 2g memory, 128 pids, no published port, no Docker socket. The iptables wrapper is a regular file in the image. Open WebUI is not on the sandbox network. | `tests/test_hardening.py`; `tests/test_rc6.py`; `tests/test_rc7.py` |
 | Analysis import list | built | `analysis_imports` flags anything outside the pinned set. The runner process does not call it. | `tests/test_reuse.py` |
 | Web search per group | existing | Web search stays off until a group is granted. SearxNG is an optional profile. | `tests/test_render_env.py` |
 
@@ -53,7 +53,7 @@ Status is **existing** (already shipped before 0.2.6), **built** (glue added in 
 | TLS 1.2 and 1.3 | existing | Rendered when a domain or a company certificate is set. | `tests/test_security_p0.py` |
 | HSTS | existing | `max-age=31536000; includeSubDomains` only when a domain is set. Plain HTTP on port 80 has no HSTS header. | `tests/test_supply.py` |
 | Firewall default deny and egress allowlist | existing | Scripts are shipped. This developer machine does not apply them. | `tests/test_supply.py` |
-| Rate limit | built | 120 requests a minute per client address inside the chat gate. `/health` is exempt. The counter resets when the process restarts. Caddy has no rate-limit module in the pinned image. | `tests/test_reuse.py` |
+| Rate limit | built | 120 requests a minute per client address inside the chat gate. `/health` and static chat assets are exempt, so loading the page does not loop on the limit. The counter resets when the process restarts. Caddy has no rate-limit module in the pinned image. | `tests/test_reuse.py`; `tests/test_rc7.py` |
 | Admin IP allowlist | built | `WINGMAN_ADMIN_ALLOWLIST` points at a file of addresses and CIDRs. An empty or missing file allows every address. The console trusts the first `X-Forwarded-For` hop because Caddy is the TCP peer. The admin container publishes no host port. | `tests/test_reuse.py` |
 | No outbound except the allowlist | existing | The allowlist file is rendered and shown on the security page. Applying iptables is an office step, not a test step. | `lib/admin/agent.py` `security_status` |
 
@@ -91,7 +91,7 @@ The 0.2.4 package was installed on Linux Mint 22.3 with an RTX 3080 (10 GB). The
 | Encrypted backups | built | Nightly and manual backups copy the dump into restic and delete the plaintext file. The weekly restore test reads a snapshot and does not replace the live database. | `tests/test_stormview.py` |
 | Idle timeout | built | Loading a page does not count as activity. Sending a message does. | `tests/test_stormview.py` |
 | Image scan | built | `wingman security` skips images that are not pulled and skips vLLM unless that engine is selected. Each scan has a short timeout. | `tests/test_stormview.py` |
-| gVisor runtime | built | runsc is merged into Docker's config, other runtimes stay, and Docker restarts when the file changes. | `tests/test_stormview.py` |
+| gVisor runtime | built | runsc is the code runner runtime. It is merged into Docker's config with platform systrap, other runtimes stay, and Docker restarts when the file changes. | `tests/test_stormview.py`; `tests/test_rc7.py` |
 | Citation names | built | An empty citation name is filled from the ingest catalog. | `tests/test_stormview.py` |
 | Installer end to end in CI | built | GitHub Actions runs the unit tests, builds the `.deb`, and runs the installer with the small E2E model. | `.github/workflows/ci.yml`, `tests/e2e_deb.sh` |
 | Outside app connections | built | A person stores their own token for a catalog MCP server. The token is encrypted. The default is read only. A write needs the words ALLOW WRITE. The module does not open a socket and does not add the server to the chat tool list. | `tests/test_connections.py` |

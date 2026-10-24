@@ -81,7 +81,8 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual((base / "etc" / "localdesk").resolve(), new.resolve())
             moved_audit = base / "srv" / "wingman" / "audit" / "day.jsonl"
             self.assertEqual(moved_audit.read_bytes(), original_audit)
-            self.assertTrue((base / "srv" / "localdesk").is_symlink())
+            self.assertFalse((base / "srv" / "localdesk").exists())
+            self.assertFalse((base / "srv" / "localdesk").is_symlink())
             service = base / "etc" / "systemd" / "system" / "wingman-setup.service"
             self.assertIn("ExecStart=/usr/bin/wingman setup\n", service.read_text())
             self.assertIn("Environment=WINGMAN_ROOT=/opt/wingman\n", service.read_text())

@@ -896,8 +896,60 @@ def _answer_table(table: dict, question: str) -> str:
     return " ".join(bits)
 
 
+def _comparison_answer(table: dict, question: str) -> str:
+    """Name the winning row when the question compares two values."""
+    folded = (question or "").lower()
+    if not any(token in folded for token in ("beat", "higher", "more than", "which", "greater", "outperform", "ahead of")):
+        return ""
+    columns = table["columns"]
+    rows = table["rows"]
+    if len(rows) < 2:
+        return ""
+    label_index = None
+    for index in range(len(columns)):
+        texts = [
+            str(row[index]).strip()
+            for row in rows
+            if len(row) > index and _numeric(row[index]) is None and str(row[index]).strip()
+        ]
+        if len(texts) >= 2:
+            label_index = index
+            break
+    if label_index is None:
+        return ""
+    value_index = _named_column(columns, question)
+    if value_index is None or value_index == label_index or not _column_numbers(table, value_index):
+        value_index = None
+        for index in range(len(columns)):
+            if index != label_index and _column_numbers(table, index):
+                value_index = index
+                break
+    if value_index is None:
+        return ""
+    pairs = []
+    for row in rows:
+        if len(row) <= max(label_index, value_index):
+            continue
+        label = str(row[label_index]).strip()
+        value = _numeric(row[value_index])
+        if label and value is not None:
+            pairs.append((label, value))
+    if len(pairs) < 2:
+        return ""
+    named = [pair for pair in pairs if pair[0].lower() in folded]
+    chosen = named if len(named) >= 2 else pairs
+    winner = max(chosen, key=lambda item: item[1])
+    loser = min(chosen, key=lambda item: item[1])
+    if winner[1] == loser[1]:
+        return ""
+    return f"{winner[0]} {winner[1]:g} beat {loser[0]} {loser[1]:g}."
+
+
 def _direct_answer(table: dict, question: str, fallback: int | None) -> str:
     """Answer the question from the table. A restatement of the question is not an answer."""
+    compared = _comparison_answer(table, question)
+    if compared:
+        return compared
     if not question:
         return ""
     columns = table["columns"]

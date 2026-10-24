@@ -757,7 +757,7 @@ class AdminAndCliTests(unittest.TestCase):
         self.assertIn("runtime", block)
         self.assertIn("/audit", block)
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("wingman_1.0.0-rc6_amd64.deb", readme)
+        self.assertIn("wingman_1.0.0-rc7_amd64.deb", readme)
         self.assertIn('id="reauth-code"', html)
         self.assertNotIn("denied until they sign in again", readme)
 

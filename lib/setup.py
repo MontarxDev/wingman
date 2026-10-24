@@ -406,27 +406,32 @@ def install_steps(answers: dict) -> list:
 def code_runner_health(compose_text: str | None = None) -> str:
     """Plain status for the code runner.
 
-    gVisor (runsc) exits 2 before the entrypoint on the kernels we tested, and
-    the restart loop then has no logs. The service uses the default runtime,
-    NET_RAW, and the host filter modules. The sandbox network stays internal.
+    gVisor is the default. The iptables wrapper is a regular file in the image.
+    A bind mount over the iptables symlink replaces the nft binary and the
+    wrapper then recurses until the process limit. Open WebUI is not on the
+    sandbox network.
     """
     text = compose_text if compose_text is not None else (ROOT / "compose" / "docker-compose.yml").read_text()
     block = ""
     if "\n  code-runner:\n" in text:
-        block = text.split("\n  code-runner:\n", 1)[1].split("\n  searxng:\n", 1)[0]
-    if "runtime: runsc" in block:
-        return (
-            "Code runner: unhealthy. It is set to gVisor (runsc), which exits before the entrypoint "
-            "and then restarts with no logs. Use the default runtime."
-        )
-    if "NET_RAW" not in block:
-        return (
-            "Code runner: unhealthy. The container is missing NET_RAW, so its firewall step can exit 2."
-        )
+        block = text.split("\n  code-runner:\n", 1)[1].split("\n  terminal-bridge:\n", 1)[0]
+    webui = ""
+    if "\n  open-webui:\n" in text:
+        webui = text.split("\n  open-webui:\n", 1)[1].split("\n  chat-gate:\n", 1)[0]
+    if "runtime: runsc" not in block:
+        return "Code runner: unhealthy. gVisor (runsc) is not the runtime."
+    if "iptables-legacy:/usr/sbin/iptables" in block:
+        return "Code runner: unhealthy. The iptables wrapper is mounted over a symlink and will recurse."
+    webui_network = ""
+    for line in webui.splitlines():
+        if "networks:" in line:
+            webui_network = line
+            break
+    if "sandbox" in webui_network:
+        return "Code runner: unhealthy. Open WebUI is on the sandbox network, so the sandbox can reach port 8080."
     return (
-        "Code runner: default runtime, NET_RAW, and an internal network with no outbound domains. "
-        "If it is down, load the ip_tables and iptable_filter modules and read its service status. "
-        "gVisor stays registered on the host and is not this service's runtime."
+        "Code runner: gVisor (runsc), an internal network, and no route to Open WebUI. "
+        "The firewall wrapper is a regular file in the image and probes nft and legacy."
     )
 
 

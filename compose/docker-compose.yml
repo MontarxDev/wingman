@@ -26,6 +26,7 @@ volumes:
   searxng:
   hf-cache:
   kuma:
+  skillspector:
 
 x-lockdown: &lockdown
   security_opt:
@@ -208,7 +209,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    networks: [private, sandbox]
+    # Not on the sandbox network. User code must not open a connection to port 8080.
+    networks: [private]
     healthcheck:
       test:
         [
@@ -240,6 +242,7 @@ services:
       WINGMAN_SECRETS: /etc/wingman/secrets
       WINGMAN_SESSIONS: /etc/wingman/runtime/chat-sessions.json
       WINGMAN_AUDIT_DIR: /audit
+      WINGMAN_SKILLSPECTOR_SOCKET: /skillspector/skillspector.sock
       CLAMD_HOST: ${CLAMD_HOST}
       CLAMD_SOCKET: ${CLAMD_SOCKET:-/run/clamav/clamd.ctl}
       CLAMD_REQUIRED: ${CLAMD_REQUIRED}
@@ -252,6 +255,7 @@ services:
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime
       - /srv/wingman/audit:/audit
       - /run/clamav:/run/clamav:ro
+      - skillspector:/skillspector
     tmpfs:
       - /tmp
       - /run
@@ -262,6 +266,27 @@ services:
     depends_on:
       open-webui:
         condition: service_healthy
+
+  skillspector:
+    <<: *lockdown
+    image: ${PYTHON_IMAGE}
+    network_mode: "none"
+    restart: unless-stopped
+    environment:
+      PYTHONPATH: /opt/wingman
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      WINGMAN_SKILLSPECTOR_ISOLATED: "1"
+      WINGMAN_SKILLSPECTOR: /opt/wingman/skillspector-venv/bin/skillspector
+      WINGMAN_SKILLSPECTOR_LISTEN: /skillspector/skillspector.sock
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+      - skillspector:/skillspector
+    tmpfs:
+      - /tmp
+    command: ["python", "-u", "/opt/wingman/compose/skillspector_sidecar.py"]
+    mem_limit: 512m
+    pids_limit: 64
 
   ingest:
     <<: *lockdown
@@ -331,8 +356,10 @@ services:
   code-runner:
     <<: *lockdown
     profiles: ["code"]
-    # The image entrypoint starts as root and drops privileges. no-new-privileges
-    # blocks that drop and the container exits, then unless-stopped starts it again.
+    # gVisor is the default. runc is not this service's runtime. The entrypoint
+    # starts as root, installs a deny-all OUTPUT rule, and drops privileges.
+    # no-new-privileges blocks that drop, so the caps stay until the entrypoint drops them.
+    runtime: runsc
     user: "0:0"
     security_opt:
       - no-new-privileges:false
@@ -345,15 +372,12 @@ services:
       - SETGID
       - SETUID
       # The entrypoint installs a deny-all OUTPUT rule, then capsh drops NET_ADMIN.
-      # NET_RAW is required for that rule on the default runtime. The wrapper
-      # probes nft and legacy, and exits 0 when neither filter table exists.
       - NET_ADMIN
       - NET_RAW
       - SETPCAP
-    # The default runtime is runc. runsc exits 2 before this entrypoint on the
-    # kernels we tested, and the restart loop then has no logs. gVisor is still
-    # registered on the host. The root stays read-only; the workspace is a tmpfs.
-    # A new container per calculation would need the Docker socket, which is not mounted.
+    # The wrapper is a regular file inside the image. Do not bind-mount it over
+    # /usr/sbin/iptables: that path is a symlink, Docker follows it, and the
+    # wrapper replaces the nft binary and recurses until the pid limit.
     build:
       context: ${WINGMAN_INSTALL_DIR}/sandbox
       args:
@@ -371,10 +395,8 @@ services:
       XDG_CACHE_HOME: /tmp
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONPYCACHEPREFIX: /tmp
-    # Probe nft or legacy at runtime. Both binaries are already in the image.
-    # OPEN_TERMINAL_ALLOWED_DOMAINS stays empty, so the entrypoint still denies outbound.
-    volumes:
-      - ${WINGMAN_INSTALL_DIR}/sandbox/iptables-legacy:/usr/sbin/iptables:ro
+      WINGMAN_IPTABLES_NFT: /usr/lib/wingman/iptables-nft
+      WINGMAN_IPTABLES_LEGACY: /usr/lib/wingman/iptables-legacy
     # The root is read-only. Charts and the terminal need a home directory
     # and shared memory, or the runner exits at start.
     shm_size: 256mb
@@ -389,6 +411,27 @@ services:
     mem_limit: 2g
     cpus: "1.0"
     pids_limit: 128
+
+  terminal-bridge:
+    <<: *lockdown
+    profiles: ["code"]
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ./telemetry.env
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      WINGMAN_TERMINAL_UPSTREAM: code-runner
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}/compose/terminal_bridge.py:/opt/wingman/terminal_bridge.py:ro
+    tmpfs:
+      - /tmp
+    command: ["python", "-u", "/opt/wingman/terminal_bridge.py"]
+    mem_limit: 64m
+    pids_limit: 32
+    networks: [private, sandbox]
+    depends_on:
+      - code-runner
 
   searxng:
     <<: *lockdown

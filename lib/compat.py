@@ -234,6 +234,9 @@ def migrate(root: str | Path = "/") -> list[str]:
         directory = base / rel
         if directory.is_dir():
             notes.extend(_migrate_units(directory))
+    from lib.units import cleanup_legacy_install
+
+    notes.extend(cleanup_legacy_install(base))
     return notes
 
 

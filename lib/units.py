@@ -86,6 +86,79 @@ def preserve_volume_env(root: str | Path = "/") -> bool:
     return True
 
 
+LEGACY_ADMIN_UNIT = "localdesk-admin-agent.service"
+
+
+def _is_host_root(base: Path) -> bool:
+    try:
+        return base.resolve() == Path("/").resolve()
+    except OSError:
+        return False
+
+
+def cleanup_legacy_install(root: str | Path = "/", run=None) -> list[str]:
+    """Remove leftovers a 0.2.4 purge left behind.
+
+    Called after migrate() has copied real directories onto the Wingman paths.
+    A symlink is unlinked and not followed, so it cannot delete the Wingman tree.
+    A dangling /run/localdesk symlink is removed. Docker volumes are not touched.
+    systemctl runs only for the host root, or when the caller passes run.
+    """
+    base = Path(root)
+    notes: list[str] = []
+    invoke = run
+    if invoke is None and _is_host_root(base):
+        invoke = subprocess.run
+    for relative, successor in (("opt/localdesk", "opt/wingman"), ("srv/localdesk", "srv/wingman")):
+        note = _drop_legacy_tree(base / relative, base / successor)
+        if note:
+            notes.append(note)
+    dangling = base / "run" / "localdesk"
+    if dangling.is_symlink() and not dangling.exists():
+        dangling.unlink()
+        notes.append(f"removed dangling {dangling}")
+    unit_dirs = [
+        base / "etc/systemd/system",
+        base / "lib/systemd/system",
+        base / "usr/lib/systemd/system",
+    ]
+    for directory in unit_dirs:
+        if not directory.is_dir():
+            continue
+        for path in list(directory.glob("localdesk-*")):
+            if not path.is_file() and not path.is_symlink():
+                continue
+            alias = path.is_symlink() and "wingman" in os.readlink(path)
+            drop = path.name == LEGACY_ADMIN_UNIT or not path.is_symlink()
+            if invoke is not None and (path.name == LEGACY_ADMIN_UNIT or not alias):
+                invoke(["systemctl", "stop", path.name], check=False)
+                invoke(["systemctl", "disable", path.name], check=False)
+                notes.append(f"stopped {path.name}")
+            if drop:
+                path.unlink()
+                notes.append(f"removed {path}")
+    return notes
+
+
+def _drop_legacy_tree(path: Path, successor: Path) -> str | None:
+    if path.is_symlink():
+        path.unlink()
+        return f"unlinked {path}"
+    if not path.exists():
+        return None
+    if successor.exists():
+        try:
+            if path.resolve() == successor.resolve():
+                return None
+        except OSError:
+            return None
+    if path.is_dir():
+        shutil.rmtree(path)
+        return f"removed {path}"
+    path.unlink()
+    return f"removed {path}"
+
+
 def remove_purge_files(root: str | Path = "/", run=None) -> list[str]:
     """Stop and disable every unit, then delete the files. Docker volumes are not touched."""
     runner = run if run is not None else subprocess.run
