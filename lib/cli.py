@@ -448,7 +448,7 @@ def _run_tui() -> dict:
         except json.JSONDecodeError:
             existing = {}
     installer = build_installer(detect_hardware(), existing=existing if isinstance(existing, dict) else {})
-    print("Wingman setup. Arrow keys move, Space selects, Enter folds a section.")
+    print("Wingman setup. One question at a time. Up and down choose. Left goes back. Right goes on.")
     return run_installer(installer, input_stream=tty, output_stream=tty)
 
 

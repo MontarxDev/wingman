@@ -1,13 +1,15 @@
 """Interactive installer for a plain SSH session.
 
-Arrow keys move, Space toggles, Enter expands a section or confirms install.
-Every option says what you get, what you lose, and two or more honest trade-offs.
+One question per screen. Up and down move the choices. Left goes back.
+Right or Enter goes on. The last screen is a review before anything is applied.
+Every choice says what you get, what you lose, and two or more honest trade-offs.
 No extra Python packages. Re-run it later; saved answers.json is the starting point.
+`--classic` on the command line keeps the old line-by-line prompts.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from lib.models import machine_profile, suggest_defaults
 
@@ -90,71 +92,127 @@ class Installer:
     sections: list[Section]
     values: dict
     profile: dict
-    index: int = 0
+    step: int = 0
+    cursor: int = 0
     done: bool = False
     message: str = ""
-    _rows: list[tuple] = field(default_factory=list)
 
-    def visible_rows(self) -> list[tuple]:
-        rows = []
-        for section in self.sections:
-            rows.append(("section", section.id, section.title))
-            if not section.open:
-                continue
-            if section.kind == "choice":
-                for choice in section.choices:
-                    rows.append(("choice", section.id, choice.id))
-            elif section.kind == "text":
-                rows.append(("text", section.id, section.id))
-            elif section.kind == "info":
-                rows.append(("info", section.id, section.id))
-            elif section.kind == "action":
-                rows.append(("action", section.id, section.id))
-        self._rows = rows
-        return rows
+    def questions(self) -> list[Section]:
+        """One setting per step. The review screen is not a setting."""
+        return [section for section in self.sections if section.kind in {"choice", "text"}]
+
+    def step_count(self) -> int:
+        return len(self.questions()) + 1
+
+    def on_review(self) -> bool:
+        return self.step >= len(self.questions())
+
+    def current(self) -> Section | None:
+        steps = self.questions()
+        if self.step < 0 or self.step >= len(steps):
+            return None
+        return steps[self.step]
 
     def handle(self, key: str) -> None:
-        rows = self.visible_rows()
-        if not rows:
+        if key in {"quit"}:
             return
-        self.index = max(0, min(self.index, len(rows) - 1))
-        if key in {"up", "k"}:
-            self.index = max(0, self.index - 1)
+        if self.on_review():
+            self._handle_review(key)
             return
-        if key in {"down", "j"}:
-            self.index = min(len(rows) - 1, self.index + 1)
+        section = self.current()
+        if section is None:
             return
-        kind, section_id, item_id = rows[self.index]
-        section = self._section(section_id)
-        if key in {"enter", "return"} and kind == "section":
-            section.open = not section.open
+        if section.kind == "text":
+            self._handle_text(section, key)
             return
-        if key in {"enter", "return", "space"} and kind == "choice":
-            self.values[section_id] = item_id
-            if section_id == "preset":
-                self._apply_preset(item_id)
-            return
-        if key in {"enter", "return"} and kind == "action":
-            missing = self._missing()
-            if missing:
-                self.message = missing
-                return
-            self.done = True
-            self.message = "Ready to install."
-            return
-        if kind == "text" and key == "backspace":
-            self.values[section_id] = str(self.values.get(section_id) or "")[:-1]
-            return
-        if kind == "text" and len(key) == 1 and key.isprintable() and key not in {"\x1b"}:
-            current = str(self.values.get(section_id) or "")
-            if len(current) < 80:
-                self.values[section_id] = current + key
+        self._handle_choice(section, key)
 
     def play(self, keys: list[str]) -> None:
         for key in keys:
             if self.done:
                 break
             self.handle(key)
+
+    def _handle_choice(self, section: Section, key: str) -> None:
+        last = max(0, len(section.choices) - 1)
+        if key in {"up", "k"}:
+            self.cursor = max(0, self.cursor - 1)
+            self._select_cursor(section)
+            return
+        if key in {"down", "j"}:
+            self.cursor = min(last, self.cursor + 1)
+            self._select_cursor(section)
+            return
+        if key in {"space"}:
+            self._select_cursor(section)
+            return
+        if key in {"right", "n", "enter", "return", "next"}:
+            self._select_cursor(section)
+            self._advance()
+            return
+        if key in {"left", "b", "back"}:
+            self._retreat()
+
+    def _handle_text(self, section: Section, key: str) -> None:
+        if key in {"left", "back"}:
+            self._retreat()
+            return
+        if key in {"right", "enter", "return", "next"}:
+            self._advance()
+            return
+        if key == "backspace":
+            self.values[section.id] = str(self.values.get(section.id) or "")[:-1]
+            return
+        if len(key) == 1 and key.isprintable() and key not in {"\x1b"}:
+            current = str(self.values.get(section.id) or "")
+            if len(current) < 80:
+                self.values[section.id] = current + key
+
+    def _handle_review(self, key: str) -> None:
+        if key in {"left", "b", "back"}:
+            self._retreat()
+            return
+        if key in {"right", "n", "enter", "return", "next"}:
+            missing = self._missing()
+            if missing:
+                self.message = missing
+                return
+            self.done = True
+            self.message = "Ready to install."
+
+    def _advance(self) -> None:
+        self.message = ""
+        self.step = min(self.step + 1, len(self.questions()))
+        self._land()
+
+    def _retreat(self) -> None:
+        self.message = ""
+        if self.step == 0:
+            return
+        self.step -= 1
+        self._land()
+
+    def _land(self) -> None:
+        section = self.current()
+        if section is None or section.kind != "choice":
+            self.cursor = 0
+            return
+        selected = self.values.get(section.id)
+        for index, choice in enumerate(section.choices):
+            if choice.id == selected:
+                self.cursor = index
+                return
+        self.cursor = 0
+        self._select_cursor(section)
+
+    def _select_cursor(self, section: Section) -> None:
+        if not section.choices:
+            return
+        self.cursor = max(0, min(self.cursor, len(section.choices) - 1))
+        choice = section.choices[self.cursor]
+        self.values[section.id] = choice.id
+        if section.id == "preset":
+            self._apply_preset(choice.id)
 
     def answers(self) -> dict:
         preset = PRESETS.get(self.values.get("preset") or "", {})
@@ -188,61 +246,86 @@ class Installer:
         }
 
     def render(self, width: int = 78) -> str:
-        rows = self.visible_rows()
-        self.index = max(0, min(self.index, max(0, len(rows) - 1)))
-        tier = self.profile.get("tier") or "cpu"
         hardware = self.profile.get("hardware_line") or "Hardware not read yet."
+        number = min(self.step, self.step_count() - 1) + 1
         lines = [
             _fit("Wingman setup", width),
             _fit(hardware, width),
-            _fit(f"This machine: {tier}. {self.profile.get('engine_line') or ''}", width),
+            _fit(f"Step {number} of {self.step_count()}", width),
             "─" * width,
         ]
-        for position, row in enumerate(rows):
-            kind, section_id, item_id = row
-            mark = ">" if position == self.index else " "
-            if kind == "section":
-                section = self._section(section_id)
-                arrow = "▾" if section.open else "▸"
-                lines.append(_fit(f"{mark} {arrow} {section.title}", width))
-                continue
-            if kind == "choice":
-                choice = self._choice(section_id, item_id)
-                selected = self.values.get(section_id) == item_id
-                badge = "  Recommended for most" if choice.recommended else ""
-                tick = "*" if selected else " "
-                lines.append(_fit(f"{mark}   {tick} {choice.label}{badge}", width))
-                continue
-            if kind == "text":
-                shown = self.values.get(section_id) or ""
-                lines.append(_fit(f"{mark}   {self._section(section_id).title}: {shown}", width))
-                continue
-            if kind == "info":
-                lines.append(_fit(f"{mark}   {self._section(section_id).help_text}", width))
-                continue
-            if kind == "action":
-                lines.append(_fit(f"{mark}   [ Install with these settings ]", width))
-        lines.append("─" * width)
-        lines.extend(self._detail(width))
+        if self.on_review():
+            lines.extend(self._render_review(width))
+        else:
+            section = self.current()
+            if section is not None and section.kind == "text":
+                lines.extend(self._render_text(section, width))
+            elif section is not None:
+                lines.extend(self._render_choice(section, width))
         if self.message:
             lines.append(_fit(self.message, width))
-        lines.append(_fit("Up/Down move   Space or Enter selects   Enter on a heading folds it   q quits", width))
+        lines.append("─" * width)
+        if self.on_review():
+            lines.append(_fit("Left back     Right or Enter install     q quit", width))
+        else:
+            lines.append(_fit("Up/Down choose     Left back     Right or Enter next     q quit", width))
         return "\n".join(lines) + "\n"
 
-    def _detail(self, width: int) -> list[str]:
-        rows = self._rows
-        if not rows:
-            return []
-        kind, section_id, item_id = rows[self.index]
-        if kind != "choice":
-            section = self._section(section_id)
-            text = section.help_text or "Fold a heading with Enter. Select a line with Space."
-            return [_fit(text, width)]
-        choice = self._choice(section_id, item_id)
+    def _render_choice(self, section: Section, width: int) -> list[str]:
+        self.cursor = max(0, min(self.cursor, max(0, len(section.choices) - 1)))
+        lines = [_fit(section.title, width), ""]
+        if section.help_text:
+            lines.append(_fit(section.help_text, width))
+            lines.append("")
+        for index, choice in enumerate(section.choices):
+            mark = ">" if index == self.cursor else " "
+            badge = "   Recommended for most" if choice.recommended else ""
+            lines.append(_fit(f"{mark} {choice.label}{badge}", width))
+        lines.append("")
+        lines.extend(self._explain(section.choices[self.cursor], width))
+        return lines
+
+    def _render_text(self, section: Section, width: int) -> list[str]:
+        shown = self.values.get(section.id) or ""
+        lines = [
+            _fit(section.title, width),
+            "",
+            _fit(section.help_text, width),
+            "",
+            _fit(f"> {shown}_", width),
+            "",
+            _fit("If on: you type it here and it is saved with the install.", width),
+            _fit("If off: leave it blank and the usual value is used.", width),
+        ]
+        return lines
+
+    def _render_review(self, width: int) -> list[str]:
+        lines = [
+            _fit("Review", width),
+            "",
+            _fit("Nothing is installed until you press Right or Enter.", width),
+            "",
+        ]
+        labels = {section.id: section.title for section in self.questions()}
+        for section in self.questions():
+            value = self.values.get(section.id, "")
+            if section.kind == "choice":
+                match = next((choice.label for choice in section.choices if choice.id == value), value)
+                shown = match
+            else:
+                shown = value or "(blank)"
+            lines.append(_fit(f"  {labels[section.id]}: {shown}", width))
+        lines.append("")
+        lines.append(_fit("Left returns to the last question. Right installs these settings.", width))
+        return lines
+
+    def _explain(self, choice: Choice, width: int) -> list[str]:
         block = [
             _fit(f"If on: {choice.if_on}", width),
             _fit(f"If off: {choice.if_off}", width),
         ]
+        if choice.recommended:
+            block.append(_fit("Recommended for most", width))
         for line in choice.pros:
             block.append(_fit(f"  + {line}", width))
         for line in choice.cons:
@@ -465,10 +548,7 @@ def build_installer(hardware, *, existing: dict | None = None, lspci: str = "", 
         Section("install", "Install", "action", help_text="Writes the answers and runs the same setup the package already uses. Run it again later to change settings."),
     ]
     installer = Installer(sections=sections, values=values, profile=profile)
-    for position, row in enumerate(installer.visible_rows()):
-        if row[0] == "choice":
-            installer.index = position
-            break
+    installer._land()
     return installer
 
 

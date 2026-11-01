@@ -21,7 +21,7 @@ On the server, over SSH:
 sudo wingman install
 ```
 
-That is an arrow-key installer. Up and down move. Space or Enter selects. Enter on a heading folds it. Every option says what you get if it is on, what you lose if it is off, and a short list of pros and cons. A **Recommended for most** mark sits on the usual choice. Industry presets are finance, schools, small business, and email and contract review. Run the same command later to change settings. `sudo wingman install --classic` is the old line-by-line prompt. `sudo wingman install --config answers.json` skips the questions.
+That installer asks one question per screen. The header shows step N of M. Up and down move the choices. Left goes back. Right or Enter goes on. The highlighted choice shows what you get if it is on, what you lose if it is off, a short list of pros and cons, and a **Recommended for most** mark when that is the usual choice. The last screen is a review. Nothing is installed until you confirm it. Industry presets are finance, schools, small business, and email and contract review. Run the same command later to change settings. `sudo wingman install --classic` is the old line-by-line prompt. `sudo wingman install --config answers.json` skips the questions.
 
 The package can also open a browser wizard on `http://127.0.0.1:8790/setup`. Forward that port with SSH if you are not sitting at the server. The wizard listens on localhost only.
 
