@@ -7,8 +7,22 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/promote-env.sh"
 promote_wingman_env
 
-# Ubuntu 22.04/24.04, Debian 12/13, and Ubuntu derivatives such as Linux Mint.
+# Ubuntu 22.04/24.04, Debian 12/13, Ubuntu derivatives such as Linux Mint,
+# and Arch derivatives: Arch, EndeavourOS, Manjaro, Omarchy.
 wingman_os_family() {
+  case "${ID:-}" in
+    arch|endeavouros|manjaro|omarchy)
+      printf 'arch\n'
+      return
+      ;;
+  esac
+  local word
+  for word in ${ID_LIKE:-}; do
+    if [[ "${word}" == "arch" ]]; then
+      printf 'arch\n'
+      return
+    fi
+  done
   if [[ "${ID:-}" == "debian" ]]; then
     printf 'debian\n'
     return
@@ -21,7 +35,6 @@ wingman_os_family() {
     printf 'ubuntu\n'
     return
   fi
-  local word
   for word in ${ID_LIKE:-}; do
     if [[ "${word}" == "ubuntu" ]]; then
       printf 'ubuntu\n'
@@ -50,7 +63,180 @@ wingman_os_supported() {
   if [[ "${family}" == "debian" && ( "${VERSION_CODENAME:-}" == "bookworm" || "${VERSION_CODENAME:-}" == "trixie" || "${VERSION_ID:-}" == "12" || "${VERSION_ID:-}" == "13" ) ]]; then
     return 0
   fi
+  if [[ "${family}" == "arch" ]]; then
+    return 0
+  fi
   return 1
+}
+
+# One package per line: "role name". Roles are base, gpu, and supply.
+# Arch names are official core/extra packages. Nothing here is an AUR helper.
+wingman_package_plan() {
+  local family
+  family="$(wingman_os_family)"
+  if [[ "${family}" == "arch" ]]; then
+    printf '%s\n' \
+      "base docker" \
+      "base docker-compose" \
+      "base docker-buildx" \
+      "base python" \
+      "base openldap" \
+      "base curl" \
+      "base ca-certificates" \
+      "base gnupg" \
+      "base bzip2" \
+      "gpu nvidia-container-toolkit" \
+      "supply clamav" \
+      "supply ufw" \
+      "supply fail2ban" \
+      "supply audit"
+    return
+  fi
+  printf '%s\n' \
+    "base docker-ce" \
+    "base docker-ce-cli" \
+    "base containerd.io" \
+    "base docker-buildx-plugin" \
+    "base docker-compose-plugin" \
+    "base ldap-utils" \
+    "base curl" \
+    "base ca-certificates" \
+    "base gnupg" \
+    "base bzip2" \
+    "gpu nvidia-container-toolkit" \
+    "supply clamav-daemon" \
+    "supply clamav-freshclam" \
+    "supply ufw" \
+    "supply fail2ban" \
+    "supply auditd" \
+    "supply unattended-upgrades"
+}
+
+# systemd units enabled after the packages are present. The same names exist
+# on Arch and on Debian. ClamAV's updater is freshclam; the daemon is separate.
+wingman_service_plan() {
+  printf '%s\n' \
+    "docker.service" \
+    "clamav-freshclam.service" \
+    "clamav-daemon.service" \
+    "fail2ban.service" \
+    "auditd.service"
+}
+
+# What to do about a GPU. The third argument is 1 when nvidia-smi already works.
+# Arch never names an AUR package. AMD stays on Ollama in both families.
+wingman_gpu_plan() {
+  local family devices have_smi
+  family="${1:-$(wingman_os_family)}"
+  devices="${2:-}"
+  have_smi="${3:-0}"
+  if [[ "${have_smi}" == "1" ]]; then
+    printf '%s\n' "package nvidia-container-toolkit" "command nvidia-ctk runtime configure --runtime=docker"
+    return
+  fi
+  if printf '%s\n' "${devices}" | grep -qi nvidia; then
+    if [[ "${family}" == "arch" ]]; then
+      printf '%s\n' \
+        "package nvidia-open" \
+        "note Install nvidia-open from the official extra repository, then reboot. The AUR is not used. vLLM waits until nvidia-smi works."
+    else
+      printf '%s\n' \
+        "package ubuntu-drivers-common" \
+        "command ubuntu-drivers install" \
+        "note If a driver was just installed, reboot and run Wingman setup again. Continuing on CPU for now."
+    fi
+    return
+  fi
+  if printf '%s\n' "${devices}" | grep -Eqi 'radeon|amd/ati|advanced micro devices'; then
+    printf '%s\n' "note An AMD graphics card is present. Chat stays on Ollama. vLLM in this package is the NVIDIA path."
+    if [[ "${family}" == "arch" ]]; then
+      printf '%s\n' "note The official linux-firmware package covers the display driver. ROCm is not installed."
+    fi
+  fi
+}
+
+wingman_apply_firewall_rules() {
+  setup_port="${WINGMAN_SETUP_PORT:-8790}"
+  if [[ ! "${setup_port}" =~ ^[0-9]+$ ]] || (( 10#${setup_port} < 1 || 10#${setup_port} > 65535 )); then
+    echo "WINGMAN_SETUP_PORT must be a TCP port from 1 to 65535, not '${setup_port}'." >&2
+    return 1
+  fi
+  ufw default deny incoming
+  ufw default allow outgoing
+  ufw allow from 10.0.0.0/8 to any port 22 proto tcp
+  ufw allow from 172.16.0.0/12 to any port 22 proto tcp
+  ufw allow from 192.168.0.0/16 to any port 22 proto tcp
+  ufw deny 3310/tcp comment "clamd-local-only" || true
+  tls_source="${WINGMAN_TLS_SOURCE:-acme}"
+  if [[ "${tls_source}" == "acme" ]]; then
+    ufw allow 80/tcp
+    ufw allow 443/tcp
+  else
+    ufw allow from 10.0.0.0/8 to any port 80 proto tcp
+    ufw allow from 172.16.0.0/12 to any port 80 proto tcp
+    ufw allow from 192.168.0.0/16 to any port 80 proto tcp
+    ufw allow from 10.0.0.0/8 to any port 443 proto tcp
+    ufw allow from 172.16.0.0/12 to any port 443 proto tcp
+    ufw allow from 192.168.0.0/16 to any port 443 proto tcp
+  fi
+  ufw --force enable
+  echo "Firewall allows SSH, HTTP, and HTTPS. Wizard port ${setup_port} stays on localhost."
+}
+
+wingman_apply_accounts() {
+  if ! getent group wingman >/dev/null; then
+    groupadd --system wingman
+  fi
+  if ! getent passwd wingman >/dev/null; then
+    useradd --system --gid wingman --home-dir /var/lib/wingman --shell /usr/sbin/nologin --comment "Wingman service" wingman
+  fi
+  install -d -m 0750 -o wingman -g wingman /var/lib/wingman
+  install -d -m 2770 -o root -g wingman /srv/wingman/shared /srv/wingman/backups /etc/wingman /etc/wingman/ingest
+  chmod 750 /etc/wingman
+  install -d -m 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/runtime
+  chmod 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/runtime
+  if [[ ! -s /etc/wingman/secrets/admin-agent.token ]]; then
+    ( umask 077; openssl rand -hex 32 > /etc/wingman/secrets/admin-agent.token )
+  fi
+  if [[ ! -s /etc/wingman/secrets/webui-gate ]]; then
+    ( umask 077; openssl rand -hex 32 > /etc/wingman/secrets/webui-gate )
+  fi
+}
+
+wingman_apply_units() {
+  local root
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  install -D -m 0644 "${root}/supply/host/clamav/freshclam.conf" /etc/clamav/freshclam.conf
+  if [[ -f /etc/clamav/clamd.conf ]] && ! grep -q '^TCPSocket ' /etc/clamav/clamd.conf; then
+    printf '\nTCPSocket 3310\nTCPAddr 127.0.0.1\n' >> /etc/clamav/clamd.conf
+  fi
+  systemctl enable --now clamav-freshclam.service || true
+  systemctl enable --now clamav-daemon.service || true
+  install -D -m 0644 "${root}/supply/host/audit/wingman.rules" /etc/audit/rules.d/wingman.rules
+  augenrules --load || true
+  install -D -m 0644 "${root}/supply/host/fail2ban/wingman-caddy.conf" /etc/fail2ban/filter.d/wingman-caddy.conf
+  install -D -m 0644 "${root}/supply/host/fail2ban/jail.local" /etc/fail2ban/jail.d/wingman.local
+  systemctl enable --now fail2ban.service || true
+  systemctl enable --now auditd.service || true
+  if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+    install -m 0644 "${root}/supply/host/wingman-security.service" /etc/systemd/system/wingman-security.service
+    install -m 0644 "${root}/supply/host/wingman-security.timer" /etc/systemd/system/wingman-security.timer
+    install -m 0644 "${root}/supply/host/wingman-egress.service" /etc/systemd/system/wingman-egress.service
+    install -m 0644 "${root}/supply/host/wingman-egress.timer" /etc/systemd/system/wingman-egress.timer
+    install -m 0644 "${root}/supply/host/wingman-job@.service" /etc/systemd/system/wingman-job@.service
+    install -m 0644 "${root}/supply/host/wingman-admin-agent.service" /etc/systemd/system/wingman-admin-agent.service
+    install -m 0644 "${root}/supply/host/wingman-sources.service" /etc/systemd/system/wingman-sources.service
+    install -m 0644 "${root}/supply/host/wingman-sources.timer" /etc/systemd/system/wingman-sources.timer
+    local timer
+    for timer in freshness identity retention restore advisory backup reboot; do
+      install -m 0644 "${root}/supply/host/wingman-${timer}.timer" "/etc/systemd/system/wingman-${timer}.timer"
+    done
+    systemctl daemon-reload
+    systemctl enable --now wingman-security.timer wingman-egress.timer || true
+    systemctl enable --now wingman-admin-agent.service || true
+    systemctl enable --now wingman-sources.timer || true
+    systemctl enable --now wingman-freshness.timer wingman-identity.timer wingman-retention.timer wingman-restore.timer wingman-advisory.timer wingman-backup.timer wingman-reboot.timer || true
+  fi
 }
 
 # Docker and NVIDIA apt lines follow the Ubuntu codename, not a derivative's own.
@@ -104,13 +290,64 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 
+wingman_run_arch() {
+  local names=() line role name
+  while IFS= read -r line; do
+    role="${line%% *}"
+    name="${line#* }"
+    if [[ "${role}" == "gpu" ]]; then
+      continue
+    fi
+    names+=("${name}")
+  done < <(wingman_package_plan)
+  pacman -Sy --needed --noconfirm "${names[@]}"
+  systemctl enable --now docker.service || true
+  if ! docker info >/dev/null 2>&1; then
+    echo "Docker did not start. On Arch, enable the docker service and run setup again." >&2
+    exit 1
+  fi
+  echo "Docker is ready."
+  if [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]]; then
+    local devices have_smi
+    devices="$(lspci 2>/dev/null || true)"
+    have_smi=0
+    if command -v nvidia-smi >/dev/null 2>&1; then
+      have_smi=1
+    fi
+    wingman_gpu_plan arch "${devices}" "${have_smi}"
+    if [[ "${have_smi}" == "1" ]]; then
+      pacman -S --needed --noconfirm nvidia-container-toolkit
+      nvidia-ctk runtime configure --runtime=docker
+      systemctl restart docker.service || true
+    fi
+  fi
+  if [[ "${WINGMAN_SKIP_FIREWALL:-}" == "1" || -f /.dockerenv ]]; then
+    echo "Skipping the firewall."
+  else
+    wingman_apply_firewall_rules
+  fi
+  modprobe ip_tables >/dev/null 2>&1 || true
+  modprobe iptable_filter >/dev/null 2>&1 || true
+  modprobe nf_tables >/dev/null 2>&1 || true
+  wingman_apply_accounts
+  if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
+    wingman_apply_units
+    python3 "$(dirname "$0")/install_supply.py"
+  fi
+  echo "Arch host preparation finished. System updates stay a manual pacman -Syu. The AUR is not used."
+}
+
 if [[ -r /etc/os-release ]]; then
   # shellcheck disable=SC1091
   . /etc/os-release
   if ! wingman_os_supported; then
-    echo "Wingman supports Ubuntu 22.04/24.04, Debian 12/13, and Ubuntu derivatives such as Linux Mint. This system is ${PRETTY_NAME:-unknown}." >&2
+    echo "Wingman supports Ubuntu 22.04/24.04, Debian 12/13, Linux Mint, Arch, EndeavourOS, Manjaro, and Omarchy. This system is ${PRETTY_NAME:-unknown}." >&2
     echo "Set WINGMAN_ALLOW_OTHER_OS=1 to continue anyway." >&2
     exit 1
+  fi
+  if [[ "$(wingman_os_family)" == "arch" ]]; then
+    wingman_run_arch
+    exit 0
   fi
 fi
 
@@ -218,44 +455,18 @@ if [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>&1
     fi
   fi
 elif [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && lspci 2>/dev/null | grep -qi nvidia; then
-  echo "An NVIDIA GPU is present but nvidia-smi does not work yet."
+  wingman_gpu_plan "$(wingman_os_family)" "$(lspci 2>/dev/null || true)" 0
   apt-get install -y ubuntu-drivers-common || true
   ubuntu-drivers install || true
-  echo "If a driver was just installed, reboot and run Wingman setup again. Continuing on CPU for now."
 elif [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && lspci 2>/dev/null | grep -Eqi 'radeon|amd/ati|advanced micro devices'; then
-  echo "An AMD graphics card is present. Chat stays on Ollama. vLLM in this package is the NVIDIA path."
+  wingman_gpu_plan "$(wingman_os_family)" "$(lspci 2>/dev/null || true)" 0
 fi
 
 if [[ "${WINGMAN_SKIP_FIREWALL:-}" == "1" || -f /.dockerenv ]]; then
   echo "Skipping the firewall."
 else
   apt-get install -y ufw
-  setup_port="${WINGMAN_SETUP_PORT:-8790}"
-  if [[ ! "${setup_port}" =~ ^[0-9]+$ ]] || (( 10#${setup_port} < 1 || 10#${setup_port} > 65535 )); then
-    echo "WINGMAN_SETUP_PORT must be a TCP port from 1 to 65535, not '${setup_port}'." >&2
-    exit 1
-  fi
-  ufw default deny incoming
-  ufw default allow outgoing
-  # SSH only from private networks. Port 80 stays open so Caddy can finish certificates.
-  ufw allow from 10.0.0.0/8 to any port 22 proto tcp
-  ufw allow from 172.16.0.0/12 to any port 22 proto tcp
-  ufw allow from 192.168.0.0/16 to any port 22 proto tcp
-  ufw deny 3310/tcp comment "clamd-local-only" || true
-  tls_source="${WINGMAN_TLS_SOURCE:-acme}"
-  if [[ "${tls_source}" == "acme" ]]; then
-    ufw allow 80/tcp
-    ufw allow 443/tcp
-  else
-    ufw allow from 10.0.0.0/8 to any port 80 proto tcp
-    ufw allow from 172.16.0.0/12 to any port 80 proto tcp
-    ufw allow from 192.168.0.0/16 to any port 80 proto tcp
-    ufw allow from 10.0.0.0/8 to any port 443 proto tcp
-    ufw allow from 172.16.0.0/12 to any port 443 proto tcp
-    ufw allow from 192.168.0.0/16 to any port 443 proto tcp
-  fi
-  ufw --force enable
-  echo "Firewall allows SSH, HTTP, and HTTPS. Wizard port ${setup_port} stays on localhost."
+  wingman_apply_firewall_rules
 fi
 
 # The code runner calls iptables on the default runtime. Load the filter
@@ -264,59 +475,14 @@ modprobe ip_tables >/dev/null 2>&1 || true
 modprobe iptable_filter >/dev/null 2>&1 || true
 modprobe nf_tables >/dev/null 2>&1 || true
 
-if ! getent group wingman >/dev/null; then
-  groupadd --system wingman
-fi
-if ! getent passwd wingman >/dev/null; then
-  useradd --system --gid wingman --home-dir /var/lib/wingman --shell /usr/sbin/nologin --comment "Wingman service" wingman
-fi
-install -d -m 0750 -o wingman -g wingman /var/lib/wingman
-install -d -m 2770 -o root -g wingman /srv/wingman/shared /srv/wingman/backups /etc/wingman /etc/wingman/ingest
-chmod 750 /etc/wingman
-install -d -m 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/runtime
-chmod 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/runtime
-if [[ ! -s /etc/wingman/secrets/admin-agent.token ]]; then
-  ( umask 077; openssl rand -hex 32 > /etc/wingman/secrets/admin-agent.token )
-fi
-if [[ ! -s /etc/wingman/secrets/webui-gate ]]; then
-  ( umask 077; openssl rand -hex 32 > /etc/wingman/secrets/webui-gate )
-fi
+wingman_apply_accounts
 if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam
-  install -D -m 0644 "$(dirname "$0")/../supply/host/clamav/freshclam.conf" /etc/clamav/freshclam.conf
-  if [[ -f /etc/clamav/clamd.conf ]] && ! grep -q '^TCPSocket ' /etc/clamav/clamd.conf; then
-    printf '\nTCPSocket 3310\nTCPAddr 127.0.0.1\n' >> /etc/clamav/clamd.conf
-  fi
-  systemctl enable --now clamav-freshclam || true
-  systemctl enable --now clamav-daemon || true
   install -D -m 0644 "$(dirname "$0")/../supply/host/apt/52wingman-unattended" /etc/apt/apt.conf.d/52wingman-unattended
   printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
-  install -D -m 0644 "$(dirname "$0")/../supply/host/audit/wingman.rules" /etc/audit/rules.d/wingman.rules
-  augenrules --load || true
-  install -D -m 0644 "$(dirname "$0")/../supply/host/fail2ban/wingman-caddy.conf" /etc/fail2ban/filter.d/wingman-caddy.conf
-  install -D -m 0644 "$(dirname "$0")/../supply/host/fail2ban/jail.local" /etc/fail2ban/jail.d/wingman.local
-  systemctl enable --now fail2ban || true
-  systemctl enable --now auditd || true
+  wingman_apply_units
   python3 "$(dirname "$0")/install_supply.py"
-  if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-    install -m 0644 "$(dirname "$0")/../supply/host/wingman-security.service" /etc/systemd/system/wingman-security.service
-    install -m 0644 "$(dirname "$0")/../supply/host/wingman-security.timer" /etc/systemd/system/wingman-security.timer
-    install -m 0644 "$(dirname "$0")/../supply/host/wingman-egress.service" /etc/systemd/system/wingman-egress.service
-    install -m 0644 "$(dirname "$0")/../supply/host/wingman-egress.timer" /etc/systemd/system/wingman-egress.timer
-    install -m 0644 "$(dirname "$0")/../supply/host/wingman-job@.service" /etc/systemd/system/wingman-job@.service
-    install -m 0644 "$(dirname "$0")/../supply/host/wingman-admin-agent.service" /etc/systemd/system/wingman-admin-agent.service
-    install -m 0644 "$(dirname "$0")/../supply/host/wingman-sources.service" /etc/systemd/system/wingman-sources.service
-    install -m 0644 "$(dirname "$0")/../supply/host/wingman-sources.timer" /etc/systemd/system/wingman-sources.timer
-    for timer in freshness identity retention restore advisory backup reboot; do
-      install -m 0644 "$(dirname "$0")/../supply/host/wingman-${timer}.timer" "/etc/systemd/system/wingman-${timer}.timer"
-    done
-    systemctl daemon-reload
-    systemctl enable --now wingman-security.timer wingman-egress.timer || true
-    systemctl enable --now wingman-admin-agent.service || true
-    systemctl enable --now wingman-sources.timer || true
-    systemctl enable --now wingman-freshness.timer wingman-identity.timer wingman-retention.timer wingman-restore.timer wingman-advisory.timer wingman-backup.timer wingman-reboot.timer || true
-  fi
 fi
 
 echo "Host preparation finished."

@@ -35,7 +35,7 @@ You can skip the prompts with a config file. Copy `examples/answers.example.json
 sudo wingman install --config /root/answers.json
 ```
 
-On the server itself, `sudo wingman install` asks one question per screen over SSH. It shows step N of M, arrow-key choices, and a review before it applies anything. It detects the CPU, memory, and any NVIDIA or AMD graphics, offers industry presets, and can be run again later to change settings. `--classic` keeps the old line-by-line questions.
+On Arch, EndeavourOS, Manjaro, and Omarchy the same tree installs with pacman from the official repositories. An AUR helper is not used. On the server itself, `sudo wingman install` asks one question per screen over SSH. It shows step N of M, arrow-key choices, and a review before it applies anything. It detects the CPU, memory, and any NVIDIA or AMD graphics, offers industry presets, and can be run again later to change settings. `--classic` keeps the old line-by-line questions.
 
 When it finishes, open the printed `http://<server-ip>` address. The break-glass admin password is in `/etc/wingman/admin-credentials` and is not printed.
 

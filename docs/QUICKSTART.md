@@ -4,18 +4,29 @@ One page for the person installing **1.0.1** on the office server. Staff instruc
 
 ## What you need
 
-A mainstream Linux server you can SSH to as root: Ubuntu 22.04 or 24.04, Debian 12 or 13, or a derivative such as Linux Mint whose Ubuntu base is jammy or noble. A static IP or a DNS name. Ports 80 and 443 for chat. The installer itself stays on the SSH session.
+A mainstream Linux server you can SSH to as root. Ubuntu 22.04 or 24.04, Debian 12 or 13, and Linux Mint (jammy or noble) use the `.deb`. Arch, EndeavourOS, Manjaro, and Omarchy use the same installer from a copy of this tree and official pacman packages. A static IP or a DNS name. Ports 80 and 443 for chat. The installer itself stays on the SSH session.
 
-## Install
+## Install on Ubuntu, Debian, or Mint
 
-Download `wingman_1.0.1_amd64.deb` and `SHA256SUMS` from the GitHub Release. A raw copy of install.sh is not a supported install.
+Download `wingman_1.0.1_amd64.deb` and `SHA256SUMS` from the GitHub Release. A raw copy of install.sh is not a supported install on these systems.
 
 ```bash
 sha256sum -c SHA256SUMS
 sudo apt install ./wingman_1.0.1_amd64.deb
 ```
 
-On the server, over SSH:
+## Install on Arch, EndeavourOS, Manjaro, or Omarchy
+
+Copy this tree onto the server. The packages come from the official repositories. An AUR helper is not required and is not used. Then, over SSH:
+
+```bash
+sudo pacman -Sy --needed --noconfirm git python
+sudo bash install.sh
+```
+
+`install.sh` detects the Arch family, installs Docker, the Compose plugin, ClamAV, ufw, and the other host packages with pacman, creates the `wingman` service user, and enables the systemd units. An NVIDIA card without a working `nvidia-smi` is told to install `nvidia-open` from extra and reboot. An AMD card stays on Ollama. System updates stay a manual `pacman -Syu`.
+
+On either family, over SSH:
 
 ```bash
 sudo wingman install

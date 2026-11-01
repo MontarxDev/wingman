@@ -93,9 +93,9 @@ class HostOsTests(unittest.TestCase):
         )
         self.assertEqual(jammy.returncode, 0, jammy.stderr)
         self.assertIn("ubuntu jammy stable", jammy.stdout)
-        unknown = _bash(script, {"ID": "arch", "VERSION_ID": "1", "ID_LIKE": "", "UBUNTU_CODENAME": "", "VERSION_CODENAME": "rolling"})
+        unknown = _bash(script, {"ID": "fedora", "VERSION_ID": "40", "ID_LIKE": "", "UBUNTU_CODENAME": "", "VERSION_CODENAME": ""})
         self.assertNotEqual(unknown.returncode, 0)
-        bypass = _bash(script, {"ID": "arch", "VERSION_ID": "1", "WINGMAN_ALLOW_OTHER_OS": "1", "VERSION_CODENAME": "rolling"})
+        bypass = _bash(script, {"ID": "fedora", "VERSION_ID": "40", "WINGMAN_ALLOW_OTHER_OS": "1", "VERSION_CODENAME": ""})
         self.assertEqual(bypass.returncode, 0, bypass.stderr)
 
 
