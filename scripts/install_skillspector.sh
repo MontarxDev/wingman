@@ -57,7 +57,12 @@ previous = Path(str(venv_path) + ".old")
 discard(staging)
 subprocess.run([sys.executable, "-m", "venv", "--copies", str(staging)], check=True)
 pip = staging / "bin" / "pip"
-subprocess.run([str(pip), "install", "--disable-pip-version-check", str(wheel)], check=True)
+command = [str(pip), "install", "--disable-pip-version-check"]
+others = [path for path in wheel.parent.glob("*.whl") if path.name != wheel.name]
+if others:
+    command.extend(["--no-index", "--find-links", str(wheel.parent)])
+command.append(str(wheel))
+subprocess.run(command, check=True)
 binary = staging / "bin" / "skillspector"
 version = subprocess.run([str(binary), "--version"], check=True, capture_output=True, text=True)
 if pin["version"] not in version.stdout:

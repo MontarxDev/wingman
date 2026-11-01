@@ -873,12 +873,19 @@ def _apply(raw: dict, log=log_print) -> dict:
             built.insert(0, "code-runner")
         log("Building the code runner and SkillSpector before replacing the copies that are running.")
         if not answers.get("e2e") and not answers.get("skip_supply"):
+            from lib.image_wheels import CODE_RUNNER_REQUIREMENTS, ensure_wheels, wheel_platforms
             from lib.skillspector import stage_skillspector_wheel
 
             staged = stage_skillspector_wheel()
             log(f"The checked SkillSpector wheel is in the build ({staged.name}).")
+            if "code-runner" in built:
+                runner_wheels = ROOT / "sandbox" / "wheels"
+                stamp = " ".join(CODE_RUNNER_REQUIREMENTS) + " " + ",".join(wheel_platforms())
+                ensure_wheels(runner_wheels, list(CODE_RUNNER_REQUIREMENTS), stamp)
+                log("Code runner wheels are in the build. The image build does not use the network.")
         # plain keeps the build's own error text. quiet swallows it, and the
-        # installer would only say that a command stopped.
+        # installer would only say that a command stopped. network: host is
+        # not set: Docker 29 bake rejects it without --allow=network.host.
         _compose(env, log, "build", *built, progress="plain")
 
     def _start_stack() -> None:

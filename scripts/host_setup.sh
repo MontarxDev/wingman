@@ -218,6 +218,28 @@ wingman_apply_accounts() {
   fi
 }
 
+# Replace the packaged /opt/wingman prefix with the tree that is actually running.
+# bin/wingman uses the checkout when /opt/wingman has no setup.py. The unit has
+# to start the proxy from that same tree or it never opens its port.
+wingman_render_unit() {
+  local src="$1"
+  local root="$2"
+  python3 - "${src}" "${root}" <<'PY'
+import pathlib
+import sys
+
+src, root = sys.argv[1:]
+sys.stdout.write(pathlib.Path(src).read_text().replace("/opt/wingman", root))
+PY
+}
+
+wingman_install_unit() {
+  local name="$1"
+  local root="$2"
+  wingman_render_unit "${root}/supply/host/${name}" "${root}" > "/etc/systemd/system/${name}"
+  chmod 0644 "/etc/systemd/system/${name}"
+}
+
 wingman_apply_units() {
   local root
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -234,18 +256,18 @@ wingman_apply_units() {
   systemctl enable --now fail2ban.service || true
   systemctl enable --now auditd.service || true
   if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-    install -m 0644 "${root}/supply/host/wingman-security.service" /etc/systemd/system/wingman-security.service
-    install -m 0644 "${root}/supply/host/wingman-security.timer" /etc/systemd/system/wingman-security.timer
-    install -m 0644 "${root}/supply/host/wingman-egress.service" /etc/systemd/system/wingman-egress.service
-    install -m 0644 "${root}/supply/host/wingman-egress.timer" /etc/systemd/system/wingman-egress.timer
-    install -m 0644 "${root}/supply/host/wingman-egress-proxy.service" /etc/systemd/system/wingman-egress-proxy.service
-    install -m 0644 "${root}/supply/host/wingman-job@.service" /etc/systemd/system/wingman-job@.service
-    install -m 0644 "${root}/supply/host/wingman-admin-agent.service" /etc/systemd/system/wingman-admin-agent.service
-    install -m 0644 "${root}/supply/host/wingman-sources.service" /etc/systemd/system/wingman-sources.service
-    install -m 0644 "${root}/supply/host/wingman-sources.timer" /etc/systemd/system/wingman-sources.timer
+    wingman_install_unit wingman-security.service "${root}"
+    wingman_install_unit wingman-security.timer "${root}"
+    wingman_install_unit wingman-egress.service "${root}"
+    wingman_install_unit wingman-egress.timer "${root}"
+    wingman_install_unit wingman-egress-proxy.service "${root}"
+    wingman_install_unit wingman-job@.service "${root}"
+    wingman_install_unit wingman-admin-agent.service "${root}"
+    wingman_install_unit wingman-sources.service "${root}"
+    wingman_install_unit wingman-sources.timer "${root}"
     local timer
     for timer in freshness identity retention restore advisory backup reboot; do
-      install -m 0644 "${root}/supply/host/wingman-${timer}.timer" "/etc/systemd/system/wingman-${timer}.timer"
+      wingman_install_unit "wingman-${timer}.timer" "${root}"
     done
     systemctl daemon-reload
     systemctl enable --now wingman-security.timer wingman-egress.timer wingman-egress-proxy.service || true

@@ -115,24 +115,29 @@ def stage_skillspector_wheel(root: Path | None = None, opener=None) -> Path:
     folder = base / "supply" / "wheels"
     folder.mkdir(parents=True, exist_ok=True)
     dest = folder / name
-    if dest.is_file() and _sha256(dest) == digest:
-        return dest
-    cached = Path("/tmp") / name
-    if root is None and cached.is_file() and _sha256(cached) == digest:
-        dest.write_bytes(cached.read_bytes())
-        os.chmod(dest, 0o644)
-        return dest
-    fetch = opener or _fetch_bytes
-    try:
-        payload = fetch(url)
-    except Exception as exc:
-        raise RuntimeError(f"SkillSpector download failed. Place the checked wheel at {dest}. {exc}") from exc
-    if hashlib.sha256(payload).hexdigest() != digest:
-        raise RuntimeError("SkillSpector wheel hash does not match the pin.")
-    partial = folder / (name + ".part")
-    partial.write_bytes(payload)
-    os.chmod(partial, 0o644)
-    partial.replace(dest)
+    if not (dest.is_file() and _sha256(dest) == digest):
+        cached = Path("/tmp") / name
+        if opener is None and cached.is_file() and _sha256(cached) == digest:
+            dest.write_bytes(cached.read_bytes())
+            os.chmod(dest, 0o644)
+        else:
+            fetch = opener or _fetch_bytes
+            try:
+                payload = fetch(url)
+            except Exception as exc:
+                raise RuntimeError(f"SkillSpector download failed. Place the checked wheel at {dest}. {exc}") from exc
+            if hashlib.sha256(payload).hexdigest() != digest:
+                raise RuntimeError("SkillSpector wheel hash does not match the pin.")
+            partial = folder / (name + ".part")
+            partial.write_bytes(payload)
+            os.chmod(partial, 0o644)
+            partial.replace(dest)
+    # Tests pass opener and stop at the pinned wheel. A real install also
+    # fetches the dependency wheels so the image build can use --no-index.
+    if opener is None:
+        from lib.image_wheels import ensure_wheels
+
+        ensure_wheels(folder, [str(dest)], digest)
     return dest
 
 

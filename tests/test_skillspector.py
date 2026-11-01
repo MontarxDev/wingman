@@ -361,11 +361,13 @@ class WheelStageTests(unittest.TestCase):
         setup = (ROOT / "lib" / "setup.py").read_text()
         self.assertIn("stage_skillspector_wheel", setup)
         self.assertIn('progress="plain"', setup)
-        compose = (ROOT / "compose" / "docker-compose.yml").read_text()
-        skills = compose.split("\n  skillspector:\n", 1)[1].split("\n  ingest:\n", 1)[0]
-        self.assertIn("network: host", skills)
-        runner = compose.split("\n  code-runner:\n", 1)[1].split("\n  terminal-bridge:\n", 1)[0]
-        self.assertIn("network: host", runner.split("build:", 1)[1].split("image:", 1)[0])
+        self.assertNotIn("network: host", (ROOT / "compose" / "docker-compose.yml").read_text())
+        script = (ROOT / "scripts" / "install_skillspector.sh").read_text()
+        self.assertIn("--no-index", script)
+        self.assertIn("--find-links", script)
+        dockerfile = (ROOT / "sandbox" / "Dockerfile").read_text()
+        self.assertIn("--no-index", dockerfile)
+        self.assertIn("COPY wheels/ /tmp/runner-wheels/", dockerfile)
 
 
 class CommandTailTests(unittest.TestCase):

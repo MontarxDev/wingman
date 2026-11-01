@@ -9,6 +9,32 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/promote-env.sh"
 promote_wingman_env
 
+# Remove the chains this script adds. A failed run must not leave the DROP rule
+# in place, or every later container connection dies before the proxy exists.
+rollback_wingman_egress() {
+  local ipt="${WINGMAN_IPTABLES:-iptables}"
+  while "${ipt}" -D DOCKER-USER -j WINGMAN-EGRESS 2>/dev/null; do
+    :
+  done
+  "${ipt}" -F WINGMAN-EGRESS 2>/dev/null || true
+  "${ipt}" -X WINGMAN-EGRESS 2>/dev/null || true
+  while "${ipt}" -t nat -D PREROUTING -p tcp -m addrtype ! --dst-type LOCAL -j WINGMAN-EGRESS 2>/dev/null; do
+    :
+  done
+  while "${ipt}" -t nat -D PREROUTING -i docker0 -p tcp -j WINGMAN-EGRESS 2>/dev/null; do
+    :
+  done
+  while "${ipt}" -t nat -D PREROUTING -i 'br+' -p tcp -j WINGMAN-EGRESS 2>/dev/null; do
+    :
+  done
+  "${ipt}" -t nat -F WINGMAN-EGRESS 2>/dev/null || true
+  "${ipt}" -t nat -X WINGMAN-EGRESS 2>/dev/null || true
+}
+
+if [[ "${WINGMAN_EGRESS_LIB:-}" == "1" ]]; then
+  return 0
+fi
+
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Egress rules must be installed as root." >&2
   exit 1
@@ -17,6 +43,15 @@ if [[ "${WINGMAN_SKIP_EGRESS:-}" == "1" ]]; then
   echo "Skipping the egress allowlist."
   exit 0
 fi
+
+egress_ok=0
+on_exit() {
+  if [[ "${egress_ok}" -ne 1 ]]; then
+    echo "Egress setup failed. Removing the container drop rules." >&2
+    rollback_wingman_egress || true
+  fi
+}
+trap on_exit EXIT
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 allow="${WINGMAN_EGRESS_ALLOWLIST:-${ROOT}/supply/egress-allowlist.txt}"
@@ -61,6 +96,15 @@ start_proxy() {
   fi
   if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1 \
       && [[ -f /etc/systemd/system/wingman-egress-proxy.service ]]; then
+    # The packaged unit says /opt/wingman. A checkout install leaves that
+    # directory empty and bin/wingman uses this tree instead.
+    install -d -m 0755 /etc/systemd/system/wingman-egress-proxy.service.d
+    cat > /etc/systemd/system/wingman-egress-proxy.service.d/path.conf <<EOF
+[Service]
+ExecStart=
+ExecStart=/usr/bin/python3 ${proxy}
+EOF
+    systemctl daemon-reload
     systemctl enable wingman-egress-proxy.service >/dev/null 2>&1 || true
     if systemctl restart wingman-egress-proxy.service; then
       started=1
@@ -150,4 +194,5 @@ install_redirect
 if [[ -f "${flag}" ]]; then
   echo "Registry and model hosts are open for this admin update."
 fi
+egress_ok=1
 echo "Container egress is limited to the hostname allowlist."
