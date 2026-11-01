@@ -11,6 +11,12 @@ networks:
   web:
   private:
     internal: true
+  # Chat gate and the guard. Open WebUI is not on this network.
+  webui:
+    internal: true
+  # Open WebUI and the services it calls. The chat gate is not on this network.
+  webui_origin:
+    internal: true
   egress:
   sandbox:
     internal: true
@@ -131,7 +137,7 @@ services:
       retries: 30
     mem_limit: 1g
     pids_limit: 128
-    networks: [private]
+    networks: [private, webui_origin]
 
   ollama:
     <<: *lockdown
@@ -175,7 +181,7 @@ services:
     command: ["python", "-u", "/opt/wingman/ollama_proxy.py"]
     mem_limit: 128m
     pids_limit: 64
-    networks: [private]
+    networks: [private, webui_origin]
     depends_on:
       - ollama
 
@@ -194,8 +200,9 @@ services:
       - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime:ro
     environment:
-      # Container-only listener. This service publishes no host port.
-      PORT: "8080"
+      # Listener is only for the guard on webui_origin. No host port.
+      PORT: "8090"
+      HOST: "0.0.0.0"
       PYTHONPATH: /opt/wingman
       WINGMAN_ACCESS: /etc/wingman/access.yaml
       WINGMAN_CATALOG: /etc/wingman/runtime/retrieval-catalog.json
@@ -209,15 +216,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # Not on the sandbox network. User code must not open a connection to port 8080.
-    networks: [private]
+    # Not on private or sandbox. Other containers cannot open this port.
+    networks: [webui_origin]
     healthcheck:
       test:
         [
           "CMD",
           "python3",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=4)",
         ]
       interval: 10s
       timeout: 5s
@@ -235,7 +242,8 @@ services:
       PYTHONPATH: /opt/wingman
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
-      WINGMAN_UPSTREAM: http://open-webui:8080
+      WINGMAN_UPSTREAM: http://webui-guard:8080
+      WINGMAN_GATE_SECRET_FILE: /run/secrets/webui-gate
       WINGMAN_ACCESS: /etc/wingman/access.yaml
       WINGMAN_CATALOG: /etc/wingman/runtime/retrieval-catalog.json
       WINGMAN_MEMBERSHIP: /etc/wingman/runtime/membership.json
@@ -252,6 +260,7 @@ services:
       - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
       - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
       - ${WINGMAN_STATE_DIR}/secrets:/etc/wingman/secrets:ro
+      - ${WINGMAN_STATE_DIR}/secrets/webui-gate:/run/secrets/webui-gate:ro
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime
       - /srv/wingman/audit:/audit
       - /run/clamav:/run/clamav:ro
@@ -262,10 +271,47 @@ services:
     command: ["python", "-u", "/opt/wingman/compose/chat_gate.py"]
     mem_limit: 256m
     pids_limit: 64
-    networks: [web, private]
+    networks: [web, webui]
+    depends_on:
+      webui-guard:
+        condition: service_healthy
+
+  webui-guard:
+    <<: *lockdown
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    environment:
+      PYTHONPATH: /opt/wingman
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      WINGMAN_UPSTREAM: http://open-webui:8090
+      WINGMAN_GUARD_LISTEN: 0.0.0.0:8080
+      WINGMAN_GATE_SECRET_FILE: /run/secrets/webui-gate
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+      - ${WINGMAN_STATE_DIR}/secrets/webui-gate:/run/secrets/webui-gate:ro
+    tmpfs:
+      - /tmp
+      - /run
+    command: ["python", "-u", "/opt/wingman/compose/webui_guard.py"]
+    mem_limit: 128m
+    pids_limit: 64
+    networks: [webui, webui_origin]
     depends_on:
       open-webui:
         condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
 
   skillspector:
     <<: *lockdown
@@ -303,7 +349,7 @@ services:
     environment:
       WINGMAN_SHARED: /shared
       WINGMAN_INGEST_STATE: /state/ingested.json
-      WINGMAN_WEBUI_INTERNAL: http://open-webui:8080
+      WINGMAN_WEBUI_INTERNAL: http://chat-gate:8080
       CLAMD_HOST: ${CLAMD_HOST}
       CLAMD_SOCKET: ${CLAMD_SOCKET:-/run/clamav/clamd.ctl}
       CLAMD_REQUIRED: ${CLAMD_REQUIRED}
@@ -330,11 +376,11 @@ services:
       - /run
     command: ["python", "/opt/wingman/ingest/ingest.py"]
     depends_on:
-      open-webui:
-        condition: service_healthy
+      chat-gate:
+        condition: service_started
     mem_limit: 1g
     pids_limit: 128
-    networks: [private]
+    networks: [web]
 
   docling:
     <<: *lockdown
@@ -356,7 +402,7 @@ services:
       - /run
     mem_limit: 4g
     pids_limit: 256
-    networks: [private]
+    networks: [private, webui_origin]
 
   code-runner:
     <<: *lockdown
@@ -607,7 +653,7 @@ services:
       - /run
     mem_limit: 256m
     pids_limit: 64
-    networks: [private, egress]
+    networks: [private, egress, webui_origin]
 
   vllm:
     <<: *lockdown
@@ -646,7 +692,7 @@ services:
       - /tmp
       - /run
     shm_size: 8gb
-    networks: [private, egress]
+    networks: [private, egress, webui_origin]
     deploy:
       resources:
         reservations:

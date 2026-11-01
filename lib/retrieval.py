@@ -331,7 +331,56 @@ def filter_chat_body(body: dict, policy: dict, user: dict, catalog: Catalog, now
         if not isinstance(meta, dict) or not isinstance(meta.get("knowledge"), list):
             continue
         meta["knowledge"] = _clean_items(meta.get("knowledge"), policy, user, catalog, now)
-    return body
+    return disarm_untrusted(body)
+
+
+_UNTRUSTED_MARKS = ("[untrusted document]", "<source", "resource-id=")
+
+
+def carries_untrusted(body: dict) -> bool:
+    """True when this turn includes a document, an upload, or retrieved text."""
+    if isinstance(body.get("files"), list) and body["files"]:
+        return True
+    for key in ("model", "model_item"):
+        model = body.get(key)
+        if not isinstance(model, dict):
+            continue
+        info = model.get("info")
+        if isinstance(info, dict):
+            meta = info.get("meta")
+            if isinstance(meta, dict) and meta.get("knowledge"):
+                return True
+    try:
+        blob = json.dumps(body.get("messages") or "")
+    except (TypeError, ValueError):
+        return False
+    return any(mark in blob for mark in _UNTRUSTED_MARKS)
+
+
+def disarm_untrusted(body: dict) -> dict:
+    """A document must not be able to call a tool or start an outbound action.
+
+    Tool definitions are removed for that turn. A tool result that arrived
+    inside the same request is dropped. The model still answers from the text.
+    """
+    if not isinstance(body, dict) or not carries_untrusted(body):
+        return body
+    cleaned = dict(body)
+    cleaned.pop("tools", None)
+    cleaned.pop("functions", None)
+    cleaned["tool_choice"] = "none"
+    messages = []
+    for message in cleaned.get("messages") or []:
+        if not isinstance(message, dict):
+            messages.append(message)
+            continue
+        if message.get("role") == "tool":
+            continue
+        if message.get("tool_calls"):
+            message = {key: value for key, value in message.items() if key != "tool_calls"}
+        messages.append(message)
+    cleaned["messages"] = messages
+    return cleaned
 
 
 def _denied_tokens(policy: dict, user: dict, catalog: Catalog, now: datetime) -> set[str]:

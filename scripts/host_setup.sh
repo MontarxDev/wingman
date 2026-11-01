@@ -278,6 +278,9 @@ chmod 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc
 if [[ ! -s /etc/wingman/secrets/admin-agent.token ]]; then
   ( umask 077; openssl rand -hex 32 > /etc/wingman/secrets/admin-agent.token )
 fi
+if [[ ! -s /etc/wingman/secrets/webui-gate ]]; then
+  ( umask 077; openssl rand -hex 32 > /etc/wingman/secrets/webui-gate )
+fi
 if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam

@@ -74,9 +74,10 @@ Checked and left as they were, because the control already held:
 - Ollama push/create/delete blocked. The proxy is on the private Docker network and is not published on the host.
 - Component updates do not contact a registry and do not accept `latest`.
 
+Open WebUI is not on the shared private network. The chat gate is the only client of a guard, and the guard drops a request that does not carry the gate secret. See `compose/webui_guard.py`.
+
 Open, and not pretended otherwise:
 
-- A container that can already reach Open WebUI on the private network can skip the chat gate. Tightening that needs firewall rules inside Compose, which this branch does not change.
 - Entra MFA is read from the token payload the oauth2 proxy already accepted. Forging that cookie means the proxy or TLS is already broken.
 - vLLM on an AMD GPU is not wired up. See the gap list.
 
@@ -117,7 +118,6 @@ Licence bar for anything new: MIT, BSD, Apache-2.0, or the Python licence, and n
 ## Still open
 
 - No live NVIDIA or AMD machine was available here, so vLLM was not started.
-- Docker was not installed in this environment, so Compose was not brought up.
-- The private-network path from another container straight to Open WebUI is unchanged.
+- Docker was not installed in this environment, so Compose was not brought up. The guard is covered by a socket test: a direct request is refused and is not forwarded.
 - Personal chat history in Open WebUI's Postgres is still that application's store. The new history API is Wingman's own copy, isolated by account.
-- A model can still be talked into misbehaving by text inside a document. The fence marks that text as data. It is not a guarantee about model behaviour.
+- A document in the prompt cannot call a tool on that turn. The fence still only marks the text as data. It is not a guarantee about model behaviour.

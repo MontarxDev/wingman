@@ -39,6 +39,7 @@ from lib.skills import list_visible, submit as submit_skill, update as update_sk
 from lib.skillspector import audit_fields
 from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
 from lib.security.lockout import locked, note_failure, note_success
+from lib.security.gate_secret import load_secret, stamp
 from lib.security.ratelimit import RateWindow
 from lib.sessions import SessionBook, SessionError, client_ip, device_label
 
@@ -172,6 +173,7 @@ class Gate:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.audit_dir = audit_dir
         self.transport = transport
+        self.gate_secret = load_secret(env_get("WINGMAN_GATE_SECRET_FILE", ""))
         self.refresher = None
         self.sessions_path = sessions_path or (membership_path.parent / "runtime" / "chat-sessions.json")
         self.lockouts = self.sessions_path.parent / "lockouts.json"
@@ -585,6 +587,8 @@ class Gate:
         from lib.retrieval import keep_item
 
         ident = self._knowledge_id(target) or self._file_id(target)
+        if self._break_glass(str(user.get("email") or "")):
+            return None
         if ident:
             kind = "collection" if "/api/v1/knowledge/" in target else "file"
             probe = {"id": ident, "type": kind}
@@ -1083,12 +1087,14 @@ class Gate:
             return
         lines = [f"GET {handler.path} HTTP/1.1", f"Host: {parts.hostname}:{parts.port or 80}"]
         for key, value in headers.items():
-            if key.lower() in {"host", "content-length"} or "\r" in value or "\n" in value:
+            if key.lower() in {"host", "content-length", "x-wingman-gate"} or "\r" in value or "\n" in value:
                 continue
             lines.append(f"{key}: {value}")
         token = self._bearer(headers)
         if token and not any(key.lower() == "authorization" for key in headers):
             lines.append(f"Authorization: Bearer {token}")
+        if self.gate_secret:
+            lines.append(f"X-Wingman-Gate: {self.gate_secret}")
         try:
             upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
             data = b""
@@ -1166,6 +1172,7 @@ class Gate:
         session = token or self._bearer(headers)
         if session and not any(key.lower() == "authorization" for key in outbound):
             outbound["Authorization"] = f"Bearer {session}"
+        outbound = stamp(outbound, self.gate_secret)
         if body and "Content-Type" not in outbound and "content-type" not in {key.lower() for key in outbound}:
             outbound["Content-Type"] = "application/json"
         target = path.split("?", 1)[0]
