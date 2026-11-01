@@ -91,7 +91,8 @@ wingman_package_plan() {
       "supply clamav" \
       "supply ufw" \
       "supply fail2ban" \
-      "supply audit"
+      "supply audit" \
+      "supply iptables"
     return
   fi
   printf '%s\n' \
@@ -111,7 +112,8 @@ wingman_package_plan() {
     "supply ufw" \
     "supply fail2ban" \
     "supply auditd" \
-    "supply unattended-upgrades"
+    "supply unattended-upgrades" \
+    "supply iptables"
 }
 
 # systemd units enabled after the packages are present. The same names exist
@@ -236,6 +238,7 @@ wingman_apply_units() {
     install -m 0644 "${root}/supply/host/wingman-security.timer" /etc/systemd/system/wingman-security.timer
     install -m 0644 "${root}/supply/host/wingman-egress.service" /etc/systemd/system/wingman-egress.service
     install -m 0644 "${root}/supply/host/wingman-egress.timer" /etc/systemd/system/wingman-egress.timer
+    install -m 0644 "${root}/supply/host/wingman-egress-proxy.service" /etc/systemd/system/wingman-egress-proxy.service
     install -m 0644 "${root}/supply/host/wingman-job@.service" /etc/systemd/system/wingman-job@.service
     install -m 0644 "${root}/supply/host/wingman-admin-agent.service" /etc/systemd/system/wingman-admin-agent.service
     install -m 0644 "${root}/supply/host/wingman-sources.service" /etc/systemd/system/wingman-sources.service
@@ -245,7 +248,7 @@ wingman_apply_units() {
       install -m 0644 "${root}/supply/host/wingman-${timer}.timer" "/etc/systemd/system/wingman-${timer}.timer"
     done
     systemctl daemon-reload
-    systemctl enable --now wingman-security.timer wingman-egress.timer || true
+    systemctl enable --now wingman-security.timer wingman-egress.timer wingman-egress-proxy.service || true
     systemctl enable --now wingman-admin-agent.service || true
     systemctl enable --now wingman-sources.timer || true
     systemctl enable --now wingman-freshness.timer wingman-identity.timer wingman-retention.timer wingman-restore.timer wingman-advisory.timer wingman-backup.timer wingman-reboot.timer || true
@@ -497,7 +500,7 @@ modprobe nf_tables >/dev/null 2>&1 || true
 wingman_apply_accounts
 if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam
+  apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam iptables
   install -D -m 0644 "$(dirname "$0")/../supply/host/apt/52wingman-unattended" /etc/apt/apt.conf.d/52wingman-unattended
   printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
   wingman_apply_units

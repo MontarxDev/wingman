@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Hostname filter for container web egress.
+
+Docker redirects container TCP/80 and TCP/443 to this process. The proxy reads
+the TLS server name or the HTTP Host header and dials that name. It does not
+dial the address the container picked, so a GitHub CDN address that was not in
+yesterday's rules still works, and a client cannot use an allowed name to reach
+some other address.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import struct
+import sys
+import threading
+from pathlib import Path
+
+SO_ORIGINAL_DST = 80
+WEB_PORTS = {80, 443}
+PREFACE_LIMIT = 16384
+
+
+def normalize_hostname(name: str) -> str:
+    text = name.strip().lower().rstrip(".")
+    if not text or any(ord(char) < 33 or ord(char) > 126 for char in text):
+        return ""
+    try:
+        text = text.encode("idna").decode("ascii")
+    except UnicodeError:
+        return ""
+    if ".." in text or text.startswith(".") or text.endswith("."):
+        return ""
+    allowed = set("abcdefghijklmnopqrstuvwxyz0123456789.-")
+    if any(char not in allowed for char in text):
+        return ""
+    return text
+
+
+def hostname_allowed(host: str | None, allow: set[str]) -> bool:
+    """True when host is an allowlist name or a subdomain of one."""
+    name = normalize_hostname(host or "")
+    if not name:
+        return False
+    permitted = {normalize_hostname(item) for item in allow}
+    permitted.discard("")
+    if name in permitted:
+        return True
+    return any(name.endswith("." + item) for item in permitted)
+
+
+def read_names(path: Path) -> set[str]:
+    if not path.is_file():
+        return set()
+    names: set[str] = set()
+    for raw in path.read_text(errors="replace").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line:
+            names.add(line)
+    return names
+
+
+def configured_paths() -> tuple[Path, Path, Path, Path]:
+    root = Path(__file__).resolve().parents[1]
+    allow = Path(os.environ.get("WINGMAN_EGRESS_ALLOWLIST", str(root / "supply" / "egress-allowlist.txt")))
+    updates = Path(os.environ.get("WINGMAN_EGRESS_UPDATES", str(root / "supply" / "egress-updates.txt")))
+    flag = Path(os.environ.get("WINGMAN_EGRESS_UPDATES_FLAG", "/etc/wingman/egress-updates-open"))
+    extra = Path(os.environ.get("WINGMAN_EGRESS_EXTRA", "/etc/wingman/egress-extra.txt"))
+    return allow, updates, flag, extra
+
+
+def load_allowlist(
+    allow: Path | None = None,
+    updates: Path | None = None,
+    flag: Path | None = None,
+    extra: Path | None = None,
+) -> set[str]:
+    """Standing names, the extra file, and the update list while its flag exists."""
+    if allow is None or updates is None or flag is None or extra is None:
+        allow, updates, flag, extra = configured_paths()
+    names = read_names(allow) | read_names(extra)
+    if flag.is_file():
+        names |= read_names(updates)
+    return names
+
+
+def sni_from_client_hello(payload: bytes) -> str | None:
+    """Return the server name from a complete TLS ClientHello record."""
+    if len(payload) < 5 or payload[0] != 0x16:
+        return None
+    record_len = int.from_bytes(payload[3:5], "big")
+    if record_len < 4 or len(payload) < 5 + record_len:
+        return None
+    record = payload[5 : 5 + record_len]
+    if record[0] != 0x01:
+        return None
+    hello_len = int.from_bytes(record[1:4], "big")
+    if len(record) < 4 + hello_len:
+        return None
+    hello = record[4 : 4 + hello_len]
+    if len(hello) < 35:
+        return None
+    pos = 34
+    session_len = hello[pos]
+    pos += 1 + session_len
+    if pos + 2 > len(hello):
+        return None
+    cipher_len = int.from_bytes(hello[pos : pos + 2], "big")
+    pos += 2 + cipher_len
+    if pos >= len(hello):
+        return None
+    compression_len = hello[pos]
+    pos += 1 + compression_len
+    if pos + 2 > len(hello):
+        return None
+    extensions_len = int.from_bytes(hello[pos : pos + 2], "big")
+    pos += 2
+    end = pos + extensions_len
+    if end > len(hello):
+        return None
+    while pos + 4 <= end:
+        extension_type = int.from_bytes(hello[pos : pos + 2], "big")
+        extension_len = int.from_bytes(hello[pos + 2 : pos + 4], "big")
+        pos += 4
+        if pos + extension_len > end:
+            return None
+        data = hello[pos : pos + extension_len]
+        pos += extension_len
+        if extension_type != 0 or len(data) < 5 or data[2] != 0:
+            continue
+        name_len = int.from_bytes(data[3:5], "big")
+        name = data[5 : 5 + name_len]
+        if len(name) != name_len or not name:
+            return None
+        try:
+            return normalize_hostname(name.decode("ascii")) or None
+        except UnicodeDecodeError:
+            return None
+    return None
+
+
+def host_from_http(payload: bytes) -> str | None:
+    """Return the Host header once the header block is complete."""
+    if b"\r\n\r\n" not in payload:
+        return None
+    head = payload.split(b"\r\n\r\n", 1)[0]
+    lines = head.split(b"\r\n")
+    if not lines or b" " not in lines[0]:
+        return None
+    for line in lines[1:]:
+        if not line.lower().startswith(b"host:"):
+            continue
+        value = line.split(b":", 1)[1].strip().decode("ascii", "ignore")
+        if value.startswith("["):
+            return None
+        return normalize_hostname(value.split(":", 1)[0]) or None
+    return None
+
+
+def decide(payload: bytes, port: int, allow: set[str]) -> str | None:
+    """The name to dial, or None when the connection is refused."""
+    if port == 443:
+        host = sni_from_client_hello(payload)
+    elif port == 80:
+        host = host_from_http(payload)
+    else:
+        return None
+    if not hostname_allowed(host, allow):
+        return None
+    return host
+
+
+def is_public_ipv4(ip: str) -> bool:
+    try:
+        parts = tuple(int(piece) for piece in ip.split("."))
+    except ValueError:
+        return False
+    if len(parts) != 4 or any(part < 0 or part > 255 for part in parts):
+        return False
+    first, second = parts[0], parts[1]
+    if first in {0, 10, 127} or first >= 224:
+        return False
+    if first == 100 and 64 <= second <= 127:
+        return False
+    if first == 169 and second == 254:
+        return False
+    if first == 172 and 16 <= second <= 31:
+        return False
+    if first == 192 and second == 168:
+        return False
+    return True
+
+
+def public_addresses(host: str, port: int) -> list[tuple[str, int]]:
+    found: list[tuple[str, int]] = []
+    try:
+        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+    except socket.gaierror:
+        return []
+    for info in infos:
+        ip = info[4][0]
+        if is_public_ipv4(ip) and (ip, port) not in found:
+            found.append((ip, port))
+    return found
+
+
+def connect_host(host: str, port: int) -> socket.socket:
+    errors: list[OSError] = []
+    for address in public_addresses(host, port):
+        try:
+            return socket.create_connection(address, timeout=20)
+        except OSError as exc:
+            errors.append(exc)
+    if errors:
+        raise errors[-1]
+    raise OSError(f"no public address for {host}")
+
+
+def original_destination(client: socket.socket) -> tuple[str, int] | None:
+    """The address the container connected to, before the redirect."""
+    try:
+        raw = client.getsockopt(socket.SOL_IP, SO_ORIGINAL_DST, 16)
+    except OSError:
+        return None
+    if len(raw) < 8:
+        return None
+    port, packed = struct.unpack_from("!2xH4s", raw)
+    if port not in WEB_PORTS:
+        return None
+    return socket.inet_ntoa(packed), port
+
+
+def read_preface(client: socket.socket, port: int) -> bytes:
+    client.settimeout(15)
+    buffer = b""
+    try:
+        while len(buffer) < PREFACE_LIMIT:
+            if port == 443 and sni_from_client_hello(buffer):
+                break
+            if port == 80 and host_from_http(buffer):
+                break
+            try:
+                chunk = client.recv(4096)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            buffer += chunk
+    finally:
+        client.settimeout(None)
+    return buffer
+
+
+def splice(left: socket.socket, right: socket.socket) -> None:
+    def pump(src: socket.socket, dst: socket.socket) -> None:
+        try:
+            while True:
+                chunk = src.recv(65536)
+                if not chunk:
+                    break
+                dst.sendall(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    threads = (
+        threading.Thread(target=pump, args=(left, right), daemon=True),
+        threading.Thread(target=pump, args=(right, left), daemon=True),
+    )
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+
+def handle_client(client: socket.socket, original: tuple[str, int] | None, allow: set[str], connect) -> None:
+    host = None
+    try:
+        if original is None or original[1] not in WEB_PORTS:
+            return
+        preface = read_preface(client, original[1])
+        host = decide(preface, original[1], allow)
+        if host is None:
+            if original[1] == 443:
+                seen = sni_from_client_hello(preface) or "-"
+            else:
+                seen = host_from_http(preface) or "-"
+            print(f"egress denied {seen} -> {original[0]}:{original[1]}", file=sys.stderr, flush=True)
+            return
+        upstream = connect(host, original[1])
+        try:
+            upstream.settimeout(None)
+            if preface:
+                upstream.sendall(preface)
+            splice(client, upstream)
+        finally:
+            upstream.close()
+    except OSError as exc:
+        print(f"egress proxy: {host or 'unknown'}: {exc}", file=sys.stderr, flush=True)
+    finally:
+        try:
+            client.close()
+        except OSError:
+            pass
+
+
+def listen_port() -> int:
+    try:
+        port = int(os.environ.get("WINGMAN_EGRESS_PROXY_PORT", "15080"))
+    except ValueError as exc:
+        raise SystemExit("Egress proxy port is invalid.") from exc
+    if not 1 <= port <= 65535:
+        raise SystemExit("Egress proxy port is invalid.")
+    return port
+
+
+def safe_handle(client: socket.socket) -> None:
+    try:
+        handle_client(client, original_destination(client), load_allowlist(), connect_host)
+    except Exception as exc:
+        print(f"egress proxy: {exc}", file=sys.stderr, flush=True)
+        try:
+            client.close()
+        except OSError:
+            pass
+
+
+def main() -> None:
+    port = listen_port()
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("0.0.0.0", port))
+    server.listen(128)
+    print(f"Wingman egress proxy is listening on 0.0.0.0:{port}", flush=True)
+    while True:
+        client, _addr = server.accept()
+        threading.Thread(target=safe_handle, args=(client,), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()

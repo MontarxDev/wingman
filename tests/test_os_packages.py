@@ -60,6 +60,7 @@ class PackagePlanTests(unittest.TestCase):
         self.assertIn("supply clamav-freshclam", debian_packages)
         self.assertIn("supply ufw", debian_packages)
         self.assertIn("supply unattended-upgrades", debian_packages)
+        self.assertIn("supply iptables", debian_packages)
 
         arch = _bash(PLAN, {"ID": "arch", "VERSION_ID": "", "ID_LIKE": "", "VERSION_CODENAME": ""})
         self.assertEqual(arch.returncode, 0, arch.stderr)
@@ -76,6 +77,7 @@ class PackagePlanTests(unittest.TestCase):
         self.assertIn("supply ufw", arch_packages)
         self.assertIn("supply fail2ban", arch_packages)
         self.assertIn("supply audit", arch_packages)
+        self.assertIn("supply iptables", arch_packages)
         self.assertNotIn("base docker-ce", arch_packages)
         self.assertNotIn("supply unattended-upgrades", arch_packages)
         joined = " ".join(arch_packages)

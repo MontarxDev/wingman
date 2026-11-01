@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Deny container egress except the names in the allowlist. Host traffic is untouched.
+# Deny container egress except names on the allowlist. Host traffic is untouched.
+# Web traffic is redirected to the hostname proxy. Addresses are not snapshotted:
+# GitHub's CDN answers a different address on the next lookup, and a rule written
+# for the previous address drops the download.
 set -euo pipefail
 
 # shellcheck disable=SC1091
@@ -19,11 +22,72 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 allow="${WINGMAN_EGRESS_ALLOWLIST:-${ROOT}/supply/egress-allowlist.txt}"
 updates="${WINGMAN_EGRESS_UPDATES:-${ROOT}/supply/egress-updates.txt}"
 flag="${WINGMAN_EGRESS_UPDATES_FLAG:-/etc/wingman/egress-updates-open}"
-extra="/etc/wingman/egress-extra.txt"
+extra="${WINGMAN_EGRESS_EXTRA:-/etc/wingman/egress-extra.txt}"
+port="${WINGMAN_EGRESS_PROXY_PORT:-15080}"
+export WINGMAN_EGRESS_ALLOWLIST="${allow}"
+export WINGMAN_EGRESS_UPDATES="${updates}"
+export WINGMAN_EGRESS_UPDATES_FLAG="${flag}"
+export WINGMAN_EGRESS_EXTRA="${extra}"
+export WINGMAN_EGRESS_PROXY_PORT="${port}"
+
 if ! command -v iptables >/dev/null 2>&1; then
   echo "iptables is not installed, so the egress allowlist was not applied." >&2
   exit 1
 fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "python3 is not installed, so the egress proxy was not started." >&2
+  exit 1
+fi
+
+install -d -m 0750 /etc/wingman
+(
+  umask 077
+  {
+    printf 'WINGMAN_EGRESS_ALLOWLIST=%s\n' "${allow}"
+    printf 'WINGMAN_EGRESS_UPDATES=%s\n' "${updates}"
+    printf 'WINGMAN_EGRESS_UPDATES_FLAG=%s\n' "${flag}"
+    printf 'WINGMAN_EGRESS_EXTRA=%s\n' "${extra}"
+    printf 'WINGMAN_EGRESS_PROXY_PORT=%s\n' "${port}"
+  } > /etc/wingman/egress-proxy.env
+)
+chmod 0600 /etc/wingman/egress-proxy.env
+
+start_proxy() {
+  local proxy="${ROOT}/scripts/egress_proxy.py"
+  local started=0
+  if [[ ! -f "${proxy}" ]]; then
+    echo "Egress proxy is missing: ${proxy}" >&2
+    exit 1
+  fi
+  if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1 \
+      && [[ -f /etc/systemd/system/wingman-egress-proxy.service ]]; then
+    systemctl enable wingman-egress-proxy.service >/dev/null 2>&1 || true
+    if systemctl restart wingman-egress-proxy.service; then
+      started=1
+    fi
+  fi
+  if [[ "${started}" -ne 1 ]]; then
+    if [[ -f /run/wingman-egress-proxy.pid ]]; then
+      local old
+      old="$(cat /run/wingman-egress-proxy.pid 2>/dev/null || true)"
+      if [[ -n "${old}" ]]; then
+        kill "${old}" 2>/dev/null || true
+      fi
+    fi
+    mkdir -p /var/log
+    python3 "${proxy}" >>/var/log/wingman-egress-proxy.log 2>&1 &
+    echo "$!" > /run/wingman-egress-proxy.pid
+  fi
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if python3 -c 'import os, socket; sock = socket.create_connection(("127.0.0.1", int(os.environ["WINGMAN_EGRESS_PROXY_PORT"])), 1); sock.close()'; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "Egress proxy did not open its port." >&2
+  exit 1
+}
 
 if iptables -S DOCKER-USER 2>/dev/null | grep -q -- '-j LOCALDESK-EGRESS'; then
   while iptables -D DOCKER-USER -j LOCALDESK-EGRESS 2>/dev/null; do
@@ -40,43 +104,32 @@ fi
 iptables -A WINGMAN-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 iptables -A WINGMAN-EGRESS -p udp --dport 53 -j RETURN
 iptables -A WINGMAN-EGRESS -p tcp --dport 53 -j RETURN
+# Port 80 and 443 are redirected to the proxy before they reach this chain.
+# Anything else from a container is dropped. Names are checked by the proxy.
+iptables -A WINGMAN-EGRESS -j DROP
 
-allow_one() {
-  local name="$1"
-  local ips
-  ips="$(getent ahosts "${name}" 2>/dev/null | awk '{print $1}' | sort -u || true)"
-  if [[ -z "${ips}" ]]; then
-    echo "Could not resolve ${name}; it stays blocked." >&2
-    return 0
-  fi
-  local ip
-  for ip in ${ips}; do
-    case "${ip}" in
-      *:*) ;;
-      *) iptables -A WINGMAN-EGRESS -d "${ip}/32" -j RETURN ;;
-    esac
+install_redirect() {
+  iptables -t nat -N WINGMAN-EGRESS 2>/dev/null || iptables -t nat -F WINGMAN-EGRESS
+  # Container-to-container and link-local addresses stay on the bridge.
+  iptables -t nat -A WINGMAN-EGRESS -d 10.0.0.0/8 -j RETURN
+  iptables -t nat -A WINGMAN-EGRESS -d 172.16.0.0/12 -j RETURN
+  iptables -t nat -A WINGMAN-EGRESS -d 192.168.0.0/16 -j RETURN
+  iptables -t nat -A WINGMAN-EGRESS -d 127.0.0.0/8 -j RETURN
+  iptables -t nat -A WINGMAN-EGRESS -d 169.254.0.0/16 -j RETURN
+  iptables -t nat -A WINGMAN-EGRESS -p tcp --dport 80 -j REDIRECT --to-ports "${port}"
+  iptables -t nat -A WINGMAN-EGRESS -p tcp --dport 443 -j REDIRECT --to-ports "${port}"
+  local iface
+  for iface in docker0 'br+'; do
+    if iptables -t nat -C PREROUTING -i "${iface}" -p tcp -j WINGMAN-EGRESS 2>/dev/null; then
+      continue
+    fi
+    iptables -t nat -I PREROUTING 1 -i "${iface}" -p tcp -j WINGMAN-EGRESS
   done
 }
 
-read_list() {
-  local file="$1"
-  local line
-  [[ -f "${file}" ]] || return 0
-  while IFS= read -r line; do
-    line="${line%%#*}"
-    line="${line#"${line%%[![:space:]]*}"}"
-    line="${line%"${line##*[![:space:]]}"}"
-    [[ -z "${line}" ]] && continue
-    allow_one "${line}"
-  done < "${file}"
-}
-
-read_list "${allow}"
+start_proxy
+install_redirect
 if [[ -f "${flag}" ]]; then
   echo "Registry and model hosts are open for this admin update."
-  read_list "${updates}"
 fi
-read_list "${extra}"
-
-iptables -A WINGMAN-EGRESS -j DROP
-echo "Container egress is limited to the allowlist."
+echo "Container egress is limited to the hostname allowlist."

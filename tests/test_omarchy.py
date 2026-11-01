@@ -54,15 +54,16 @@ class BcryptTests(unittest.TestCase):
 
 
 class GvisorArchiveTests(unittest.TestCase):
-    def test_gvisor_bin_directory_extracts_runsc_and_the_sentry(self):
+    def test_release_20261012_keeps_root_binaries_and_the_nested_sentry(self):
         from scripts.install_supply import install_payload
 
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:bz2") as archive:
             for name, payload in (
-                ("gvisor-bin/runsc", b"#!/bin/sh\necho runsc\n"),
-                ("gvisor-bin/containerd-shim-runsc-v1", b"shim"),
+                ("runsc", b"#!/bin/sh\necho runsc\n"),
+                ("containerd-shim-runsc-v1", b"shim"),
                 ("gvisor-bin/gvisor_sentry", b"sentry"),
+                ("gvisor-bin/../../runsc", b"bad"),
             ):
                 info = tarfile.TarInfo(name)
                 info.size = len(payload)
@@ -70,9 +71,11 @@ class GvisorArchiveTests(unittest.TestCase):
         folder = Path(tempfile.mkdtemp())
         install_payload("gvisor", "tar.bz2", buffer.getvalue(), folder)
         self.assertEqual((folder / "runsc").read_bytes().splitlines()[0], b"#!/bin/sh")
-        self.assertEqual((folder / "gvisor_sentry").read_bytes(), b"sentry")
         self.assertEqual((folder / "containerd-shim-runsc-v1").read_bytes(), b"shim")
+        self.assertEqual((folder / "gvisor-bin" / "gvisor_sentry").read_bytes(), b"sentry")
+        self.assertFalse((folder / "gvisor_sentry").exists())
         self.assertTrue((folder / "runsc").stat().st_mode & stat.S_IXUSR)
+        self.assertNotIn(b"bad", (folder / "runsc").read_bytes())
 
 
 class ModelInstallTests(unittest.TestCase):

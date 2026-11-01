@@ -81,26 +81,45 @@ def install_payload(name: str, kind: str, payload: bytes, dest: Path) -> None:
     _write_exec(dest / name, extracted.read())
 
 
-def _extract_gvisor(archive: tarfile.TarFile, dest: Path) -> None:
-    """Install every binary from the release.
+def _gvisor_target(name: str, dest: Path) -> Path | None:
+    """Map one archive member onto the layout runsc expects.
 
-    release-20261012.0 puts them in gvisor-bin/ and no longer ships a top-level
-    gvisor_sentry. Older tarballs still use the file names at the archive root.
+    release-20261012.0 has runsc and containerd-shim-runsc-v1 at the archive
+    root, and gvisor_sentry under gvisor-bin/. The runtime looks for
+    /usr/local/bin/gvisor-bin/gvisor_sentry, so that directory is kept.
+    Root names stay at dest. A member that tries to climb out is ignored.
     """
-    files = [item for item in archive.getmembers() if item.isfile() and not item.issym() and not item.islnk()]
-    bundled = [item for item in files if item.name.startswith("gvisor-bin/") or "/gvisor-bin/" in item.name]
-    chosen = bundled or files
-    wrote: list[str] = []
-    for item in chosen:
-        base = Path(item.name).name
-        if not base or base.startswith(".") or ".." in Path(item.name).parts:
+    if name.startswith("/"):
+        return None
+    parts = [part for part in Path(name).parts if part not in {"", "."}]
+    if not parts or any(part == ".." for part in parts):
+        return None
+    if "gvisor-bin" in parts:
+        relative = Path(*parts[parts.index("gvisor-bin") :])
+        return dest / relative
+    return dest / parts[-1]
+
+
+def _extract_gvisor(archive: tarfile.TarFile, dest: Path) -> None:
+    """Install root binaries and the nested sentry from the same archive."""
+    for item in archive.getmembers():
+        if not item.isfile() or item.issym() or item.islnk():
+            continue
+        target = _gvisor_target(item.name, dest)
+        if target is None:
             continue
         extracted = archive.extractfile(item)
         if extracted is None:
             continue
-        _write_exec(dest / base, extracted.read())
-        wrote.append(base)
-    if "runsc" not in wrote:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _write_exec(target, extracted.read())
+    # Older tarballs keep runsc under gvisor-bin/. Docker still calls /usr/local/bin/runsc.
+    for name in ("runsc", "containerd-shim-runsc-v1"):
+        nested = dest / "gvisor-bin" / name
+        root_path = dest / name
+        if nested.is_file() and not root_path.exists():
+            _write_exec(root_path, nested.read_bytes())
+    if not (dest / "runsc").is_file():
         raise ValueError("The gVisor archive did not contain runsc.")
 
 

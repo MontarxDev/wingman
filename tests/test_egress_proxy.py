@@ -1,0 +1,159 @@
+"""Hostname egress proxy. CDN addresses are not frozen when the rules are written."""
+
+import socket
+import struct
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def client_hello(hostname: str) -> bytes:
+    name = hostname.encode("ascii")
+    server_name = b"\x00" + struct.pack("!H", len(name)) + name
+    extension_data = struct.pack("!H", len(server_name)) + server_name
+    unknown = struct.pack("!HH", 0x0017, 0)
+    server_name_ext = struct.pack("!HH", 0, len(extension_data)) + extension_data
+    extensions = unknown + server_name_ext
+    hello_body = (
+        b"\x03\x03"
+        + (b"\x11" * 32)
+        + b"\x00"
+        + struct.pack("!H", 2)
+        + b"\x00\x2f"
+        + b"\x01\x00"
+        + struct.pack("!H", len(extensions))
+        + extensions
+    )
+    handshake = b"\x01" + struct.pack("!I", len(hello_body))[1:] + hello_body
+    return b"\x16\x03\x01" + struct.pack("!H", len(handshake)) + handshake
+
+
+class AllowlistTests(unittest.TestCase):
+    def test_sni_is_allowed_by_name_when_the_cdn_address_is_new(self):
+        from scripts.egress_proxy import decide, hostname_allowed, is_public_ipv4
+
+        allow = {"release-assets.githubusercontent.com", "github.com"}
+        hello = client_hello("release-assets.githubusercontent.com")
+        self.assertEqual(decide(hello, 443, allow), "release-assets.githubusercontent.com")
+        self.assertTrue(is_public_ipv4("140.82.112.4"))
+        self.assertFalse(is_public_ipv4("127.0.0.1"))
+        self.assertFalse(is_public_ipv4("10.1.2.3"))
+        self.assertFalse(is_public_ipv4("172.17.0.4"))
+        self.assertFalse(is_public_ipv4("192.168.1.1"))
+        self.assertIsNone(decide(client_hello("evil.example"), 443, allow))
+        self.assertFalse(hostname_allowed("notgithub.com", {"github.com"}))
+        self.assertTrue(hostname_allowed("codeload.github.com", {"github.com"}))
+        self.assertFalse(hostname_allowed("github.com.evil.test", {"github.com"}))
+        request = b"GET /ubuntu HTTP/1.1\r\nHost: archive.ubuntu.com\r\n\r\n"
+        self.assertEqual(decide(request, 80, {"archive.ubuntu.com"}), "archive.ubuntu.com")
+        self.assertIsNone(decide(request, 80, {"github.com"}))
+
+    def test_update_names_wait_for_the_flag_file(self):
+        from scripts.egress_proxy import load_allowlist
+
+        standing = ROOT / "supply" / "egress-allowlist.txt"
+        updates = ROOT / "supply" / "egress-updates.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            flag = Path(tmp) / "egress-updates-open"
+            extra = Path(tmp) / "extra.txt"
+            closed = load_allowlist(standing, updates, flag, extra)
+            self.assertIn("database.clamav.net", closed)
+            self.assertNotIn("huggingface.co", closed)
+            self.assertNotIn("release-assets.githubusercontent.com", closed)
+            flag.write_text("open\n")
+            opened = load_allowlist(standing, updates, flag, extra)
+            self.assertIn("release-assets.githubusercontent.com", opened)
+            self.assertIn("huggingface.co", opened)
+            self.assertNotIn("huggingface.co", (standing.read_text()))
+
+    def test_rules_do_not_snapshot_addresses(self):
+        text = (ROOT / "scripts" / "egress.sh").read_text()
+        self.assertNotIn("getent", text)
+        self.assertNotIn("/32", text)
+        self.assertIn("egress-updates-open", text)
+        self.assertIn("egress_proxy.py", text)
+        self.assertIn("REDIRECT", text)
+        proxy = (ROOT / "supply" / "host" / "wingman-egress-proxy.service").read_text()
+        self.assertIn("egress_proxy.py", proxy)
+        setup = (ROOT / "scripts" / "host_setup.sh").read_text()
+        self.assertIn("wingman-egress-proxy.service", setup)
+        self.assertIn("supply iptables", setup)
+
+
+class SpliceTests(unittest.TestCase):
+    def test_allowed_name_is_dialed_instead_of_the_rotating_address(self):
+        from scripts.egress_proxy import handle_client
+
+        upstream = socket.socket()
+        upstream.bind(("127.0.0.1", 0))
+        upstream.listen(1)
+        upstream_port = upstream.getsockname()[1]
+        hello = client_hello("release-assets.githubusercontent.com")
+        dialed = {}
+
+        def connect(host, port):
+            dialed["host"] = host
+            dialed["port"] = port
+            return socket.create_connection(("127.0.0.1", upstream_port), timeout=2)
+
+        def accept_upstream():
+            conn, _addr = upstream.accept()
+            try:
+                conn.recv(len(hello) + 32)
+                conn.sendall(b"wheel-ok")
+            finally:
+                conn.close()
+
+        left, right = socket.socketpair()
+        threading.Thread(target=accept_upstream, daemon=True).start()
+        worker = threading.Thread(
+            target=handle_client,
+            args=(right, ("140.82.112.4", 443), {"release-assets.githubusercontent.com"}, connect),
+            daemon=True,
+        )
+        worker.start()
+        left.sendall(hello)
+        left.settimeout(3)
+        try:
+            reply = left.recv(16)
+        finally:
+            left.close()
+            worker.join(3)
+            upstream.close()
+        self.assertEqual(reply, b"wheel-ok")
+        self.assertEqual(dialed["host"], "release-assets.githubusercontent.com")
+        self.assertEqual(dialed["port"], 443)
+        self.assertNotEqual(dialed["host"], "140.82.112.4")
+
+    def test_unknown_name_is_closed_even_when_the_address_was_once_allowed(self):
+        from scripts.egress_proxy import handle_client
+
+        dialed = []
+
+        def connect(host, port):
+            dialed.append((host, port))
+            raise OSError("denied name was dialed")
+
+        left, right = socket.socketpair()
+        worker = threading.Thread(
+            target=handle_client,
+            args=(right, ("140.82.112.4", 443), {"github.com"}, connect),
+            daemon=True,
+        )
+        worker.start()
+        left.sendall(client_hello("evil.example"))
+        left.settimeout(3)
+        try:
+            reply = left.recv(16)
+        finally:
+            left.close()
+            worker.join(3)
+        self.assertEqual(reply, b"")
+        self.assertEqual(dialed, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
