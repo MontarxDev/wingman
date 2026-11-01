@@ -320,6 +320,10 @@ services:
     build:
       context: ${WINGMAN_INSTALL_DIR}
       dockerfile: compose/skillspector.Dockerfile
+      # The bridge hits WINGMAN-EGRESS and the build has no HTTP proxy, so the
+      # wheel download dies there. The host is not filtered. The pinned wheel
+      # is still copied in from supply/wheels after a sha256 check.
+      network: host
       args:
         PYTHON_IMAGE: ${PYTHON_IMAGE}
     network_mode: "none"
@@ -429,6 +433,8 @@ services:
     # wrapper replaces the nft binary and recurses until the pid limit.
     build:
       context: ${WINGMAN_INSTALL_DIR}/sandbox
+      # Same as SkillSpector: pip during the build must not cross the bridge filter.
+      network: host
       args:
         OPEN_TERMINAL_IMAGE: ${OPEN_TERMINAL_IMAGE}
     image: wingman-code-runner:${WINGMAN_VERSION}

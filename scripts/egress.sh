@@ -78,13 +78,27 @@ start_proxy() {
     python3 "${proxy}" >>/var/log/wingman-egress-proxy.log 2>&1 &
     echo "$!" > /run/wingman-egress-proxy.pid
   fi
-  local _
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    if python3 -c 'import os, socket; sock = socket.create_connection(("127.0.0.1", int(os.environ["WINGMAN_EGRESS_PROXY_PORT"])), 1); sock.close()'; then
-      return 0
-    fi
-    sleep 0.25
-  done
+  # A refused connection is expected until the process binds. Do not print that traceback.
+  if python3 - "${port}" <<'PY'
+import socket
+import sys
+import time
+
+port = int(sys.argv[1])
+deadline = time.monotonic() + 10
+while time.monotonic() < deadline:
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), 0.5)
+    except OSError:
+        time.sleep(0.25)
+        continue
+    sock.close()
+    sys.exit(0)
+sys.exit(1)
+PY
+  then
+    return 0
+  fi
   echo "Egress proxy did not open its port." >&2
   exit 1
 }
@@ -118,13 +132,17 @@ install_redirect() {
   iptables -t nat -A WINGMAN-EGRESS -d 169.254.0.0/16 -j RETURN
   iptables -t nat -A WINGMAN-EGRESS -p tcp --dport 80 -j REDIRECT --to-ports "${port}"
   iptables -t nat -A WINGMAN-EGRESS -p tcp --dport 443 -j REDIRECT --to-ports "${port}"
-  local iface
-  for iface in docker0 'br+'; do
-    if iptables -t nat -C PREROUTING -i "${iface}" -p tcp -j WINGMAN-EGRESS 2>/dev/null; then
-      continue
-    fi
-    iptables -t nat -I PREROUTING 1 -i "${iface}" -p tcp -j WINGMAN-EGRESS
+  # Older builds matched only docker0 and br+. BuildKit's bridge often did not
+  # match, so the packet reached the filter DROP and never arrived here.
+  while iptables -t nat -D PREROUTING -i docker0 -p tcp -j WINGMAN-EGRESS 2>/dev/null; do
+    :
   done
+  while iptables -t nat -D PREROUTING -i 'br+' -p tcp -j WINGMAN-EGRESS 2>/dev/null; do
+    :
+  done
+  if ! iptables -t nat -C PREROUTING -p tcp -m addrtype ! --dst-type LOCAL -j WINGMAN-EGRESS 2>/dev/null; then
+    iptables -t nat -I PREROUTING 1 -p tcp -m addrtype ! --dst-type LOCAL -j WINGMAN-EGRESS
+  fi
 }
 
 start_proxy

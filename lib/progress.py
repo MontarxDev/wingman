@@ -120,13 +120,30 @@ def parse_transfer(line: str) -> dict | None:
     return None
 
 
+def _secret(text: str) -> bool:
+    low = text.lower()
+    return any(word in low for word in ("password=", "client_secret", "secret_key", "token="))
+
+
 def plain_why(exc: BaseException, step_name: str) -> str:
-    text = " ".join(str(exc).split())
+    raw = str(exc).strip()
+    text = " ".join(raw.split())
     if getattr(exc, "choice", "") == "volumes" and text:
         return text
-    low = text.lower()
-    if any(word in low for word in ("password=", "client_secret", "secret_key", "token=")):
+    if _secret(raw):
         return "A required command stopped. The detail was withheld because it looked like a secret."
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    if lines and lines[0].lower().startswith("command failed"):
+        extra = lines[1:]
+        if extra:
+            shown = "\n".join(extra[-12:])
+            if len(shown) > 900:
+                shown = shown[-900:]
+            return shown
+        return f"A required command stopped during {step_name.lower()}."
+    low = text.lower()
+    if "skillspector download failed" in low:
+        return raw if len(raw) <= 500 else raw[:500]
     if isinstance(exc, TimeoutError) or "timed out" in low:
         return f"{step_name} ran longer than expected and was stopped."
     if "no space" in low:

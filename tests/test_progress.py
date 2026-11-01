@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lib.progress import InstallLog, failure_text, parse_transfer
+from lib.progress import InstallLog, failure_text, parse_transfer, plain_why
 from lib.setup import hide_progress_line, install_steps
 
 
@@ -81,6 +81,17 @@ class ProgressTests(unittest.TestCase):
             self.assertIn("Downloading the chat model", info["text"])
             self.assertIn("Why:", info["text"])
             self.assertIn("required command stopped", info["why"].lower())
+            detail = plain_why(
+                RuntimeError(
+                    "Command failed (1): docker compose build\n"
+                    "SkillSpector download failed within 30 seconds.\n"
+                    "urlopen error timed out"
+                ),
+                "Downloading container images",
+            )
+            self.assertIn("SkillSpector download failed within 30 seconds.", detail)
+            self.assertIn("urlopen error timed out", detail)
+            self.assertNotIn("required command stopped", detail.lower())
             self.assertIn("sudo wingman install --config /etc/wingman/answers.json", info["retry"])
             self.assertEqual(info["text"], failure_text(info["step"], info["steps"], info["step_name"], info["why"], info["retry"]))
         finally:

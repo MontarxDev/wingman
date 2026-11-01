@@ -324,5 +324,63 @@ class AdminScanTests(unittest.TestCase):
         self.assertIn(ADMIN_GROUP, self.agent._sessions()[session]["groups"])
 
 
+class WheelStageTests(unittest.TestCase):
+    def test_a_checked_wheel_is_kept_and_a_bad_download_is_refused(self):
+        from lib.skillspector import stage_skillspector_wheel
+
+        folder = Path(tempfile.mkdtemp())
+        supply = folder / "supply"
+        supply.mkdir()
+        payload = b"wheel-bytes"
+        digest = __import__("hashlib").sha256(payload).hexdigest()
+        (supply / "skillspector.pin").write_text(
+            json.dumps({"wheel": "skillspector-2.13.0-py3-none-any.whl", "sha256": digest, "url": "https://example.invalid/wheel"})
+        )
+        calls = []
+
+        def opener(url):
+            calls.append(url)
+            return payload
+
+        first = stage_skillspector_wheel(folder, opener=opener)
+        self.assertEqual(calls, ["https://example.invalid/wheel"])
+        self.assertEqual(first.read_bytes(), payload)
+        second = stage_skillspector_wheel(folder, opener=opener)
+        self.assertEqual(calls, ["https://example.invalid/wheel"])
+        self.assertEqual(second, first)
+
+        def bad(_url):
+            return b"not-the-wheel"
+
+        first.unlink()
+        with self.assertRaises(RuntimeError) as caught:
+            stage_skillspector_wheel(folder, opener=bad)
+        self.assertIn("hash does not match", str(caught.exception))
+        dockerfile = (ROOT / "compose" / "skillspector.Dockerfile").read_text()
+        self.assertIn("COPY supply/wheels/ /tmp/", dockerfile)
+        setup = (ROOT / "lib" / "setup.py").read_text()
+        self.assertIn("stage_skillspector_wheel", setup)
+        self.assertIn('progress="plain"', setup)
+        compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+        skills = compose.split("\n  skillspector:\n", 1)[1].split("\n  ingest:\n", 1)[0]
+        self.assertIn("network: host", skills)
+        runner = compose.split("\n  code-runner:\n", 1)[1].split("\n  terminal-bridge:\n", 1)[0]
+        self.assertIn("network: host", runner.split("build:", 1)[1].split("image:", 1)[0])
+
+
+class CommandTailTests(unittest.TestCase):
+    def test_a_failed_command_keeps_its_last_lines(self):
+        from lib.setup import _run
+
+        lines = []
+        with self.assertRaises(RuntimeError) as caught:
+            _run(
+                [sys.executable, "-c", "import sys; print('SkillSpector download failed within 30 seconds.'); sys.exit(1)"],
+                lines.append,
+            )
+        self.assertIn("SkillSpector download failed within 30 seconds.", str(caught.exception))
+        self.assertTrue(str(caught.exception).startswith("Command failed (1):"))
+
+
 if __name__ == "__main__":
     unittest.main()

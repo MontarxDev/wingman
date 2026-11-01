@@ -263,15 +263,27 @@ def _run(
         process.stdin.write(input_text)
         process.stdin.close()
     assert process.stdout is not None
+    kept: list[str] = []
     for line in process.stdout:
         raw = line.rstrip("\n")
         if hasattr(log, "feed"):
             log.feed(raw)
         elif not hide_progress_line(raw):
             log(raw)
+        stripped = raw.strip()
+        if stripped and not hide_progress_line(raw):
+            kept.append(stripped)
+            del kept[:-20]
+    process.stdout.close()
     code = process.wait()
     if code != 0 and check:
-        raise RuntimeError(f"Command failed ({code}): {' '.join(command[:4])}")
+        shown = " ".join(command)
+        if len(shown) > 240:
+            shown = shown[:240] + "..."
+        message = f"Command failed ({code}): {shown}"
+        if kept:
+            message = message + "\n" + "\n".join(kept[-20:])
+        raise RuntimeError(message)
     return code
 
 
@@ -700,7 +712,15 @@ def install_skillspector(answers: dict, log, run=None) -> bool:
         log("SkillSpector download skipped for this run.")
         return False
     script = ROOT / "scripts" / "install_skillspector.sh"
-    (run or _run)(["bash", str(script)], log)
+    if run is None:
+        from lib.skillspector import stage_skillspector_wheel
+
+        wheel = stage_skillspector_wheel()
+        env = os.environ.copy()
+        env["WINGMAN_SKILLSPECTOR_WHEEL"] = str(wheel)
+        _run(["bash", str(script)], log, env=env)
+    else:
+        run(["bash", str(script)], log)
     return True
 
 
@@ -852,7 +872,14 @@ def _apply(raw: dict, log=log_print) -> dict:
         if "code" in profiles_for(env):
             built.insert(0, "code-runner")
         log("Building the code runner and SkillSpector before replacing the copies that are running.")
-        _compose(env, log, "build", *built)
+        if not answers.get("e2e") and not answers.get("skip_supply"):
+            from lib.skillspector import stage_skillspector_wheel
+
+            staged = stage_skillspector_wheel()
+            log(f"The checked SkillSpector wheel is in the build ({staged.name}).")
+        # plain keeps the build's own error text. quiet swallows it, and the
+        # installer would only say that a command stopped.
+        _compose(env, log, "build", *built, progress="plain")
 
     def _start_stack() -> None:
         if pull_only:

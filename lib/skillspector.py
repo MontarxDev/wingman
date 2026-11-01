@@ -7,11 +7,13 @@ static block. Cloud provider variables are not passed through.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +92,54 @@ def set_runner(runner) -> None:
     """Tests pass a callable. Production leaves this unset and uses the CLI."""
     global _RUNNER
     _RUNNER = runner
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def stage_skillspector_wheel(root: Path | None = None, opener=None) -> Path:
+    """Download the pinned wheel on the host and keep it for the image build.
+
+    The image install looks for /tmp/<wheel name> and does not download again
+    when that file is present. Build containers are not a reliable place to
+    fetch the pin: their egress is filtered.
+    """
+    base = ROOT if root is None else Path(root)
+    pin = json.loads((base / "supply" / "skillspector.pin").read_text())
+    name = str(pin.get("wheel") or "")
+    digest = str(pin.get("sha256") or "")
+    url = str(pin.get("url") or "")
+    if not name or len(digest) != 64 or not url.startswith("https://") or "/" in name or name.startswith("."):
+        raise RuntimeError("The SkillSpector pin is incomplete.")
+    folder = base / "supply" / "wheels"
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / name
+    if dest.is_file() and _sha256(dest) == digest:
+        return dest
+    cached = Path("/tmp") / name
+    if root is None and cached.is_file() and _sha256(cached) == digest:
+        dest.write_bytes(cached.read_bytes())
+        os.chmod(dest, 0o644)
+        return dest
+    fetch = opener or _fetch_bytes
+    try:
+        payload = fetch(url)
+    except Exception as exc:
+        raise RuntimeError(f"SkillSpector download failed. Place the checked wheel at {dest}. {exc}") from exc
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise RuntimeError("SkillSpector wheel hash does not match the pin.")
+    partial = folder / (name + ".part")
+    partial.write_bytes(payload)
+    os.chmod(partial, 0o644)
+    partial.replace(dest)
+    return dest
+
+
+def _fetch_bytes(url: str) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": "wingman-supply"})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        return response.read()
 
 
 def read_pin() -> dict:

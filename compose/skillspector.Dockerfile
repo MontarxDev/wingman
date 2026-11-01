@@ -16,6 +16,9 @@ COPY scripts/install_skillspector.sh /opt/wingman/scripts/install_skillspector.s
 COPY lib/__init__.py /opt/wingman/lib/__init__.py
 COPY lib/skillspector.py /opt/wingman/lib/skillspector.py
 COPY compose/skillspector_sidecar.py /opt/wingman/compose/skillspector_sidecar.py
+# The host places the sha256-checked wheel here before the build. The install
+# script uses /tmp/<wheel name> and does not download it again.
+COPY supply/wheels/ /tmp/
 
 RUN bash /opt/wingman/scripts/install_skillspector.sh \
     && /opt/skillspector-venv/bin/skillspector --version
