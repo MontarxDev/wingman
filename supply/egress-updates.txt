@@ -14,6 +14,7 @@ cdn-lfs.huggingface.co
 cas-bridge.xethub.hf.co
 github.com
 objects.githubusercontent.com
+release-assets.githubusercontent.com
 codeload.github.com
 pypi.org
 files.pythonhosted.org

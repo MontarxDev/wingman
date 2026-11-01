@@ -1,0 +1,119 @@
+"""Fixes from the Omarchy install: Python 3.14, bcrypt, gVisor, NAS, and model pulls."""
+
+import io
+import os
+import stat
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from lib.admin.agent import AgentError, AdminAgent
+from lib.memory import MemoryError, MemoryStore
+from lib.webui import bcrypt_hash
+
+
+class TtyTests(unittest.TestCase):
+    def test_python_314_refuses_read_write_on_dev_tty(self):
+        from lib import cli
+
+        class Handle:
+            def read(self, size=-1):
+                return ""
+
+            def write(self, text):
+                return len(text)
+
+            def flush(self):
+                return None
+
+            def fileno(self):
+                return 0
+
+        def fake_open(path, mode="r", *args, **kwargs):
+            del args, kwargs
+            if path == "/dev/tty" and "+" in mode:
+                raise io.UnsupportedOperation("File or stream is not seekable")
+            if path == "/dev/tty":
+                return Handle()
+            raise FileNotFoundError(path)
+
+        with mock.patch("builtins.open", fake_open):
+            tty = cli._tty()
+        self.assertIsNotNone(tty)
+        tty.write("ok")
+        self.assertEqual(tty.read(1), "")
+
+
+class BcryptTests(unittest.TestCase):
+    def test_hash_is_bcrypt_without_the_crypt_module(self):
+        hashed = bcrypt_hash("not-printed")
+        self.assertTrue(hashed.startswith("$2"))
+        self.assertNotIn("not-printed", hashed)
+
+
+class GvisorArchiveTests(unittest.TestCase):
+    def test_gvisor_bin_directory_extracts_runsc_and_the_sentry(self):
+        from scripts.install_supply import install_payload
+
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:bz2") as archive:
+            for name, payload in (
+                ("gvisor-bin/runsc", b"#!/bin/sh\necho runsc\n"),
+                ("gvisor-bin/containerd-shim-runsc-v1", b"shim"),
+                ("gvisor-bin/gvisor_sentry", b"sentry"),
+            ):
+                info = tarfile.TarInfo(name)
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+        folder = Path(tempfile.mkdtemp())
+        install_payload("gvisor", "tar.bz2", buffer.getvalue(), folder)
+        self.assertEqual((folder / "runsc").read_bytes().splitlines()[0], b"#!/bin/sh")
+        self.assertEqual((folder / "gvisor_sentry").read_bytes(), b"sentry")
+        self.assertEqual((folder / "containerd-shim-runsc-v1").read_bytes(), b"shim")
+        self.assertTrue((folder / "runsc").stat().st_mode & stat.S_IXUSR)
+
+
+class ModelInstallTests(unittest.TestCase):
+    def test_a_failed_pull_is_not_reported_as_success(self):
+        root = Path(tempfile.mkdtemp())
+
+        class Failed:
+            returncode = 1
+            stdout = ""
+            stderr = "pull failed: manifest unknown"
+
+        agent = AdminAgent(root / "state", root / "data", root / "install", runner=lambda *args, **kwargs: Failed(), execute=True)
+        with self.assertRaises(AgentError) as caught:
+            agent.models_install({"name": "qwen2.5:0.5b", "confirm": "qwen2.5:0.5b"}, "admin@example.edu")
+        self.assertIn("failed", str(caught.exception).lower())
+        self.assertIn("manifest unknown", str(caught.exception))
+
+
+class NasTests(unittest.TestCase):
+    def test_a_world_open_share_is_refused_and_the_mount_is_written(self):
+        home = Path(tempfile.mkdtemp())
+        share = home / "share"
+        share.mkdir()
+        os.chmod(share, 0o777)
+        store = MemoryStore(home / "state")
+        with self.assertRaises(MemoryError) as caught:
+            store.save_policy({"storage_root": str(share)}, actor="admin")
+        self.assertIn("0777", str(caught.exception))
+        from lib import setup
+
+        previous = setup.STATE
+        setup.STATE = home / "etc"
+        setup.STATE.mkdir()
+        try:
+            setup.write_memory_mount("/mnt/nas/wingman")
+            text = (setup.STATE / "memory-mount.yml").read_text()
+        finally:
+            setup.STATE = previous
+        self.assertIn('"/mnt/nas/wingman:/mnt/nas/wingman"', text)
+        self.assertIn("chat-gate", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

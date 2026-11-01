@@ -231,6 +231,13 @@ def _storage_root(value: str) -> str:
     path = Path(raw)
     if path.is_symlink():
         raise MemoryError("The storage path cannot be a symlink.")
+    if path.exists():
+        mode = path.stat().st_mode & 0o777
+        if (mode & 0o007) == 0o007:
+            raise MemoryError(
+                "That storage folder is mode "
+                f"{mode:04o}. A 0777 share lets every account read personal notes. Tighten it, then try again."
+            )
     return str(path)
 
 

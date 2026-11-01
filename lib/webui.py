@@ -163,14 +163,46 @@ def _user_rows(payload) -> list:
 
 
 def bcrypt_hash(password: str) -> str:
-    """bcrypt hash for Open WebUI and oauth2-proxy. The plaintext is not returned."""
-    import crypt
+    """bcrypt hash for Open WebUI and oauth2-proxy. The plaintext is not returned.
 
-    if not hasattr(crypt, "METHOD_BLOWFISH"):
-        raise RuntimeError("This system cannot hash a bcrypt password.")
-    hashed = crypt.crypt(password, crypt.mksalt(crypt.METHOD_BLOWFISH))
+    Python 3.13 removed the crypt module. libxcrypt still provides bcrypt, and
+    the bcrypt package does too. hashlib has no bcrypt.
+    """
+    import ctypes
+    import ctypes.util
+    import os
+
+    alphabet = b"./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    raw = os.urandom(16)
+    # 16 bytes become 22 bcrypt-base64 characters. Pad so the last bits are zero.
+    bits = int.from_bytes(raw, "big") << 2
+    chars = []
+    for shift in range(126, -1, -6):
+        chars.append(alphabet[(bits >> shift) & 63])
+    setting = b"$2b$12$" + bytes(chars)
+    hashed = ""
+    try:
+        import bcrypt
+
+        hashed = bcrypt.hashpw(password.encode(), setting).decode()
+    except Exception:
+        hashed = ""
+    if not hashed.startswith("$2"):
+        library = ctypes.util.find_library("crypt") or "crypt"
+        names = [library, "libcrypt.so.2", "libcrypt.so.1", "libcrypt.so"]
+        for name in names:
+            try:
+                lib = ctypes.CDLL(name)
+            except OSError:
+                continue
+            lib.crypt.restype = ctypes.c_char_p
+            lib.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+            result = lib.crypt(password.encode(), setting)
+            hashed = result.decode() if result else ""
+            if hashed.startswith("$2"):
+                break
     if not str(hashed).startswith("$2"):
-        raise RuntimeError("The admin gate needs a bcrypt password hash.")
+        raise RuntimeError("This system cannot hash a bcrypt password. Install libxcrypt or the bcrypt package.")
     if password and password == hashed:
         raise RuntimeError("Refusing to store the admin password.")
     return hashed

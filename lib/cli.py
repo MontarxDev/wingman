@@ -22,11 +22,45 @@ from lib.render_env import parse_env
 from lib.webui import WebUI
 
 
+class _SplitTty:
+    """Read and write ends of a terminal. Python 3.14 refuses r+ on /dev/tty."""
+
+    def __init__(self, reader, writer):
+        self._reader = reader
+        self._writer = writer
+
+    def read(self, size: int = -1) -> str:
+        return self._reader.read(size)
+
+    def readline(self) -> str:
+        return self._reader.readline()
+
+    def write(self, text: str) -> int:
+        return self._writer.write(text)
+
+    def flush(self) -> None:
+        self._writer.flush()
+
+    def fileno(self) -> int:
+        return self._reader.fileno()
+
+    def isatty(self) -> bool:
+        return True
+
+
 def _tty():
     try:
-        return open("/dev/tty", "r+", encoding="utf-8")
-    except OSError:
+        reader = open("/dev/tty", "r", encoding="utf-8", errors="replace")
+        writer = open("/dev/tty", "w", encoding="utf-8", errors="replace")
+        return _SplitTty(reader, writer)
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            return _SplitTty(sys.stdin, sys.stdout)
+    except (OSError, ValueError, AttributeError):
         return None
+    return None
 
 
 def _ask(tty, prompt: str, default: str = "", secret: bool = False) -> str:
@@ -154,6 +188,9 @@ def _compose(*args: str) -> None:
     gpu = setup.STATE / "gpu.yml"
     if gpu.exists():
         command.extend(["-f", str(gpu)])
+    memory = setup.STATE / "memory-mount.yml"
+    if memory.exists():
+        command.extend(["-f", str(memory)])
     values = parse_env(env.read_text())
     for name in setup.profiles_for(values):
         command.extend(["--profile", name])

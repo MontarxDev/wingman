@@ -452,6 +452,9 @@ def _compose(
     gpu = STATE / "gpu.yml"
     if gpu.exists():
         command.extend(["-f", str(gpu)])
+    memory = STATE / "memory-mount.yml"
+    if memory.exists():
+        command.extend(["-f", str(memory)])
     if str(env.get("MS365_DRAFTS", "")).lower() == "true":
         command.extend(["-f", str(ROOT / "compose" / "ms365-drafts.yml")])
     for extra in extra_files:
@@ -486,6 +489,27 @@ def _write_gpu_override(info: dict, versions: dict | None = None) -> None:
         )
     elif path.exists():
         path.unlink()
+
+
+def write_memory_mount(storage_root: str) -> None:
+    """Bind the NAS path into the chat gate at the same path the policy names.
+
+    The chat gate root filesystem is read-only. Without this mount a personal
+    note written to the share fails with errno 30.
+    """
+    path = STATE / "memory-mount.yml"
+    root = (storage_root or "").strip()
+    if not root:
+        path.unlink(missing_ok=True)
+        return
+    if "\n" in root or '"' in root:
+        raise ValueError("The storage path cannot contain quotes or newlines.")
+    path.write_text(
+        "services:\n"
+        "  chat-gate:\n"
+        "    volumes:\n"
+        f'      - "{root}:{root}"\n'
+    )
 
 
 # Rounded planning figures, not registry byte counts. A real pull can differ.
@@ -794,6 +818,7 @@ def _apply(raw: dict, log=log_print) -> dict:
         os.chmod(folder, 0o2770)
     gpu_present = info.vram_gb > 0 and bool(shutil.which("nvidia-smi"))
     _write_gpu_override({"gpu_vram_gb": info.vram_gb}, versions)
+    write_memory_mount(str(answers.get("storage_root") or ""))
     for line in download_plan_lines(env, gpu=gpu_present):
         log(line)
     if pull_only:

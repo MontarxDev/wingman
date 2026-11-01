@@ -67,6 +67,8 @@ class PackagePlanTests(unittest.TestCase):
         arch_packages = _rows(arch.stdout, "PACKAGES")
         self.assertIn("base docker", arch_packages)
         self.assertIn("base python", arch_packages)
+        self.assertIn("base base-devel", arch_packages)
+        self.assertIn("base yara", arch_packages)
         self.assertIn("base docker-compose", arch_packages)
         self.assertIn("base docker-buildx", arch_packages)
         self.assertIn("gpu nvidia-container-toolkit", arch_packages)
@@ -120,6 +122,25 @@ class PackagePlanTests(unittest.TestCase):
         self.assertIn("Chat stays on Ollama", amd.stdout)
         self.assertIn("linux-firmware", amd.stdout)
         self.assertIn("ROCm is not installed.", amd.stdout)
+        status = _bash(
+            """
+            set -euo pipefail
+            source scripts/host_setup.sh
+            wingman_gpu_container_status "Runtimes: io.containerd.runc.v2 nvidia runc"
+            """,
+            {"ID": "arch"},
+        )
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn("ready", status.stdout)
+        missing = _bash(
+            """
+            set -euo pipefail
+            source scripts/host_setup.sh
+            wingman_gpu_container_status "Runtimes: runc" || true
+            """,
+            {"ID": "arch"},
+        )
+        self.assertIn("missing", missing.stdout)
 
 
 class ArchImageSmokeTests(unittest.TestCase):

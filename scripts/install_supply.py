@@ -71,12 +71,7 @@ def install_payload(name: str, kind: str, payload: bytes, dest: Path) -> None:
     if member is None:
         member = next((item for item in archive.getmembers() if item.isfile() and Path(item.name).name == name), None)
     if member is None and name == "gvisor":
-        for item in archive.getmembers():
-            if item.isfile() and Path(item.name).name in {"runsc", "containerd-shim-runsc-v1"}:
-                extracted = archive.extractfile(item)
-                if extracted is None:
-                    continue
-                _write_exec(dest / Path(item.name).name, extracted.read())
+        _extract_gvisor(archive, dest)
         return
     if member is None:
         raise ValueError(f"{name} was not inside the archive")
@@ -84,6 +79,29 @@ def install_payload(name: str, kind: str, payload: bytes, dest: Path) -> None:
     if extracted is None:
         raise ValueError(f"{name} could not be read")
     _write_exec(dest / name, extracted.read())
+
+
+def _extract_gvisor(archive: tarfile.TarFile, dest: Path) -> None:
+    """Install every binary from the release.
+
+    release-20261012.0 puts them in gvisor-bin/ and no longer ships a top-level
+    gvisor_sentry. Older tarballs still use the file names at the archive root.
+    """
+    files = [item for item in archive.getmembers() if item.isfile() and not item.issym() and not item.islnk()]
+    bundled = [item for item in files if item.name.startswith("gvisor-bin/") or "/gvisor-bin/" in item.name]
+    chosen = bundled or files
+    wrote: list[str] = []
+    for item in chosen:
+        base = Path(item.name).name
+        if not base or base.startswith(".") or ".." in Path(item.name).parts:
+            continue
+        extracted = archive.extractfile(item)
+        if extracted is None:
+            continue
+        _write_exec(dest / base, extracted.read())
+        wrote.append(base)
+    if "runsc" not in wrote:
+        raise ValueError("The gVisor archive did not contain runsc.")
 
 
 def download(url: str) -> bytes:

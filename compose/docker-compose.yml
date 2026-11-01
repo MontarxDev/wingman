@@ -284,6 +284,7 @@ services:
       PYTHONPATH: /opt/wingman
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
+      PORT: "8080"
       WINGMAN_UPSTREAM: http://open-webui:8090
       WINGMAN_GUARD_LISTEN: 0.0.0.0:8080
       WINGMAN_GATE_SECRET_FILE: /run/secrets/webui-gate

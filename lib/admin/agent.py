@@ -671,6 +671,9 @@ class AdminAgent:
         gpu = self.state / "gpu.yml"
         if gpu.is_file():
             command.extend(["-f", str(gpu)])
+        memory = self.state / "memory-mount.yml"
+        if memory.is_file():
+            command.extend(["-f", str(memory)])
         if str(self._env().get("MS365_DRAFTS", "")).lower() == "true":
             command.extend(["-f", str(self.install / "compose" / "ms365-drafts.yml")])
         command.extend(args)
@@ -1645,7 +1648,9 @@ class AdminAgent:
         argv = self._compose_argv("exec", "-T", "ollama", "ollama", "pull", name)
         if not self.execute:
             return {"ran": False, "argv": argv, "note": "Install is armed for the office server."}
-        self._run(argv)
+        text, code = self._checked(argv)
+        if code not in (0, None):
+            raise AgentError(f"The model download failed ({code}). {text[-400:] or 'The pull did not finish.'}")
         return {"ran": True, "name": name}
 
     def models_remove(self, args: dict, actor: str) -> dict:
@@ -1655,8 +1660,19 @@ class AdminAgent:
         argv = self._compose_argv("exec", "-T", "ollama", "ollama", "rm", name)
         if not self.execute:
             return {"ran": False, "argv": argv}
-        self._run(argv)
+        text, code = self._checked(argv)
+        if code not in (0, None):
+            raise AgentError(f"The model could not be removed ({code}). {text[-400:] or 'The remove did not finish.'}")
         return {"ran": True, "name": name}
+
+    def _checked(self, argv: list[str]) -> tuple[str, int | None]:
+        if any(not isinstance(part, str) for part in argv):
+            raise AgentError("The command was refused.")
+        completed = self.runner(argv, capture_output=True, text=True, check=False)
+        if isinstance(completed, str):
+            return completed, 0
+        text = ((completed.stdout or "") + (completed.stderr or "")).strip()
+        return text, getattr(completed, "returncode", 0)
 
     def models_test(self, args: dict, actor: str) -> dict:
         del args, actor

@@ -80,6 +80,8 @@ wingman_package_plan() {
       "base docker-compose" \
       "base docker-buildx" \
       "base python" \
+      "base base-devel" \
+      "base yara" \
       "base openldap" \
       "base curl" \
       "base ca-certificates" \
@@ -153,6 +155,17 @@ wingman_gpu_plan() {
       printf '%s\n' "note The official linux-firmware package covers the display driver. ROCm is not installed."
     fi
   fi
+}
+
+# docker info text. "ready" when the NVIDIA container runtime is registered.
+wingman_gpu_container_status() {
+  local info="${1:-}"
+  if printf '%s\n' "${info}" | grep -Eqi 'nvidia|libnvidia-container'; then
+    printf 'ready\n'
+    return 0
+  fi
+  printf 'missing\n'
+  return 1
 }
 
 wingman_apply_firewall_rules() {
@@ -319,6 +332,12 @@ wingman_run_arch() {
       pacman -S --needed --noconfirm nvidia-container-toolkit
       nvidia-ctk runtime configure --runtime=docker
       systemctl restart docker.service || true
+      info="$(docker info 2>/dev/null || true)"
+      if wingman_gpu_container_status "${info}" >/dev/null; then
+        echo "Docker can use the NVIDIA container runtime."
+      else
+        echo "nvidia-container-toolkit is installed from the official repositories. Docker does not list the nvidia runtime yet. Restart docker, then run: nvidia-ctk runtime configure --runtime=docker" >&2
+      fi
     fi
   fi
   if [[ "${WINGMAN_SKIP_FIREWALL:-}" == "1" || -f /.dockerenv ]]; then

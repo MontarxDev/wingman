@@ -25,7 +25,16 @@ pin = json.loads(Path(pin_path).read_text())
 expected = pin["sha256"]
 wheel = Path(wheel_arg) if wheel_arg else Path("/tmp") / pin["wheel"]
 if wheel_arg == "" and not wheel.is_file():
-    urllib.request.urlretrieve(pin["url"], wheel)
+    try:
+        with urllib.request.urlopen(pin["url"], timeout=30) as response:
+            wheel.write_bytes(response.read())
+    except Exception as exc:
+        sys.stderr.write(
+            "SkillSpector download failed within 30 seconds. "
+            "Open egress for github.com and release-assets.githubusercontent.com, "
+            f"or place the wheel at {wheel}.\n{exc}\n"
+        )
+        sys.exit(1)
 digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
 if digest != expected:
     sys.stderr.write("SkillSpector wheel hash does not match the pin.\n")

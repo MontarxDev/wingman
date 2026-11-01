@@ -115,6 +115,10 @@ Licence bar for anything new: MIT, BSD, Apache-2.0, or the Python licence, and n
 
 6. **Tests.** `tests/test_v2.py` covers the allowlist spoof, symlink skip, metadata URL, model drain, CPU and AMD defaults, quant refusal, library filters, memory isolation, presets, sealed rollback, and a citation with no source. The existing suite was run on this CPU-only machine. Tests that need Docker, a Python venv, or `python-docx` / `openpyxl` failed for those missing tools, not for an assertion in this change. The CPU path is the unit test: 8 GB, laptop chassis, no GPU, engine Ollama, not vLLM.
 
+## Installed source
+
+The `.deb` and the `/opt/wingman` tree contain the Python and shell source. A zipapp or `.pyc` tree would still be readable and can be decompiled, and the process has to load that code. The package therefore keeps the source and makes `/opt/wingman` mode `0750` for directories and `0640` for files, owned by root. Accounts other than root cannot read it. The repository stays private. This is a permission boundary on the office server, not a claim that the source is secret from the person who administers that server.
+
 ## Still open
 
 - No live NVIDIA or AMD machine was available here, so vLLM was not started.

@@ -188,6 +188,9 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(answers["engine"], "ollama")
         self.assertEqual(answers["chat_retention_days"], "365")
         self.assertFalse(answers["memory_enabled"])
+        installer.values["memory"] = "on"
+        self.assertTrue(installer.answers()["memory_enabled"])
+        installer.values["memory"] = "off"
         self.assertNotIn("searxng", answers["addons"])
         installer.step = installer.step_count() - 1
         review = installer.render()
