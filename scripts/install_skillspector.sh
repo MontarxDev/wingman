@@ -58,8 +58,15 @@ discard(staging)
 subprocess.run([sys.executable, "-m", "venv", "--copies", str(staging)], check=True)
 pip = staging / "bin" / "pip"
 command = [str(pip), "install", "--disable-pip-version-check"]
-others = [path for path in wheel.parent.glob("*.whl") if path.name != wheel.name]
-if others:
+
+
+def offline_artifact(path: Path) -> bool:
+    name = path.name.lower()
+    return name.endswith(".whl") or name.endswith(".tar.gz") or name.endswith(".zip")
+
+
+links = [path for path in wheel.parent.iterdir() if path != wheel and offline_artifact(path)]
+if links:
     command.extend(["--no-index", "--find-links", str(wheel.parent)])
 command.append(str(wheel))
 subprocess.run(command, check=True)

@@ -98,7 +98,7 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def stage_skillspector_wheel(root: Path | None = None, opener=None) -> Path:
+def stage_skillspector_wheel(root: Path | None = None, opener=None, host_tag: str | None = None, wheel_run=None) -> Path:
     """Download the pinned wheel on the host and keep it for the image build.
 
     The image install looks for /tmp/<wheel name> and does not download again
@@ -132,13 +132,22 @@ def stage_skillspector_wheel(root: Path | None = None, opener=None) -> Path:
             partial.write_bytes(payload)
             os.chmod(partial, 0o644)
             partial.replace(dest)
-    # Tests pass opener and stop at the pinned wheel. A real install also
-    # fetches the dependency wheels so the image build can use --no-index.
-    if opener is None:
-        from lib.image_wheels import ensure_wheels
+    # Tests that only check the pin pass opener and stop here. A real install
+    # also fetches dependency wheels: cp312 for the image, and the host
+    # interpreter's tag for the venv on this machine.
+    if opener is not None and host_tag is None:
+        return dest
+    from lib.image_wheels import ensure_wheels, python_tag
 
-        ensure_wheels(folder, [str(dest)], digest)
-    return dest
+    tag = host_tag or python_tag()
+    ensure_wheels(folder, [str(dest)], digest, run=wheel_run)
+    host_dir = base / "supply" / "host-wheels"
+    host_dir.mkdir(parents=True, exist_ok=True)
+    host_wheel = host_dir / name
+    shutil.copyfile(dest, host_wheel)
+    os.chmod(host_wheel, 0o644)
+    ensure_wheels(host_dir, [str(host_wheel)], f"{digest} {tag}", run=wheel_run, python_tag=tag, allow_sdist=True)
+    return host_wheel
 
 
 def _fetch_bytes(url: str) -> bytes:

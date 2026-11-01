@@ -873,11 +873,11 @@ def _apply(raw: dict, log=log_print) -> dict:
             built.insert(0, "code-runner")
         log("Building the code runner and SkillSpector before replacing the copies that are running.")
         if not answers.get("e2e") and not answers.get("skip_supply"):
-            from lib.image_wheels import CODE_RUNNER_REQUIREMENTS, ensure_wheels, wheel_platforms
+            from lib.image_wheels import CODE_RUNNER_REQUIREMENTS, ensure_wheels, python_tag, wheel_platforms
             from lib.skillspector import stage_skillspector_wheel
 
             staged = stage_skillspector_wheel()
-            log(f"The checked SkillSpector wheel is in the build ({staged.name}).")
+            log(f"SkillSpector wheels are staged for the image (cp312) and this host ({python_tag()}).")
             if "code-runner" in built:
                 runner_wheels = ROOT / "sandbox" / "wheels"
                 stamp = " ".join(CODE_RUNNER_REQUIREMENTS) + " " + ",".join(wheel_platforms())

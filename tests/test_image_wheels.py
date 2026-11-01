@@ -50,6 +50,81 @@ class WheelCommandTests(unittest.TestCase):
         for req in CODE_RUNNER_REQUIREMENTS:
             self.assertIn(req, dockerfile)
 
+    def test_a_non_312_host_gets_its_own_tag_and_an_sdist_fallback(self):
+        from lib.image_wheels import download_command, ensure_wheels, python_tag, wheel_supports
+        from lib.skillspector import stage_skillspector_wheel
+
+        self.assertEqual(python_tag((3, 14)), "cp314")
+        self.assertEqual(python_tag((3, 10)), "cp310")
+        host = download_command(["python3", "-m", "pip"], Path("/tmp/host"), ["pyyaml>=6.0.1"], python_tag="cp314")
+        self.assertEqual(host[host.index("--python-version") + 1], "314")
+        self.assertIn("cp314", host)
+        self.assertIn("--only-binary=:all:", host)
+        self.assertNotIn("cp312", host)
+        image = download_command(["python3", "-m", "pip"], Path("/tmp/image"), ["pyyaml>=6.0.1"])
+        self.assertIn("cp312", image)
+        self.assertNotIn("cp314", image)
+        self.assertFalse(wheel_supports("pyyaml-6.0.3-cp312-cp312-manylinux_2_17_x86_64.whl", "cp314"))
+        self.assertTrue(wheel_supports("pyyaml-6.0.3-cp314-cp314-manylinux_2_17_x86_64.whl", "cp314"))
+        self.assertTrue(wheel_supports("pyyaml-6.0.3-py3-none-any.whl", "cp314"))
+        self.assertTrue(wheel_supports("PyYAML-6.0.3.tar.gz", "cp314"))
+        self.assertTrue(wheel_supports("yara_python-4.5.4-cp310-abi3-manylinux_2_17_x86_64.whl", "cp314"))
+        self.assertFalse(wheel_supports("uuid_utils-0.19.0-cp314-abi3-manylinux_2_17_x86_64.whl", "cp312"))
+        for name in ("regex", "numpy", "pydantic_core", "tiktoken", "orjson", "zstandard"):
+            self.assertFalse(wheel_supports(f"{name}-1.0.0-cp312-cp312-manylinux_2_28_x86_64.whl", "cp314"))
+
+        calls = []
+
+        def run(cmd, check=False):
+            del check
+            calls.append(list(cmd))
+
+            class Done:
+                returncode = 1 if "--only-binary=:all:" in cmd and "cp314" in cmd else 0
+
+            return Done()
+
+        folder = Path("/tmp") / f"wingman-host-wheels-{os.getpid()}"
+        try:
+            ensure_wheels(folder, ["pyyaml>=6.0.1"], "stamp", run=run, python_tag="cp314", allow_sdist=True)
+            self.assertIn("--only-binary=:all:", calls[0])
+            self.assertEqual(calls[0][calls[0].index("--python-version") + 1], "314")
+            self.assertNotIn("--only-binary=:all:", calls[1])
+            self.assertIn("cp314", calls[1])
+            self.assertIn("cython", calls[1])
+            root = Path("/tmp") / f"wingman-stage-{os.getpid()}"
+            supply = root / "supply"
+            supply.mkdir(parents=True)
+            payload = b"wheel-bytes"
+            digest = __import__("hashlib").sha256(payload).hexdigest()
+            (supply / "skillspector.pin").write_text(
+                __import__("json").dumps(
+                    {"wheel": "skillspector-2.13.0-py3-none-any.whl", "sha256": digest, "url": "https://example.invalid/wheel"}
+                )
+            )
+            calls.clear()
+
+            def opener(url):
+                del url
+                return payload
+
+            staged = stage_skillspector_wheel(root, opener=opener, host_tag="cp314", wheel_run=run)
+        finally:
+            import shutil
+
+            shutil.rmtree(folder, ignore_errors=True)
+            shutil.rmtree(Path("/tmp") / f"wingman-stage-{os.getpid()}", ignore_errors=True)
+        self.assertEqual(staged.parent.name, "host-wheels")
+        self.assertTrue(str(staged).endswith("skillspector-2.13.0-py3-none-any.whl"))
+        image_cmds = [cmd for cmd in calls if "/supply/wheels" in " ".join(cmd) and "host-wheels" not in " ".join(cmd)]
+        host_cmds = [cmd for cmd in calls if "host-wheels" in " ".join(cmd)]
+        self.assertTrue(image_cmds)
+        self.assertTrue(host_cmds)
+        self.assertIn("cp312", image_cmds[0])
+        self.assertNotIn("cp314", image_cmds[0])
+        self.assertIn("cp314", host_cmds[0])
+        self.assertNotIn("cp312", host_cmds[0])
+
 
 class UnitPathTests(unittest.TestCase):
     def test_units_follow_the_tree_that_bin_wingman_would_use(self):
