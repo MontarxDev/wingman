@@ -129,12 +129,22 @@ def _location(kind: str, raw: dict) -> dict:
         url = str(data.get("url") or "").strip()
         if not url.startswith("https://"):
             raise SourceError("WebDAV needs an https address.")
+        from lib.security.ssrf import unsafe_url
+
+        reason = unsafe_url(url)
+        if reason:
+            raise SourceError(reason)
         return {"url": url.rstrip("/")}
     if kind == "s3":
         endpoint = str(data.get("endpoint") or "").strip().rstrip("/")
         bucket = str(data.get("bucket") or "").strip()
         if not endpoint.startswith("https://") or not bucket or "/" in bucket:
             raise SourceError("S3 needs an https endpoint and a bucket name.")
+        from lib.security.ssrf import unsafe_url
+
+        reason = unsafe_url(endpoint)
+        if reason:
+            raise SourceError(reason)
         return {
             "endpoint": endpoint,
             "bucket": bucket,
@@ -573,7 +583,9 @@ class Store:
 
     def _copy_tree(self, root: Path, mirror: Path, source: dict, errors: list[str]) -> int:
         found = 0
-        for path in sorted(item for item in root.rglob("*") if item.is_file()):
+        from lib.security.files import iter_regular_files
+
+        for path in iter_regular_files(root):
             relative = str(path.relative_to(root))
             if not matches(relative, source["include"], source["exclude"], source["file_types"]):
                 continue

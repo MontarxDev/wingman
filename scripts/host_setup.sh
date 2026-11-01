@@ -7,20 +7,49 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/promote-env.sh"
 promote_wingman_env
 
-# Ubuntu 24.04, or a derivative whose os-release says it is Ubuntu noble.
+# Ubuntu 22.04/24.04, Debian 12/13, and Ubuntu derivatives such as Linux Mint.
+wingman_os_family() {
+  if [[ "${ID:-}" == "debian" ]]; then
+    printf 'debian\n'
+    return
+  fi
+  if [[ -n "${UBUNTU_CODENAME:-}" || "${ID:-}" == "ubuntu" || "${ID:-}" == "linuxmint" || "${ID:-}" == "pop" || "${ID:-}" == "elementary" || "${ID:-}" == "zorin" ]]; then
+    printf 'ubuntu\n'
+    return
+  fi
+  if [[ "${VERSION_ID:-}" == "24.04" || "${VERSION_ID:-}" == "22.04" || "${VERSION_CODENAME:-}" == "noble" || "${VERSION_CODENAME:-}" == "jammy" ]]; then
+    printf 'ubuntu\n'
+    return
+  fi
+  local word
+  for word in ${ID_LIKE:-}; do
+    if [[ "${word}" == "ubuntu" ]]; then
+      printf 'ubuntu\n'
+      return
+    fi
+  done
+  for word in ${ID_LIKE:-}; do
+    if [[ "${word}" == "debian" ]]; then
+      printf 'debian\n'
+      return
+    fi
+  done
+  printf 'other\n'
+}
+
 wingman_os_supported() {
   if [[ "${WINGMAN_ALLOW_OTHER_OS:-}" == "1" ]]; then
     return 0
   fi
-  if [[ "${VERSION_ID:-}" == "24.04" ]]; then
+  local family codename
+  family="$(wingman_os_family)"
+  codename="${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}"
+  if [[ "${family}" == "ubuntu" && ( "${codename}" == "noble" || "${codename}" == "jammy" || "${VERSION_ID:-}" == "24.04" || "${VERSION_ID:-}" == "22.04" ) ]]; then
     return 0
   fi
-  local word
-  for word in ${ID_LIKE:-}; do
-    if [[ "${word}" == "ubuntu" && "${UBUNTU_CODENAME:-}" == "noble" ]]; then
-      return 0
-    fi
-  done
+  if [[ "${family}" == "debian" && ( "${VERSION_CODENAME:-}" == "bookworm" || "${VERSION_CODENAME:-}" == "trixie" || "${VERSION_ID:-}" == "12" || "${VERSION_ID:-}" == "13" ) ]]; then
+    return 0
+  fi
   return 1
 }
 
@@ -31,7 +60,20 @@ wingman_repo_codename() {
 
 wingman_docker_repo_line() {
   local arch="${1:-amd64}"
-  local repo_codename
+  local family repo_codename
+  family="$(wingman_os_family)"
+  if [[ "${family}" == "debian" ]]; then
+    repo_codename="${VERSION_CODENAME:-}"
+    if [[ -z "${repo_codename}" && "${VERSION_ID:-}" == "12" ]]; then
+      repo_codename="bookworm"
+    fi
+    if [[ -z "${repo_codename}" && "${VERSION_ID:-}" == "13" ]]; then
+      repo_codename="trixie"
+    fi
+    printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian %s stable\n' \
+      "${arch}" "${repo_codename}"
+    return
+  fi
   repo_codename="$(wingman_repo_codename)"
   printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu %s stable\n' \
     "${arch}" "${repo_codename}"
@@ -66,7 +108,7 @@ if [[ -r /etc/os-release ]]; then
   # shellcheck disable=SC1091
   . /etc/os-release
   if ! wingman_os_supported; then
-    echo "Wingman supports Ubuntu 24.04 and Ubuntu noble derivatives. This system is ${PRETTY_NAME:-unknown}." >&2
+    echo "Wingman supports Ubuntu 22.04/24.04, Debian 12/13, and Ubuntu derivatives such as Linux Mint. This system is ${PRETTY_NAME:-unknown}." >&2
     echo "Set WINGMAN_ALLOW_OTHER_OS=1 to continue anyway." >&2
     exit 1
   fi
@@ -107,7 +149,11 @@ install_docker() {
     rm -f /etc/apt/keyrings/docker.asc
   fi
   if [[ ! -f /etc/apt/keyrings/docker.asc ]]; then
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc.part
+    docker_gpg="https://download.docker.com/linux/ubuntu/gpg"
+    if [[ "$(wingman_os_family)" == "debian" ]]; then
+      docker_gpg="https://download.docker.com/linux/debian/gpg"
+    fi
+    curl -fsSL "${docker_gpg}" -o /etc/apt/keyrings/docker.asc.part
     chmod a+r /etc/apt/keyrings/docker.asc.part
     require_fingerprint /etc/apt/keyrings/docker.asc.part "${DOCKER_KEY_FINGERPRINT}"
     mv /etc/apt/keyrings/docker.asc.part /etc/apt/keyrings/docker.asc
@@ -176,6 +222,8 @@ elif [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && lspci 2>/dev/null | grep -qi nvidia
   apt-get install -y ubuntu-drivers-common || true
   ubuntu-drivers install || true
   echo "If a driver was just installed, reboot and run Wingman setup again. Continuing on CPU for now."
+elif [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && lspci 2>/dev/null | grep -Eqi 'radeon|amd/ati|advanced micro devices'; then
+  echo "An AMD graphics card is present. Chat stays on Ollama. vLLM in this package is the NVIDIA path."
 fi
 
 if [[ "${WINGMAN_SKIP_FIREWALL:-}" == "1" || -f /.dockerenv ]]; then
@@ -219,6 +267,10 @@ modprobe nf_tables >/dev/null 2>&1 || true
 if ! getent group wingman >/dev/null; then
   groupadd --system wingman
 fi
+if ! getent passwd wingman >/dev/null; then
+  useradd --system --gid wingman --home-dir /var/lib/wingman --shell /usr/sbin/nologin --comment "Wingman service" wingman
+fi
+install -d -m 0750 -o wingman -g wingman /var/lib/wingman
 install -d -m 2770 -o root -g wingman /srv/wingman/shared /srv/wingman/backups /etc/wingman /etc/wingman/ingest
 chmod 750 /etc/wingman
 install -d -m 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/runtime

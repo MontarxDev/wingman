@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hmac
 import json
 import os
@@ -106,6 +107,8 @@ READ_COMMANDS = frozenset(
             "copilot.policy",
             "branding.get",
             "skillspector.policy.get",
+            "models.library",
+            "memory.policy_get",
         }
 )
 HELPDESK_COMMANDS = READ_COMMANDS | frozenset(
@@ -126,6 +129,9 @@ REAUTH = frozenset(
         "access.save",
         "access.disable",
         "settings.save",
+        "chat.settings_save",
+        "memory.policy_save",
+        "models.default",
         "holds.place",
         "holds.release",
         "models.install",
@@ -243,10 +249,14 @@ class AdminAgent:
             "chat.settings_save": self.chat_settings_save,
             "models.status": self.models_status,
             "models.recommend": self.models_recommend,
+            "models.library": self.models_library,
             "models.install": self.models_install,
             "models.remove": self.models_remove,
+            "models.default": self.models_default,
             "models.test": self.models_test,
             "engine.set": self.engine_set,
+            "memory.policy_get": self.memory_policy_get,
+            "memory.policy_save": self.memory_policy_save,
             "docs.list": self.docs_list,
             "docs.reindex": self.docs_reindex,
             "sources.list": self.sources_list,
@@ -462,9 +472,33 @@ class AdminAgent:
         return json.loads(path.read_text())
 
     def _write_sessions(self, rows: dict) -> None:
+        self._update_sessions(lambda current: current.clear() or current.update(rows))
+
+    def _update_sessions(self, change) -> None:
         path = self.state / "admin-sessions.json"
-        path.write_text(json.dumps(rows, indent=2) + "\n")
-        os.chmod(path, 0o600)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+", encoding="utf-8") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                handle.seek(0)
+                try:
+                    data = json.loads(handle.read() or "{}")
+                except json.JSONDecodeError:
+                    data = {}
+                if not isinstance(data, dict):
+                    data = {}
+                change(data)
+                text = json.dumps(data, indent=2) + "\n"
+                handle.seek(0)
+                handle.truncate()
+                handle.write(text)
+                handle.flush()
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
 
     def _confirm(self, args: dict, expected: str) -> None:
         if args.get("confirm") != expected:
@@ -542,25 +576,29 @@ class AdminAgent:
         return self._issue(upn, sorted(groups), True)
 
     def _issue(self, upn: str, groups: list[str], mfa: bool) -> dict:
-        rows = self._sessions()
         session = os.urandom(24).hex()
         expires = datetime.now(timezone.utc).timestamp() + 8 * 3600
-        rows[session] = {
+        record = {
             "upn": upn,
             "groups": groups,
             "mfa": mfa,
             "expires": datetime.fromtimestamp(expires, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        self._write_sessions(rows)
+
+        def change(rows: dict) -> None:
+            rows[session] = record
+
+        self._update_sessions(change)
         self._audit("auth.login", {"actor": upn, "outcome": "ok", "mfa": mfa}, upn)
         return {"session": session, "upn": upn, "groups": groups}
 
     def auth_logout(self, args: dict, actor: str) -> dict:
         session_id = str(args.get("id", "")).strip()
-        rows = self._sessions()
-        if session_id in rows:
-            del rows[session_id]
-            self._write_sessions(rows)
+
+        def change(rows: dict) -> None:
+            rows.pop(session_id, None)
+
+        self._update_sessions(change)
         return {"upn": actor, "note": "Sign-in ended on this console."}
 
     def auth_who(self, args: dict, actor: str) -> dict:
@@ -950,12 +988,15 @@ class AdminAgent:
         del actor
         session_id = str(args.get("id", "")).strip()
         self._confirm(args, session_id)
-        rows = self._sessions()
-        if session_id not in rows:
+        found = self._sessions()
+        if session_id not in found:
             raise AgentError("That session is not active.")
-        upn = rows[session_id].get("upn")
-        del rows[session_id]
-        self._write_sessions(rows)
+        upn = found[session_id].get("upn")
+
+        def change(rows: dict) -> None:
+            rows.pop(session_id, None)
+
+        self._update_sessions(change)
         return {"revoked": session_id, "upn": upn}
 
     def _book(self):
@@ -1084,7 +1125,6 @@ class AdminAgent:
             "revoked": revoked.get("count", 0),
             "removed": removed,
             "deleted": deleted,
-            "statement": statement,
             "note": note,
         }
 
@@ -1243,10 +1283,11 @@ class AdminAgent:
 
     def _revoke_person(self, email: str, actor: str, reason: str) -> None:
         self._session_call(lambda: self._book().revoke_user(email, actor=actor, reason=reason, now=datetime.now(timezone.utc)))
-        rows = self._sessions()
-        kept = {key: row for key, row in rows.items() if str(row.get("upn") or "").lower() != email}
-        if len(kept) != len(rows):
-            self._write_sessions(kept)
+        def change(rows: dict) -> None:
+            for key in [key for key, row in rows.items() if str(row.get("upn") or "").lower() == email]:
+                rows.pop(key, None)
+
+        self._update_sessions(change)
 
     def _local_reset(self, email: str, actor: str) -> dict:
         creds = new_breakglass()
@@ -1527,7 +1568,65 @@ class AdminAgent:
             "engine": env.get("WINGMAN_ENGINE", "ollama"),
             "model": env.get("WINGMAN_MODEL", ""),
             "catalog": [item.id for item in CATALOG],
+            "quant": env.get("VLLM_QUANTIZATION", "awq"),
+            "swap": self._swap_status(),
         }
+
+    def models_library(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.models import library_rows
+
+        downloaded = args.get("downloaded") or []
+        if isinstance(downloaded, str):
+            downloaded = [part.strip() for part in downloaded.split(",") if part.strip()]
+        rows = library_rows(
+            downloaded=set(str(item) for item in downloaded),
+            engine=str(args.get("engine") or ""),
+            quant=str(args.get("quant") or ""),
+            licence=str(args.get("licence") or ""),
+            max_gb=float(args["max_gb"]) if args.get("max_gb") not in (None, "") else None,
+            min_context=int(args.get("min_context") or 0),
+        )
+        return {"models": rows}
+
+    def models_default(self, args: dict, actor: str) -> dict:
+        name = self._catalog(str(args.get("name") or ""))
+        self._confirm(args, name)
+        engine = str(args.get("engine") or self._env().get("WINGMAN_ENGINE") or "ollama").lower()
+        if engine not in ENGINES:
+            raise AgentError("The engine must be Ollama, vLLM, or both.")
+        from lib.engine_swap import SwapBoard, SwapError
+
+        try:
+            status = SwapBoard(self.state / "runtime" / "engine-swap.json").request(model=name, engine=engine)
+        except SwapError as exc:
+            raise AgentError(str(exc)) from exc
+        if status["phase"] == "steady":
+            self._update_env({"WINGMAN_MODEL": name, "WINGMAN_ENGINE": engine})
+        return {"model": name, "engine": engine, "swap": status}
+
+    def _swap_status(self) -> dict:
+        from lib.engine_swap import SwapBoard
+
+        path = self.state / "runtime" / "engine-swap.json"
+        if not path.is_file():
+            return {"phase": "steady", "active_model": "", "inflight": 0}
+        return SwapBoard(path).status()
+
+    def memory_policy_get(self, args: dict, actor: str) -> dict:
+        del args, actor
+        from lib.memory import MemoryStore
+
+        return MemoryStore(self.state / "runtime" / "memory").policy()
+
+    def memory_policy_save(self, args: dict, actor: str) -> dict:
+        from lib.memory import MemoryError, MemoryStore
+
+        self._confirm(args, "SAVE")
+        try:
+            return MemoryStore(self.state / "runtime" / "memory").save_policy(args, actor=actor)
+        except MemoryError as exc:
+            raise AgentError(str(exc)) from exc
 
     def models_recommend(self, args: dict, actor: str) -> dict:
         del args, actor
@@ -1712,6 +1811,8 @@ class AdminAgent:
             "components": book.list_rows(),
             "history": book.history(),
             "automatic": ["clamav-signatures"],
+            "product": book.product_identity(),
+            "snapshots": book.snapshots(),
         }
 
     def updates_apply(self, args: dict, actor: str) -> dict:

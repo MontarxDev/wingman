@@ -177,6 +177,7 @@ class Gate:
         self.lockouts = self.sessions_path.parent / "lockouts.json"
         self.lockdown_path = self.sessions_path.parent / "lockdown"
         self.rates = RateWindow()
+        self.signin_rates = RateWindow(limit=10, window_seconds=900)
         self.book = SessionBook(self.sessions_path)
         self.sessions: dict[str, str] = {}
 
@@ -332,7 +333,7 @@ class Gate:
         if action == "end":
             self._note(f"refused {method} {target}: directory rejected the account")
             return self._end(DIRECTORY_END)
-        user = {"email": email, "groups": groups, "checked_at": self.clock().isoformat()}
+        user = {"email": email, "groups": groups, "checked_at": self._retrieval_clock(email, action)}
         if self._locked_down() and not self._break_glass(email):
             self._note(f"refused {method} {target}: lockdown")
             return self._json(403, {"detail": LOCKDOWN})
@@ -343,6 +344,14 @@ class Gate:
         if action == "pause" and (self._content_path(target) or self._upgrade(headers)):
             self._note(f"paused {method} {target}: directory unreachable")
             return self._pause()
+        if target.startswith("/api/wingman/memory") or target.startswith("/api/wingman/history"):
+            return self._memory_api(method, target, user, body)
+        if method in {"POST", "PUT", "PATCH", "DELETE"} and (
+            target.startswith("/api/v1/knowledge") or target.startswith("/api/v1/files")
+        ):
+            refused = self._refuse_mutation(method, target, user)
+            if refused:
+                return refused
         if method == "GET" and self._knowledge_id(target):
             return self._knowledge_get(target, user, method, path, headers, body)
         if method == "GET" and self._file_id(target):
@@ -350,9 +359,17 @@ class Gate:
         if method == "GET" and target.rstrip("/") == "/api/v1/knowledge":
             return self._knowledge_list(user, method, path, headers, body)
         outbound = body
+        ticket = {"id": ""}
         if method == "POST" and target in {"/api/chat/completions", "/api/v1/chat/completions"}:
-            outbound = self._chat_request(body, user)
-        status, response_headers, raw = self._proxy(method, path, headers, outbound, token=self._bearer(headers))
+            ticket = self._begin_model_turn()
+            if ticket.get("action") == "hold":
+                self._note("held chat: model drain")
+                return self._json(503, {"detail": ticket.get("message") or "The model is changing. Try again in a few seconds."})
+            outbound = self._chat_request(body, user, model=str(ticket.get("model") or ""))
+        try:
+            status, response_headers, raw = self._proxy(method, path, headers, outbound, token=self._bearer(headers))
+        finally:
+            self._end_model_turn(ticket)
         if status >= 400 or not raw:
             return status, response_headers, raw
         if not self._content_path(target):
@@ -454,7 +471,7 @@ class Gate:
         self._audit("dlp.warning", {"user": email, "labels": labels, "outcome": "warn"})
         return status, list(headers) + [("X-Wingman-DLP", ",".join(labels))], raw
 
-    def _chat_request(self, body: bytes, user: dict) -> bytes:
+    def _chat_request(self, body: bytes, user: dict, model: str = "") -> bytes:
         try:
             payload = json.loads(body.decode() or "{}")
         except json.JSONDecodeError:
@@ -462,7 +479,125 @@ class Gate:
         if not isinstance(payload, dict):
             return body
         filtered = filter_chat_body(payload, self._policy(), user, self._catalog(), self.clock())
+        if model:
+            filtered["model"] = model
+        note = self._memory_note(str(user.get("email") or ""))
+        messages = filtered.get("messages")
+        if note and isinstance(messages, list):
+            filtered["messages"] = [{"role": "system", "content": note}, *messages]
         return json.dumps(filtered).encode()
+
+    def _retrieval_clock(self, email: str, action: str) -> str:
+        """When the directory groups were actually confirmed.
+
+        A grace window extends the last known groups on purpose. Outside that
+        window, a recent failed attempt must not make a days-old check look fresh.
+        """
+        from lib.security.controls import membership_stale
+
+        member = self._member(email)
+        now = self.clock()
+        if action == "grace" or member.get("directory_state") == "grace":
+            if not self._grace_over(member, now, int(self.book.settings()["grace_minutes"])):
+                return now.isoformat()
+        if action == "refresh":
+            return now.isoformat()
+        succeeded = _when(member.get("succeeded_at"))
+        if succeeded is None:
+            return "1970-01-01T00:00:00+00:00"
+        if membership_stale(succeeded, now) and member.get("directory_state") not in {"ok", ""}:
+            return succeeded.isoformat()
+        if membership_stale(succeeded, now) and action == "keep":
+            # Refresh was skipped because a recent attempt exists, but the last
+            # success is older than the window. Retrieval has to see that age.
+            return succeeded.isoformat()
+        return succeeded.isoformat()
+
+    def _swap_board(self):
+        from lib.engine_swap import SwapBoard
+
+        return SwapBoard(self.sessions_path.parent / "engine-swap.json")
+
+    def _begin_model_turn(self) -> dict:
+        try:
+            return self._swap_board().start()
+        except OSError:
+            return {"action": "serve", "model": "", "id": "", "passthrough": True}
+
+    def _end_model_turn(self, ticket: dict) -> None:
+        ident = str((ticket or {}).get("id") or "")
+        if not ident or (ticket or {}).get("passthrough"):
+            return
+        try:
+            self._swap_board().finish(ident)
+        except OSError:
+            return
+
+    def _memory_store(self):
+        from lib.memory import MemoryStore
+
+        return MemoryStore(self.sessions_path.parent / "memory")
+
+    def _memory_note(self, email: str) -> str:
+        if not email:
+            return ""
+        try:
+            return self._memory_store().prompt_note(email)
+        except Exception:
+            return ""
+
+    def _memory_api(self, method: str, target: str, user: dict, body: bytes):
+        from lib.memory import MemoryError, MemoryStore
+
+        email = str(user.get("email") or "")
+        store = MemoryStore(self.sessions_path.parent / "memory")
+        try:
+            payload = json.loads(body.decode() or "{}") if body else {}
+        except json.JSONDecodeError:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        try:
+            if target.startswith("/api/wingman/memory"):
+                if method == "GET":
+                    return self._json(200, {"policy": store.policy(), "memory": store.record(email)})
+                if method == "POST":
+                    saved = store.save_record(
+                        email,
+                        text=payload.get("text") if "text" in payload else None,
+                        enabled=payload.get("enabled") if "enabled" in payload else None,
+                    )
+                    return self._json(200, {"memory": saved})
+            if target.startswith("/api/wingman/history"):
+                if method == "GET":
+                    chat_id = str(payload.get("id") or "")
+                    if chat_id:
+                        return self._json(200, {"chat": store.read_chat(email, chat_id)})
+                    return self._json(200, {"chats": store.list_chats(email)})
+                if method == "POST":
+                    saved = store.save_chat(email, str(payload.get("id") or ""), payload.get("messages") or [])
+                    return self._json(200, saved)
+        except MemoryError as exc:
+            return self._json(400, {"detail": str(exc)})
+        return self._json(404, {"detail": "That page is not part of Wingman."})
+
+    def _refuse_mutation(self, method: str, target: str, user: dict):
+        from lib.retrieval import keep_item
+
+        ident = self._knowledge_id(target) or self._file_id(target)
+        if ident:
+            kind = "collection" if "/api/v1/knowledge/" in target else "file"
+            probe = {"id": ident, "type": kind}
+            if not keep_item(probe, self._policy(), user, self._catalog(), self.clock()):
+                self._note(f"refused {method} {target}")
+                detail = DENIED_KNOWLEDGE if kind == "collection" else DENIED_FILE
+                return self._json(403, {"detail": detail})
+            return None
+        bare = target.split("?", 1)[0].rstrip("/")
+        if bare in {"/api/v1/knowledge", "/api/v1/knowledge/create"}:
+            self._note(f"refused {method} {target}: knowledge create")
+            return self._json(403, {"detail": "Knowledge bases are created by an administrator."})
+        return None
 
     def _signin(self, body: bytes, headers: dict, client: str):
         try:
@@ -473,6 +608,9 @@ class Gate:
             return self._json(400, {"detail": "Sign-in needs an email and a password."})
         email = str(payload.get("email") or "").strip()
         code = str(payload.get("totp") or "").strip()
+        if client and not self.signin_rates.allow(client, self.clock()):
+            self._note("refused sign-in: too many attempts from this address")
+            return self._json(429, {"detail": "Too many sign-in attempts from this address. Wait and try again."})
         if email and locked(self.lockouts, email, self.clock()):
             self._note("refused sign-in: account locked")
             return self._json(429, {"detail": LOCKED_ACCOUNT})

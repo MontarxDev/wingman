@@ -283,7 +283,11 @@ class AdminTests(unittest.TestCase):
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}{path}",
             data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json", "Cookie": cookie.split(";", 1)[0]},
+            headers={
+                "Content-Type": "application/json",
+                "Cookie": cookie.split(";", 1)[0],
+                "Origin": f"http://127.0.0.1:{port}",
+            },
             method="POST",
         )
         try:

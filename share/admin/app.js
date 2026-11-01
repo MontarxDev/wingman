@@ -179,10 +179,37 @@ function setPageState(text, kind) {
   node.className = "page-state" + (kind ? " " + kind : "");
 }
 
+const PAGE_COPY = {
+  overview: ["Overview", "Whether the server is up, and what needs a person."],
+  alerts: ["Alerts", "Where this server sends a virus hit, a full disk, or a failed backup."],
+  access: ["People and sessions", "Who can see which documents, and who is signed in."],
+  sources: ["Knowledge sources", "Folders this server is allowed to read. It does not change the original."],
+  documents: ["Documents", "What has been indexed, per group."],
+  models: ["Models and engine", "The model everyone uses lives on this server. A change waits for replies already in progress."],
+  skills: ["Skills", "A skill is scanned before anyone else can use it."],
+  connections: ["Connections", "Accounts that stay on this server's network."],
+  copilot: ["Office and meetings", "Drafts and notes for the groups you name."],
+  audit: ["Audit log", "Who did what. The chain is checked on this server."],
+  settings: ["Retention and memory", "How long chats stay, and whether personal notes are allowed."],
+  compliance: ["Compliance evidence", "A zip of the policies that are actually on this server."],
+  updates: ["Updates and components", "Every bundled part, its version, and a sealed snapshot before a change."],
+  backups: ["Backups", "An encrypted copy you can restore."],
+  security: ["Security", "Certificate, firewall, and the last scan."],
+  antivirus: ["Antivirus", "ClamAV signatures and the quarantine."],
+  logs: ["Logs", "The latest lines from one service."],
+  branding: ["Branding", "The institution name on Wingman's own pages."]
+};
+
 function showPage(name) {
   document.querySelectorAll("[data-page-panel]").forEach(function (panel) {
     panel.hidden = panel.getAttribute("data-page-panel") !== name;
   });
+  const copy = PAGE_COPY[name];
+  if (copy) {
+    document.getElementById("app-title").textContent = copy[0];
+    const lede = document.querySelector(".topbar .lede");
+    if (lede) lede.textContent = copy[1];
+  }
   document.querySelectorAll("nav button").forEach(function (button) {
     if (button.getAttribute("data-page") === name) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -468,7 +495,14 @@ function splitGroups(value) {
 function loadModels() {
   return Promise.all([call("models.status"), call("health")]).then(function (parts) {
     const status = parts[0];
-    document.getElementById("engine-now").textContent = "Chat engine now: " + (status.engine || "ollama") + (status.model ? ". Selected model: " + status.model + "." : ".");
+    const swap = status.swap || {};
+    document.getElementById("engine-now").textContent = "Chat engine now: " + (status.engine || "ollama") + (status.model ? ". Selected model: " + status.model + "." : ".") + (status.quant ? " vLLM quant: " + status.quant + "." : "");
+    const swapNode = document.getElementById("swap-state");
+    if (swapNode) {
+      swapNode.textContent = swap.phase === "draining"
+        ? "A model change is finishing " + (swap.inflight || 0) + " reply(ies) on " + (swap.active_model || "the previous model") + ". New messages wait, then use " + (swap.pending_model || "the new model") + "."
+        : "No model change is in progress.";
+    }
     document.querySelectorAll('input[name="engine"]').forEach(function (input) {
       input.checked = input.value === (status.engine || "ollama");
     });
@@ -763,6 +797,11 @@ function renderComponents(rows, history) {
 
 function loadUpdates() {
   return call("updates.status").then(function (result) {
+    const product = result.product || {};
+    const line = document.getElementById("product-line");
+    if (line) {
+      line.textContent = "Wingman " + (product.version || "unknown") + " · git " + (product.commit || "unavailable");
+    }
     renderComponents(result.components || [], result.history || []);
     const node = document.getElementById("update-body");
     clear(node);
@@ -854,7 +893,46 @@ function loadSettings() {
       holds.appendChild(el("p", name + " — " + (rows[name].reason || "")));
     });
     if (!Object.keys(rows).length) holds.appendChild(el("p", "No legal hold is in place.", "note"));
+    return call("memory.policy_get");
+  }).then(function (policy) {
+    if (!policy) return;
+    document.getElementById("memory-enabled").checked = !!policy.enabled;
+    document.getElementById("memory-toggle").checked = !!policy.user_can_toggle;
+    document.getElementById("memory-root").value = policy.storage_root || "";
+    document.getElementById("memory-state").textContent = policy.enabled
+      ? "Memory is allowed. Each person only sees their own notes."
+      : "Memory is off. Existing notes stay on disk and are not added to new chats.";
   });
+}
+
+function renderLibrary(result) {
+  const node = document.getElementById("library-list");
+  clear(node);
+  const rows = (result && result.models) || [];
+  if (!rows.length) {
+    node.appendChild(el("p", "No catalog model matches those filters.", "note"));
+    return;
+  }
+  const table = el("table");
+  const head = el("tr");
+  ["Model", "Engine", "Quant", "Size", "Context", "Licence", "On server"].forEach(function (name) {
+    head.appendChild(el("th", name));
+  });
+  table.appendChild(el("thead", null)).appendChild(head);
+  const body = el("tbody");
+  rows.forEach(function (row) {
+    const line = el("tr");
+    line.appendChild(el("td", row.id || ""));
+    line.appendChild(el("td", row.engine || ""));
+    line.appendChild(el("td", row.quant || ""));
+    line.appendChild(el("td", (row.size_gb || "") + " GB"));
+    line.appendChild(el("td", String(row.context || "")));
+    line.appendChild(el("td", row.licence || ""));
+    line.appendChild(el("td", row.downloaded ? "Downloaded" : "Not downloaded"));
+    body.appendChild(line);
+  });
+  table.appendChild(body);
+  node.appendChild(table);
 }
 
 document.getElementById("confirm-input").addEventListener("input", function (event) {
@@ -968,6 +1046,17 @@ document.getElementById("source-save").addEventListener("click", function () {
   call("sources.save", sourcePayload()).then(function (saved) {
     document.getElementById("source-id").value = saved.id;
     showStatus("Saved " + saved.name + ".", "ok");
+    return loadSources();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("source-resume").addEventListener("click", function () {
+  const id = document.getElementById("source-id").value.trim();
+  if (!id) {
+    showStatus("Choose a source first.", "bad");
+    return;
+  }
+  call("sources.pause", { id: id, paused: false }).then(function () {
+    showStatus("That source will be read again on the next sync.", "ok");
     return loadSources();
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
@@ -1159,6 +1248,25 @@ document.getElementById("model-install").addEventListener("click", function () {
     return call("models.install", { name: name, confirm: name });
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
+document.getElementById("model-default").addEventListener("click", function () {
+  const name = document.getElementById("model-name").value;
+  const engine = selected("engine");
+  confirmed(name, "New chats will use " + name + " after replies already running finish. Type the model name.", function () {
+    return call("models.default", { name: name, engine: engine, confirm: name }).then(function (result) {
+      const phase = (result.swap || {}).phase || "steady";
+      showStatus(phase === "draining" ? "Replies in progress will finish on the old model. New ones wait." : "This is now the model for everyone.", "ok");
+      return loadModels();
+    });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("library-filter").addEventListener("click", function () {
+  call("models.library", {
+    engine: document.getElementById("library-engine").value,
+    quant: document.getElementById("library-quant").value,
+    licence: document.getElementById("library-licence").value.trim(),
+    min_context: Number(document.getElementById("library-context").value || 0)
+  }).then(renderLibrary).catch(function (error) { showStatus(error.message, "bad"); });
+});
 document.getElementById("model-remove").addEventListener("click", function () {
   const name = document.getElementById("model-name").value;
   confirmed(name, "This removes " + name + " from this server. Type the model name.", function () {
@@ -1242,6 +1350,28 @@ document.getElementById("retention-save").addEventListener("click", function () 
       content_logging: selected("content") || "off",
       confirm: "SAVE",
     }).then(loadSettings);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("memory-save").addEventListener("click", function () {
+  confirmed("SAVE", "This changes whether people can keep a private note. Type SAVE.", function () {
+    return call("memory.policy_save", {
+      enabled: document.getElementById("memory-enabled").checked,
+      user_can_toggle: document.getElementById("memory-toggle").checked,
+      storage_root: document.getElementById("memory-root").value.trim(),
+      confirm: "SAVE",
+    }).then(loadSettings);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("privacy-export").addEventListener("click", function () {
+  const email = document.getElementById("privacy-email").value.trim();
+  call("privacy.export", { email: email }).then(function (result) {
+    showStatus("Record for " + (result.email || email) + ". Chat text is not in this export.", "ok");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("privacy-erase").addEventListener("click", function () {
+  const email = document.getElementById("privacy-email").value.trim();
+  confirmed(email, "This deletes that person's chats, including ones still inside the retention window. Type the email.", function () {
+    return call("privacy.erase", { email: email, confirm: email, reason: "Erased from the admin console" });
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("privacy-purge").addEventListener("click", function () {

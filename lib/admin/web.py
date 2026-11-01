@@ -14,6 +14,10 @@ from urllib.parse import urlparse
 from lib.admin.helptext import help_catalog
 from lib.security.controls import client_allowed
 
+# Caddy on the Docker bridge, and localhost. A workstation that connects
+# directly is judged by its own TCP address, not by a header it can set.
+DEFAULT_TRUSTED_PROXIES = "127.0.0.1,::1,172.16.0.0/12"
+
 ROOT = Path(__file__).resolve().parents[2]
 SHARE = ROOT / "share" / "admin"
 COOKIE = "wingman_admin"
@@ -78,7 +82,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._json(403, {"ok": False, "error": "This console is not available from this address."})
             return
         path = urlparse(self.path).path
-        if not _same_origin(self.headers.get("Origin", ""), self.headers.get("Host", "")):
+        if not _same_origin(self.headers.get("Origin", ""), self.headers.get("Host", ""), self.headers.get("Referer", "")):
             self._json(403, {"ok": False, "error": "That request did not come from this console."})
             return
         if path == "/admin/api/login":
@@ -141,7 +145,8 @@ class AdminHandler(BaseHTTPRequestHandler):
 
     def _allowed(self) -> bool:
         peer = self.client_address[0] if isinstance(self.client_address, tuple) else ""
-        return client_allowed(peer, self.headers.get("X-Forwarded-For", ""), env_get("WINGMAN_ADMIN_ALLOWLIST", ""))
+        trusted = env_get("WINGMAN_TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES)
+        return client_allowed(peer, self.headers.get("X-Forwarded-For", ""), env_get("WINGMAN_ADMIN_ALLOWLIST", ""), trusted)
 
     def log_message(self, fmt: str, *args) -> None:
         # Paths only. Bodies, including passwords, stay out of this log.
@@ -230,10 +235,13 @@ def _cookie(header: str, name: str) -> str:
     return ""
 
 
-def _same_origin(origin: str, host: str) -> bool:
-    if not origin:
-        return True
-    return urlparse(origin).netloc == host
+def _same_origin(origin: str, host: str, referer: str = "") -> bool:
+    """A state-changing request must name this host. A missing Origin is not a free pass."""
+    if origin:
+        return urlparse(origin).netloc == host
+    if referer:
+        return urlparse(referer).netloc == host
+    return False
 
 
 def _cookie_header(value: str, forwarded_proto: str, clear: bool = False) -> str:

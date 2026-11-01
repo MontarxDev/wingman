@@ -329,7 +329,7 @@ def _announce(url: str, code: str) -> None:
     print(message, flush=True)
     url_path = STATE_DIR / "setup-url"
     url_path.write_text(url + "\n")
-    url_path.chmod(0o644)
+    url_path.chmod(0o600)
     try:
         subprocess.run(["wall"], input=message.encode(), check=False, timeout=5)
     except (OSError, subprocess.SubprocessError):

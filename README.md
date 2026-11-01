@@ -35,6 +35,8 @@ You can skip the prompts with a config file. Copy `examples/answers.example.json
 sudo wingman install --config /root/answers.json
 ```
 
+On the server itself, `sudo wingman install` opens an arrow-key installer over SSH. It detects the CPU, memory, and any NVIDIA or AMD graphics, offers industry presets, and can be run again later to change settings. `--classic` keeps the old line-by-line questions.
+
 When it finishes, open the printed `http://<server-ip>` address. The break-glass admin password is in `/etc/wingman/admin-credentials` and is not printed.
 
 Administrators in the `Wingman-Admins` group open `https://<server>/admin`. The page asks for the authenticator code as well as the password. A small host agent runs the buttons. The web page itself has no shell and no Docker socket. Every button is written to the audit log, and a destructive button stays disabled until the confirmation word is typed.

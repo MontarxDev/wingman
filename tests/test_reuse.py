@@ -86,8 +86,11 @@ class ReuseGlueTests(unittest.TestCase):
         self.assertFalse(window.allow("10.1.2.3", NOW))
         self.assertTrue(window.allow("10.9.9.9", NOW))
         rules = "10.0.0.0/8\n"
-        self.assertTrue(client_allowed("172.18.0.2", "10.1.2.3, 172.18.0.2", _rules(rules)))
-        self.assertFalse(client_allowed("172.18.0.2", "8.8.8.8", _rules(rules)))
+        trusted = "172.16.0.0/12"
+        self.assertFalse(client_allowed("203.0.113.8", "10.1.2.3", _rules(rules), trusted))
+        self.assertTrue(client_allowed("172.18.0.2", "10.1.2.3, 172.18.0.2", _rules(rules), trusted))
+        self.assertFalse(client_allowed("172.18.0.2", "8.8.8.8", _rules(rules), trusted))
+        self.assertFalse(client_allowed("172.18.0.2", "10.1.2.3", _rules(rules)))
         self.assertTrue(client_allowed("8.8.8.8", "", _rules("")))
         self.assertTrue(client_allowed("8.8.8.8", "", ""))
 

@@ -208,7 +208,7 @@ class ChatDeletionTests(unittest.TestCase):
             session,
         )
         self.assertIn("Postgres", erased["note"])
-        self.assertIn(":'wingman_email'", erased["statement"])
+        self.assertNotIn("statement", erased)
         self.assertFalse(erased["deleted"])
         self.assertEqual(erased["removed"], ["chat-1"])
         self.assertEqual(calls, [])

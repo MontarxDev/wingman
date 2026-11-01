@@ -74,21 +74,29 @@ class HostOsTests(unittest.TestCase):
         self.assertIn("$(ARCH)", mint.stdout)
         self.assertIn("ubuntu noble main", mint.stdout)
 
-    def test_debian_and_non_noble_derivatives_are_rejected(self):
+    def test_debian_bookworm_and_ubuntu_jammy_are_accepted(self):
         script = """
         set -euo pipefail
         source scripts/host_setup.sh
-        if wingman_os_supported; then exit 0; else exit 7; fi
+        wingman_os_supported
+        wingman_docker_repo_line amd64
         """
-        debian = _bash(script, {"VERSION_ID": "12", "ID_LIKE": "debian", "UBUNTU_CODENAME": "", "WINGMAN_ALLOW_OTHER_OS": ""})
-        self.assertEqual(debian.returncode, 7)
+        debian = _bash(
+            script,
+            {"ID": "debian", "VERSION_ID": "12", "VERSION_CODENAME": "bookworm", "ID_LIKE": "", "UBUNTU_CODENAME": ""},
+        )
+        self.assertEqual(debian.returncode, 0, debian.stderr)
+        self.assertIn("debian bookworm stable", debian.stdout)
         jammy = _bash(
             script,
-            {"VERSION_ID": "22.04", "ID_LIKE": "ubuntu debian", "UBUNTU_CODENAME": "jammy", "WINGMAN_ALLOW_OTHER_OS": ""},
+            {"ID": "ubuntu", "VERSION_ID": "22.04", "VERSION_CODENAME": "jammy", "ID_LIKE": "debian", "UBUNTU_CODENAME": "jammy"},
         )
-        self.assertEqual(jammy.returncode, 7)
-        bypass = _bash(script, {"VERSION_ID": "12", "ID_LIKE": "debian", "WINGMAN_ALLOW_OTHER_OS": "1"})
-        self.assertEqual(bypass.returncode, 0)
+        self.assertEqual(jammy.returncode, 0, jammy.stderr)
+        self.assertIn("ubuntu jammy stable", jammy.stdout)
+        unknown = _bash(script, {"ID": "arch", "VERSION_ID": "1", "ID_LIKE": "", "UBUNTU_CODENAME": "", "VERSION_CODENAME": "rolling"})
+        self.assertNotEqual(unknown.returncode, 0)
+        bypass = _bash(script, {"ID": "arch", "VERSION_ID": "1", "WINGMAN_ALLOW_OTHER_OS": "1", "VERSION_CODENAME": "rolling"})
+        self.assertEqual(bypass.returncode, 0, bypass.stderr)
 
 
 class GpuDoclingTests(unittest.TestCase):

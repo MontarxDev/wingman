@@ -307,12 +307,40 @@ def queue_alerts(path: Path, labels: list[str], actor: str = "wingman") -> int:
     return len(labels)
 
 
-def ip_allowed(peer: str, forwarded: str, rules: str) -> bool:
-    """True when the address is inside an allowlist. An empty list allows every address."""
+def proxy_trusted(peer: str, trusted_proxies: str) -> bool:
+    """True when the TCP peer is a reverse proxy we are willing to believe."""
+    if not trusted_proxies.strip():
+        return False
+    try:
+        address = ipaddress.ip_address(peer.strip())
+    except ValueError:
+        return False
+    for line in trusted_proxies.split(","):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            if "/" in line and address in ipaddress.ip_network(line, strict=False):
+                return True
+            if "/" not in line and address == ipaddress.ip_address(line):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def ip_allowed(peer: str, forwarded: str, rules: str, trusted_proxies: str = "") -> bool:
+    """True when the address is inside an allowlist. An empty list allows every address.
+
+    X-Forwarded-For is used only when the TCP peer is a trusted proxy. A client
+    that can open the port directly cannot pick an allowlisted address by header.
+    """
     lines = [line.strip() for line in rules.splitlines() if line.strip() and not line.strip().startswith("#")]
     if not lines:
         return True
-    candidate = forwarded.split(",")[0].strip() if forwarded.strip() else peer.strip()
+    candidate = peer.strip()
+    if forwarded.strip() and proxy_trusted(peer, trusted_proxies):
+        candidate = forwarded.split(",")[0].strip()
     try:
         address = ipaddress.ip_address(candidate)
     except ValueError:
@@ -329,13 +357,13 @@ def ip_allowed(peer: str, forwarded: str, rules: str) -> bool:
     return False
 
 
-def client_allowed(peer: str, forwarded: str, rules_path: str) -> bool:
+def client_allowed(peer: str, forwarded: str, rules_path: str, trusted_proxies: str = "") -> bool:
     if not rules_path:
         return True
     path = Path(rules_path)
     if not path.is_file():
         return True
-    return ip_allowed(peer, forwarded, path.read_text())
+    return ip_allowed(peer, forwarded, path.read_text(), trusted_proxies)
 
 
 def update_plan(confirmed: bool, backup_ok: bool, health_ok: bool) -> list[str]:

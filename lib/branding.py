@@ -214,7 +214,8 @@ def stylesheet(record: dict) -> str:
     accent = record.get("accent") or DEFAULT_ACCENT
     if not _HEX.fullmatch(primary) or not _HEX.fullmatch(accent):
         primary, accent = DEFAULT_PRIMARY, DEFAULT_ACCENT
-    return ":root {\n  --accent: " + primary + ";\n  --accent-2: " + accent + ";\n  --nav: " + primary + ";\n  --focus: " + accent + ";\n}\n"
+    # Accent colors follow the institution. The admin rail stays the product chrome.
+    return ":root {\n  --accent: " + primary + ";\n  --accent-2: " + accent + ";\n  --focus: " + accent + ";\n}\n"
 
 
 def manifest(record: dict, icon: str, start: str) -> dict:

@@ -258,7 +258,9 @@ def scan_sources(client: WebUI, state: dict, root: Path | None = None) -> None:
             print(f"ingest: skipping source {meta.get('name')}: {exc}", flush=True)
             continue
         source_id = meta.get("id") or mirror.parent.name
-        for file_path in sorted(path for path in mirror.rglob("*") if path.is_file() and not path.name.startswith(".")):
+        from lib.security.files import iter_regular_files
+
+        for file_path in iter_regular_files(mirror):
             relative = str(file_path.relative_to(mirror))
             key = f"sources/{source_id}/{relative}"
             digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
@@ -291,7 +293,9 @@ def scan_once(client: WebUI, state: dict) -> None:
         except (WebUIError, RuntimeError) as exc:
             print(f"ingest: skipping {folder.name}: {exc}", flush=True)
             continue
-        for file_path in sorted(path for path in folder.rglob("*") if path.is_file() and not path.name.startswith(".")):
+        from lib.security.files import iter_regular_files
+
+        for file_path in iter_regular_files(folder):
             digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
             key = str(file_path.relative_to(SHARED))
             if state["files"].get(key) == digest:

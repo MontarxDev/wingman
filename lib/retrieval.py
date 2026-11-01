@@ -392,7 +392,7 @@ def _citation_visible(payload: dict, policy: dict, user: dict, catalog: Catalog,
         item.setdefault("id", metadata.get("file_id") or metadata.get("id"))
         item.setdefault("knowledge", metadata.get("knowledge"))
     if not item:
-        return True
+        return False
     return keep_item(item, policy, user, catalog, now)
 
 
