@@ -575,6 +575,10 @@
           || (node.id === "smtp-fields" ? "smtp" : "")
           || (node.dataset && node.dataset.when)
           || "";
+        if (node.dataset && node.dataset.setting) {
+          pieces.push({ nodes: [node], when: localWhen, loose: false, own: true });
+          return;
+        }
         if (node.tagName === "FIELDSET" || node.tagName === "LABEL") {
           pieces.push({ nodes: [node], when: localWhen, loose: false });
           return;
@@ -623,7 +627,20 @@
         folded.push(piece);
       });
       if (pending.length && folded.length) folded[folded.length - 1].nodes.push(...pending);
+      function hasControl(node) {
+        return node.matches("input, select, textarea") || !!node.querySelector("input, select, textarea");
+      }
       folded.forEach((piece, index) => {
+        const owned = piece.nodes.find((node) => node.dataset && node.dataset.setting);
+        if (owned) {
+          piece.nodes.forEach((node) => {
+            if (node !== owned) owned.insertBefore(node, owned.firstChild);
+          });
+          owned.hidden = true;
+          if (piece.when && !owned.dataset.when) owned.dataset.when = piece.when;
+          return;
+        }
+        if (!piece.nodes.some(hasControl)) return;
         const wrap = document.createElement("div");
         wrap.dataset.setting = sectionId + "-" + index;
         wrap.hidden = true;
@@ -643,13 +660,16 @@
       return true;
     }
 
+    function screenHasControl(node) {
+      return !!node.querySelector("input, select, textarea");
+    }
+
     function screens() {
-      return [...document.querySelectorAll("[data-setting], section[id^='step-']:not([data-paned])")].filter((node) => {
-        if (node.id === "step-progress" || node.id === "step-done" || node.id === "step-gate") return false;
-        const parent = node.closest("section");
-        if (node.dataset.setting && parent && !parent.dataset.paned) return false;
-        if (node.dataset.setting) return settingVisible(node);
-        return true;
+      return [...document.querySelectorAll("[data-setting]")].filter((node) => {
+        const parentPane = node.parentElement && node.parentElement.closest("[data-setting]");
+        if (parentPane) return false;
+        if (!screenHasControl(node)) return false;
+        return settingVisible(node);
       });
     }
 
@@ -1355,6 +1375,7 @@
     });
 
     window.wingmanPaneize = paneize;
+    window.wingmanScreens = screens;
     window.wingmanScreens = screens;
     window.wingmanPaintProgress = paintProgress;
     window.wingmanShowFailure = showFailure;

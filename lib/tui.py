@@ -261,6 +261,7 @@ class Installer:
             _fit(f"Step {number} of {self.step_count()}", width),
             "─" * width,
         ]
+        section = None
         if self.on_review():
             lines.extend(self._render_review(width))
         else:
@@ -274,8 +275,10 @@ class Installer:
         lines.append("─" * width)
         if self.on_review():
             lines.extend(_wrap("Left back. Right or Enter installs. Esc quits.", width))
-        else:
+        elif section is not None and section.kind == "choice":
             lines.extend(_wrap("Up/Down choose. Left back. Right or Enter next. Esc quits.", width))
+        else:
+            lines.extend(_wrap("Left back. Right or Enter next. Esc quits.", width))
         return "\r\n".join(lines) + "\r\n"
 
     def _render_choice(self, section: Section, width: int) -> list[str]:
@@ -283,7 +286,6 @@ class Installer:
         lines = [_fit(section.title, width)]
         if section.help_text:
             lines.extend(_wrap(section.help_text, width))
-            lines.append("")
         for index, choice in enumerate(section.choices):
             mark = ">" if index == self.cursor else " "
             badge = "   Recommended for most" if choice.recommended else ""
@@ -330,8 +332,6 @@ class Installer:
         block: list[str] = []
         block.extend(_wrap(f"If on: {choice.if_on}", width))
         block.extend(_wrap(f"If off: {choice.if_off}", width))
-        if choice.recommended:
-            block.extend(_wrap("Recommended for most", width))
         for line in choice.pros:
             block.extend(_wrap(f"+ {line}", width))
         for line in choice.cons:
@@ -398,13 +398,13 @@ def build_installer(hardware, *, existing: dict | None = None, lspci: str = "", 
                 _preset_choice(key, row)
                 for key, row in PRESETS.items()
             ],
-            "A preset sets retention, audit, memory, and whether web search starts off. You can change each line afterwards.",
+            "A preset fills retention and memory. Change any line later.",
         ),
         _choice_section(
             "engine",
             "Chat engine",
             _engine_choices(profile),
-            "Ollama is the usual engine. vLLM is for an NVIDIA GPU when several people chat at once.",
+            "Ollama is the usual engine. vLLM needs an NVIDIA GPU.",
         ),
         _choice_section(
             "model",

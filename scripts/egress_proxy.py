@@ -51,10 +51,12 @@ def hostname_allowed(host: str | None, allow: set[str]) -> bool:
 
 
 def read_names(path: Path) -> set[str]:
-    if not path.is_file():
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
         return set()
     names: set[str] = set()
-    for raw in path.read_text(errors="replace").splitlines():
+    for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
         if line:
             names.add(line)

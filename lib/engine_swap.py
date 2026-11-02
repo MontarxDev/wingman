@@ -10,6 +10,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import time
 from pathlib import Path
 
 
@@ -60,7 +61,10 @@ class SwapBoard:
             active = state.get("active_model") or ""
             inflight = len(state.get("open") or [])
             state["inflight"] = inflight
-            if inflight <= 0 or not active:
+            # A reply that started before any model was recorded still counts.
+            # Switching immediately would send the next turn at an engine that
+            # is not listening yet, and the client times out with no status.
+            if inflight <= 0:
                 state["previous_model"] = active
                 state["active_model"] = model
                 state["active_engine"] = engine
@@ -69,6 +73,13 @@ class SwapBoard:
                 state["phase"] = "steady"
                 state["held"] = []
                 return
+            if not active:
+                running = ""
+                for row in state.get("open") or []:
+                    running = str(row.get("model") or "")
+                    if running:
+                        break
+                state["active_model"] = running
             state["phase"] = "draining"
             state["pending_model"] = model
             state["pending_engine"] = engine
@@ -81,10 +92,6 @@ class SwapBoard:
         box: dict = {}
 
         def change(state: dict) -> None:
-            active = state.get("active_model") or ""
-            if not active and (state.get("phase") or "steady") != "draining":
-                box["ticket"] = {"action": "serve", "model": requested, "id": "", "passthrough": True}
-                return
             if state.get("phase") == "draining" and state.get("open"):
                 ident = os.urandom(8).hex()
                 held = list(state.get("held") or [])
@@ -126,6 +133,23 @@ class SwapBoard:
 
         self._update(change)
         return self.status()
+
+    def await_turn(self, ticket: dict, timeout: float = 25) -> dict:
+        """Hold a new turn until the replies already running have finished.
+
+        The wait does not keep the board lock, so the live stream can record
+        that it ended. When the drain finishes, this turn is served on the
+        model that just became active instead of hanging on a closed port.
+        """
+        if (ticket or {}).get("action") != "hold":
+            return ticket
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            state = self._read()
+            if (state.get("phase") or "steady") != "draining" or int(state.get("inflight") or 0) <= 0:
+                return self.start(str(ticket.get("model") or ""))
+            time.sleep(0.05)
+        return ticket
 
     def _read(self) -> dict:
         if not self.path.is_file():

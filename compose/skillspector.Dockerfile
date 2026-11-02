@@ -7,7 +7,14 @@ FROM ${PYTHON_IMAGE}
 # copied over itself. A venv built on the host points at /usr/bin/python3,
 # which this image does not have, and the scanner then fails with
 # "skillspector: not found".
+# ca-certificates is the trust store. Without it a scan or a wheel
+# download fails certificate checks inside the image.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 ENV PYTHONDONTWRITEBYTECODE=1 \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
     WINGMAN_SKILLSPECTOR_VENV=/opt/skillspector-venv \
     WINGMAN_SKILLSPECTOR=/opt/skillspector-venv/bin/skillspector
 

@@ -195,12 +195,21 @@ class _LiveStream:
         self._closed = False
 
     def read(self, size: int = 512) -> bytes:
-        # read1 returns bytes already received. read(n) can wait until n
-        # bytes arrive, which would hold the first token for the rest.
-        read1 = getattr(self._response, "read1", None)
-        if read1 is not None:
-            return read1(size)
-        return self._response.read(size)
+        # read() fills until the declared length or the socket closes, so the
+        # first token waits for the last. read1 returns bytes already here.
+        response = self._response
+        remaining = getattr(response, "length", None)
+        if remaining == 0:
+            return b""
+        fp = getattr(response, "fp", None)
+        if fp is None:
+            return b""
+        amount = size if remaining is None else min(size, remaining)
+        reader = getattr(fp, "read1", None) or fp.read
+        chunk = reader(amount)
+        if remaining is not None:
+            response.length = max(0, remaining - len(chunk))
+        return chunk
 
     def close(self) -> None:
         if self._closed:
@@ -257,6 +266,7 @@ class Gate:
         gate = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
             server_version = "WingmanChat"
 
             def log_message(self, fmt: str, *args) -> None:
@@ -336,14 +346,16 @@ class Gate:
                     except OSError:
                         pass
                     self.end_headers()
+                    self.wfile.flush()
                     try:
                         while True:
                             chunk = raw.read(512)
                             if not chunk:
                                 break
-                            self.wfile.write(chunk)
-                            self.wfile.flush()
-                    except (BrokenPipeError, ConnectionResetError):
+                            # wfile is buffered. sendall puts this token on
+                            # the socket before the next one is read.
+                            self.connection.sendall(chunk)
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError):
                         self.close_connection = True
                     finally:
                         raw.close()
@@ -487,6 +499,8 @@ class Gate:
         ticket = {"id": ""}
         if method == "POST" and target in {"/api/chat/completions", "/api/v1/chat/completions"}:
             ticket = self._begin_model_turn()
+            if ticket.get("action") == "hold":
+                ticket = self._swap_board().await_turn(ticket)
             if ticket.get("action") == "hold":
                 self._note("held chat: model drain")
                 return self._json(503, {"detail": ticket.get("message") or "The model is changing. Try again in a few seconds."})
@@ -656,7 +670,7 @@ class Gate:
 
     def _end_model_turn(self, ticket: dict) -> None:
         ident = str((ticket or {}).get("id") or "")
-        if not ident or (ticket or {}).get("passthrough"):
+        if not ident:
             return
         try:
             self._swap_board().finish(ident)

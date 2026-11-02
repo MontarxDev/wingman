@@ -151,7 +151,7 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn("OPENAI_API_KEY", env)
         self.assertEqual(env["SKILLSPECTOR_PROVIDER"], "ollama")
         self.assertEqual(env["OLLAMA_BASE_URL"], "http://127.0.0.1:11434/v1")
-        self.assertIn("127.0.0.1:9", env["HTTPS_PROXY"])
+        self.assertIn("127.0.0.1:1", env["HTTPS_PROXY"])
         command = scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
         self.assertIn("--no-llm", command)
         self.assertIn("unshare", command)

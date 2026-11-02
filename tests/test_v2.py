@@ -92,6 +92,27 @@ class SwapTests(unittest.TestCase):
         self.assertEqual(nxt["model"], "qwen2.5:7b")
         self.assertIn("stop vllm", " ".join(engine_steps("vllm", "ollama")))
 
+    def test_a_reply_that_started_with_no_recorded_model_still_counts(self) -> None:
+        path = Path(tempfile.mkdtemp()) / "swap.json"
+        board = SwapBoard(path)
+        first = board.start("qwen2.5:3b")
+        self.assertEqual(first["action"], "serve")
+        self.assertEqual(board.status()["inflight"], 1)
+        pending = board.request(model="qwen2.5:7b", engine="ollama")
+        self.assertEqual(pending["phase"], "draining")
+        self.assertEqual(pending["inflight"], 1)
+        self.assertEqual(pending["active_model"], "qwen2.5:3b")
+        held = board.start()
+        self.assertEqual(held["action"], "hold")
+        done = board.await_turn(held, timeout=1)
+        self.assertEqual(done["action"], "hold")
+        finished = board.finish(first["id"])
+        self.assertEqual(finished["phase"], "steady")
+        self.assertEqual(finished["active_model"], "qwen2.5:7b")
+        served = board.await_turn(held, timeout=1)
+        self.assertEqual(served["action"], "serve")
+        self.assertEqual(served["model"], "qwen2.5:7b")
+
     def test_a_new_person_joins_the_group_that_can_use_the_default_model(self):
         from lib.access import default_chat_group
         from lib.webui import push_user_password

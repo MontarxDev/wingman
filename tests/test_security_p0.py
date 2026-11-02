@@ -206,7 +206,7 @@ class AuditAndPackTests(unittest.TestCase):
         os.environ["CLAMD_REQUIRED"] = "1"
         os.environ["WINGMAN_QUARANTINE"] = str(quarantine)
         os.environ["WINGMAN_AUDIT_DIR"] = str(audit)
-        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_CLAMSCAN"] = "clamscan"
         os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
         os.environ["PATH"] = str(fake)
         try:

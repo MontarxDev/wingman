@@ -142,12 +142,15 @@ class GroupTotalTests(unittest.TestCase):
         os.environ["PATH"] = str(fake) + os.pathsep + os.environ.get("PATH", "")
         os.environ["CLAMD_REQUIRED"] = "0"
         os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
-        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_CLAMSCAN"] = "clamscan"
         os.environ["WINGMAN_QUARANTINE"] = str(root / "quarantine")
         os.environ["WINGMAN_AUDIT_DIR"] = str(root / "audit")
         try:
             from openpyxl import Workbook
+        except ImportError:
+            self.skipTest("openpyxl is required to read the workbook")
 
+        try:
             save_policy(runtime, {"groups": {"staff": {"analysis": True}}, "m365_drafts": False})
             # One North row is 135 and one South row is 100. Comparing those rows
             # says "North 135 beat South 100". The group totals are 480 and 460.
@@ -243,15 +246,25 @@ class MaintenancePageTests(unittest.TestCase):
         _require(self, docker is not None, "docker is required")
         closed = _free_port()
         listen = _free_port()
+        https_port = _free_port()
         caddy_text = text.replace("chat-gate:8080", f"127.0.0.1:{closed}")
         caddy_text = caddy_text.replace("admin:8080", f"127.0.0.1:{closed}")
         # The bare :80 site only redirects non-local clients. The maintenance
         # page is on the localhost site, which is the one that proxies chat.
+        # https:// without a port binds 443. An installed machine already has
+        # Wingman there, so the test container must not use the host network
+        # or that port.
         caddy_text = caddy_text.replace(
             "http://127.0.0.1, http://localhost {",
             f"http://127.0.0.1:{listen}, http://localhost:{listen} {{",
             1,
         )
+        caddy_text = caddy_text.replace(
+            "https://127.0.0.1, https://localhost {",
+            f"https://127.0.0.1:{https_port}, https://localhost:{https_port} {{",
+            1,
+        )
+        caddy_text = caddy_text.replace("https:// {", f"https://:{https_port} {{", 1)
         root = Path(tempfile.mkdtemp())
         caddyfile = root / "Caddyfile"
         caddyfile.write_text(caddy_text)
@@ -263,8 +276,8 @@ class MaintenancePageTests(unittest.TestCase):
                 "-d",
                 "--name",
                 name,
-                "--network",
-                "host",
+                "-p",
+                f"127.0.0.1:{listen}:{listen}",
                 "-v",
                 f"{caddyfile}:/etc/caddy/Caddyfile:ro",
                 *_caddy_cert_mounts(root),

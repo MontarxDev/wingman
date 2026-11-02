@@ -109,7 +109,13 @@ function failedResult(result) {
   if (!result || typeof result !== "object") return "";
   const inner = result.result && typeof result.result === "object" ? result.result : result;
   const outcome = typeof inner.result === "string" ? inner.result : "";
-  if (inner.ok === false || inner.ran === false || inner.state === "rolled-back" || inner.state === "backup-failed" || outcome === "rolled-back" || outcome === "backup-failed" || inner.error) {
+  if (outcome === "rolled-back" || inner.state === "rolled-back") {
+    return inner.note || inner.error || "The change was rolled back.";
+  }
+  if (outcome === "backup-failed" || inner.state === "backup-failed") {
+    return inner.note || inner.error || "The backup failed, so nothing was changed.";
+  }
+  if (inner.ok === false || inner.ran === false || inner.error) {
     return inner.note || inner.error || inner.message || "That did not finish.";
   }
   return "";
@@ -872,6 +878,7 @@ function renderComponents(rows, history) {
     table.appendChild(body);
     if (group.title === "Libraries") {
       const details = el("details");
+      details.open = false;
       const summary = el("summary", "Libraries (" + group.rows.length + ")");
       details.appendChild(summary);
       details.appendChild(table);
@@ -1366,11 +1373,15 @@ document.getElementById("model-recommend").addEventListener("click", function ()
     node.textContent = result.text || "";
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
-document.getElementById("model-test").addEventListener("click", function () {
-  settle(call("models.test")).then(function (result) {
+document.getElementById("model-test").addEventListener("click", async function () {
+  try {
+    const result = await settle(await call("models.test"));
     const problem = failedResult(result);
-    showStatus(problem || result.note || (result.ok ? "The model answered." : "The model did not answer."), problem || result.ok === false ? "bad" : "ok");
-  }).catch(function (error) { showStatus(error.message, "bad"); });
+    const failed = Boolean(problem) || result.ok === false;
+    showStatus(problem || result.note || (failed ? "The model did not answer." : "The model answered."), failed ? "bad" : "ok");
+  } catch (error) {
+    showStatus(error.message, "bad");
+  }
 });
 document.getElementById("model-install").addEventListener("click", function () {
   const name = document.getElementById("model-name").value;

@@ -294,7 +294,7 @@ class InstallerLockoutTests(unittest.TestCase):
         when = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
         sessions = root / "runtime" / "chat-sessions.json"
         gate = Gate(
-            upstream="http://127.0.0.1:9",
+            upstream="http://127.0.0.1:1",
             policy_path=root / "access.yaml",
             catalog_path=root / "catalog.json",
             membership_path=root / "membership.json",

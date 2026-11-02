@@ -250,7 +250,7 @@ class AnalysisTests(Rc6Tests):
         os.environ["PATH"] = str(fake)
         os.environ["CLAMD_REQUIRED"] = "0"
         os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
-        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_CLAMSCAN"] = "clamscan"
         os.environ["WINGMAN_QUARANTINE"] = str(root / "quarantine")
         os.environ["WINGMAN_AUDIT_DIR"] = str(root / "audit")
         try:

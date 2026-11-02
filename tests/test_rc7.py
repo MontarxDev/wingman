@@ -190,7 +190,7 @@ class RateLimitTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         notes = []
         gate = Gate(
-            upstream="http://127.0.0.1:9",
+            upstream="http://127.0.0.1:1",
             policy_path=root / "access.yaml",
             catalog_path=root / "catalog.json",
             membership_path=root / "membership.json",
@@ -338,8 +338,7 @@ class AnalysisComparisonTests(unittest.TestCase):
         try:
             from openpyxl import Workbook
         except ImportError:
-            _require(self, False, "openpyxl is required to read the workbook")
-            return
+            self.skipTest("openpyxl is required to read the workbook")
         root = Path(tempfile.mkdtemp())
         runtime = root / "runtime"
         runtime.mkdir()
@@ -352,7 +351,7 @@ class AnalysisComparisonTests(unittest.TestCase):
         os.environ["PATH"] = str(fake) + os.pathsep + os.environ.get("PATH", "")
         os.environ["CLAMD_REQUIRED"] = "0"
         os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
-        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_CLAMSCAN"] = "clamscan"
         os.environ["WINGMAN_QUARANTINE"] = str(root / "quarantine")
         os.environ["WINGMAN_AUDIT_DIR"] = str(root / "audit")
         try:
@@ -734,6 +733,7 @@ class ProxyTests(unittest.TestCase):
         seen = threading.Event()
 
         def serve(connection, _address):
+            connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             data = b""
             while b"\r\n\r\n" not in data:
                 data += connection.recv(4096)

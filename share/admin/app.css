@@ -272,16 +272,20 @@ dialog {
 dialog::backdrop { background: rgba(28, 22, 16, 0.55); }
 .who { text-align: right; min-width: 16rem; }
 #login {
-  width: min(34rem, calc(100% - 1.5rem));
+  width: min(36rem, calc(100% - 1.5rem));
   margin: 2.5rem auto;
   background: var(--card);
   border: 1px solid var(--line);
   border-top: 8px solid #243028;
-  padding: 1rem 1.1rem 0.9rem;
+  padding: 1.1rem 1.25rem 1rem;
 }
-#login h1 { font-size: 1.7rem; margin: 0 0 0.35rem; }
-#login .lede { margin: 0.2rem 0 0.7rem; }
-#login .login-mark { margin-bottom: 0.45rem; }
+.login-banner { display: flex; gap: 0.8rem; align-items: center; margin-bottom: 0.8rem; }
+.login-kicker { margin: 0; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+#login h1 { font-size: 1.7rem; margin: 0; }
+#login .lede { margin: 0 0 0.6rem; max-width: 38rem; }
+.login-points { margin: 0 0 0.9rem; padding-left: 1.1rem; color: var(--ink); }
+.login-points li { margin: 0.2rem 0; }
+#login .login-mark { margin: 0; }
 @media (max-width: 860px) {
   #nav-toggle { display: inline-block; }
   .frame { flex-direction: column; }

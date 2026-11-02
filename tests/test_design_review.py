@@ -2,6 +2,7 @@
 
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from io import StringIO
@@ -28,7 +29,7 @@ class InstallerInputTests(unittest.TestCase):
         self.assertIn("qQ", str(installer.values.get("org_name") or ""))
         screen = installer.render(width=20)
         self.assertIn("\r\n", screen)
-        self.assertIn("Esc quit", screen)
+        self.assertIn("Esc quits", screen.replace("\r\n", " "))
         self.assertNotIn("q quit", screen)
         self.assertTrue(any(len(line) <= 21 for line in screen.splitlines()))
         ids = [section.id for section in installer.questions()]
@@ -42,7 +43,13 @@ class InstallerInputTests(unittest.TestCase):
             fitted.step = step
             screen = fitted.render(width=80)
             self.assertLessEqual(len(screen.splitlines()), 24, screen)
+            self.assertIn("Up/Down choose", screen)
             self.assertIn(hardware, screen.replace("\r", ""))
+        text_step = next(i for i, section in enumerate(fitted.questions()) if section.kind == "text")
+        fitted.step = text_step
+        typed = fitted.render(width=80)
+        self.assertNotIn("Up/Down choose", typed)
+        self.assertIn("Left back", typed)
         self.assertIn("step-preset", (ROOT / "share" / "wizard" / "index.html").read_text())
         self.assertIn("step-memory", (ROOT / "share" / "wizard" / "index.html").read_text())
         self.assertIn("step-storage", (ROOT / "share" / "wizard" / "index.html").read_text())
@@ -54,8 +61,22 @@ class InstallerInputTests(unittest.TestCase):
         self.assertIn('id="storage-root"', page)
         self.assertIn("function paneize", page)
         self.assertIn("function screens", page)
+        self.assertIn("window.wingmanScreens", page)
         self.assertIn("If on:", page)
         self.assertIn("If off:", page)
+        self._every_wizard_screen_has_a_control()
+
+    def _every_wizard_screen_has_a_control(self) -> None:
+        completed = subprocess.run(
+            ["node", str(ROOT / "tests" / "wizard_screens.mjs")],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr[-800:] or completed.stdout[-800:])
+        count = int(completed.stdout.strip().rsplit('"count":', 1)[-1].split("}", 1)[0])
+        self.assertGreaterEqual(count, 10)
 
 
 class AdminSurfaceTests(unittest.TestCase):
@@ -97,6 +118,14 @@ class AdminSurfaceTests(unittest.TestCase):
         self.assertIn("function settle", script)
         self.assertIn('call("jobs.get"', script)
         self.assertIn("Run a capability test", html)
+        self.assertIn('await settle(await call("models.test"))', script)
+        self.assertNotIn('settle(call("models.test"))', script)
+        self.assertIn("The change was rolled back.", script)
+        self.assertIn("The backup failed, so nothing was changed.", script)
+        self.assertIn("details.open = false", script)
+        self.assertIn("login-points", html)
+        self.assertIn("login-kicker", html)
+        self.assertIn(".login-points", css)
         self.assertIn("Check all", html)
         self.assertIn("function jobIdOf", script)
         self.assertIn('outcome === "rolled-back"', script)

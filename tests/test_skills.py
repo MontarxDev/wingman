@@ -192,7 +192,7 @@ class SkillPermissionTests(unittest.TestCase):
         (self.root / "access.yaml").write_text("knowledge: {}\n")
         (self.root / "retrieval-catalog.json").write_text("{}\n")
         gate = Gate(
-            upstream="http://127.0.0.1:9",
+            upstream="http://127.0.0.1:1",
             policy_path=self.root / "access.yaml",
             catalog_path=self.root / "retrieval-catalog.json",
             membership_path=membership,

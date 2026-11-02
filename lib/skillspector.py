@@ -337,12 +337,14 @@ def build_scan_env(*, llm: bool, home: str | None = None) -> dict:
         "HOME": home or os.environ.get("HOME", "/tmp"),
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "SKILLSPECTOR_LOG_LEVEL": "ERROR",
-        "HTTP_PROXY": "http://127.0.0.1:9",
-        "HTTPS_PROXY": "http://127.0.0.1:9",
-        "ALL_PROXY": "http://127.0.0.1:9",
-        "http_proxy": "http://127.0.0.1:9",
-        "https_proxy": "http://127.0.0.1:9",
-        "all_proxy": "http://127.0.0.1:9",
+        # Port 9 is the discard service on some hosts, so a connect there
+        # succeeds and the scan waits forever. Port 1 is closed.
+        "HTTP_PROXY": "http://127.0.0.1:1",
+        "HTTPS_PROXY": "http://127.0.0.1:1",
+        "ALL_PROXY": "http://127.0.0.1:1",
+        "http_proxy": "http://127.0.0.1:1",
+        "https_proxy": "http://127.0.0.1:1",
+        "all_proxy": "http://127.0.0.1:1",
     }
     if llm:
         env["SKILLSPECTOR_PROVIDER"] = "ollama"

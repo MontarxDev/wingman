@@ -125,12 +125,15 @@ class AnalysisTests(unittest.TestCase):
         os.environ["PATH"] = str(fake) + os.pathsep + os.environ.get("PATH", "")
         os.environ["CLAMD_REQUIRED"] = "0"
         os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
-        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_CLAMSCAN"] = "clamscan"
         os.environ["WINGMAN_QUARANTINE"] = str(root / "quarantine")
         os.environ["WINGMAN_AUDIT_DIR"] = str(root / "audit")
         try:
             from openpyxl import Workbook
+        except ImportError:
+            self.skipTest("openpyxl is required to read the workbook")
 
+        try:
             save_policy(runtime, {"groups": {"staff": {"analysis": True}}, "m365_drafts": False})
             book = Workbook()
             sheet = book.active
@@ -494,21 +497,30 @@ class DrainStreamTests(unittest.TestCase):
             self.assertEqual(pending["phase"], "draining")
             self.assertEqual(pending["active_model"], "qwen2.5:0.5b")
             self.assertGreaterEqual(pending["inflight"], 1)
-            held = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/chat/completions",
-                data=json.dumps({"model": "qwen2.5:1.5b", "messages": [{"role": "user", "content": "next"}]}).encode(),
-                headers={"Authorization": "Bearer drain-token", "Content-Type": "application/json"},
-                method="POST",
-            )
-            try:
-                urllib.request.urlopen(held, timeout=5)
-                self.fail("a new chat was forwarded during the drain")
-            except urllib.error.HTTPError as exc:
-                detail = exc.read().decode()
-                self.assertEqual(exc.code, 503)
-                self.assertIn("finishing replies", detail)
+            held_box: dict = {}
+
+            def post_next() -> None:
+                held = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/chat/completions",
+                    data=json.dumps({"model": "qwen2.5:1.5b", "messages": [{"role": "user", "content": "next"}]}).encode(),
+                    headers={"Authorization": "Bearer drain-token", "Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(held, timeout=15) as response:
+                        held_box["status"] = response.status
+                        held_box["body"] = response.read()
+                except Exception as exc:  # noqa: BLE001
+                    held_box["error"] = exc
+
+            nxt = threading.Thread(target=post_next)
+            nxt.start()
+            time.sleep(0.4)
+            self.assertTrue(nxt.is_alive(), "the new turn returned before the stream finished")
+            self.assertEqual(seen_models, ["qwen2.5:0.5b"])
             self.assertTrue(worker.is_alive(), "the in-flight stream ended before its last chunk")
             self.assertEqual(board.status()["phase"], "draining")
+            self.assertGreaterEqual(board.status()["inflight"], 1)
             release.set()
             worker.join(10)
             self.assertFalse(worker.is_alive(), box.get("error"))
@@ -521,16 +533,11 @@ class DrainStreamTests(unittest.TestCase):
             self.assertEqual(done["phase"], "steady")
             self.assertEqual(done["active_model"], "qwen2.5:1.5b")
             self.assertEqual(done["inflight"], 0)
-            self.assertEqual(seen_models, ["qwen2.5:0.5b"])
-            follow = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/chat/completions",
-                data=json.dumps({"model": "ignored", "messages": [{"role": "user", "content": "after"}]}).encode(),
-                headers={"Authorization": "Bearer drain-token", "Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(follow, timeout=5) as response:
-                self.assertEqual(response.status, 200)
-                self.assertIn(b"next model", response.read())
+            nxt.join(10)
+            self.assertFalse(nxt.is_alive(), held_box.get("error"))
+            self.assertNotIn("error", held_box)
+            self.assertEqual(held_box["status"], 200)
+            self.assertIn(b"next model", held_box["body"])
             self.assertEqual(seen_models, ["qwen2.5:0.5b", "qwen2.5:1.5b"])
         finally:
             release.set()

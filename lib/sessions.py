@@ -64,6 +64,38 @@ def device_label(user_agent: str) -> str:
     return f"{browser} on {platform}"
 
 
+_PROXY_CACHE: tuple[str, float, set[str]] | None = None
+
+
+def _resolve_proxy_name(name: str, timeout: float = 0.25) -> set[str]:
+    """Look up one proxy name without letting DNS stall the request path.
+
+    An installed machine often has no container DNS. ``getaddrinfo("caddy")``
+    can sit on a search domain for much longer than a unit test allows.
+    """
+    import ipaddress
+    import socket
+    import threading
+
+    found: set[str] = set()
+
+    def lookup() -> None:
+        try:
+            infos = socket.getaddrinfo(name, None)
+        except OSError:
+            return
+        for info in infos:
+            try:
+                found.add(str(ipaddress.ip_address(info[4][0])))
+            except ValueError:
+                continue
+
+    worker = threading.Thread(target=lookup, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    return found
+
+
 def trusted_proxy_ips() -> set[str]:
     """Exact addresses allowed to set X-Forwarded-For. A network range is ignored.
 
@@ -73,10 +105,15 @@ def trusted_proxy_ips() -> set[str]:
     """
     import ipaddress
     import os
-    import socket
+    import time
 
-    found: set[str] = set()
+    global _PROXY_CACHE
     raw = os.environ.get("WINGMAN_TRUSTED_PROXY", "127.0.0.1,::1,caddy")
+    now = time.monotonic()
+    cached = _PROXY_CACHE
+    if cached is not None and cached[0] == raw and now - cached[1] < 30:
+        return set(cached[2])
+    found: set[str] = set()
     for item in raw.split(","):
         name = item.strip()
         if not name or "/" in name:
@@ -86,11 +123,8 @@ def trusted_proxy_ips() -> set[str]:
             continue
         except ValueError:
             pass
-        try:
-            for info in socket.getaddrinfo(name, None):
-                found.add(str(ipaddress.ip_address(info[4][0])))
-        except (OSError, ValueError):
-            continue
+        found.update(_resolve_proxy_name(name))
+    _PROXY_CACHE = (raw, now, set(found))
     return found
 
 

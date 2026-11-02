@@ -95,7 +95,7 @@ class GatePageTests(unittest.TestCase):
         (root / "access.yaml").write_text("knowledge: {}\n")
         (root / "membership.json").write_text("{}\n")
         gate = Gate(
-            upstream="http://127.0.0.1:9",
+            upstream="http://127.0.0.1:1",
             policy_path=root / "access.yaml",
             catalog_path=root / "catalog.json",
             membership_path=root / "membership.json",
