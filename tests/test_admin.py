@@ -180,6 +180,9 @@ class AdminTests(unittest.TestCase):
             self.agent.dispatch("logs.tail", {"service": "bash"}, session)
         live = AdminAgent(self.state, self.data, self.install, runner=self.runner, execute=True)
         live.dispatch("models.install", {"name": "qwen2.5:0.5b", "confirm": "qwen2.5:0.5b", "totp": totp_code(self.secret, int(time.time()))}, session)
+        deadline = time.time() + 5
+        while time.time() < deadline and not self.runner.calls:
+            time.sleep(0.02)
         self.assertEqual(
             self.runner.calls[-1],
             live._compose_argv("exec", "-T", "ollama", "ollama", "pull", "qwen2.5:0.5b"),
@@ -255,6 +258,9 @@ class AdminTests(unittest.TestCase):
             time.sleep(0.02)
         os.environ["WINGMAN_ADMIN_SOCKET"] = str(sock)
         os.environ["WINGMAN_ADMIN_TOKEN_FILE"] = str(self.state / "secrets" / "admin-agent.token")
+        allow = self.state / "admin-allowlist.txt"
+        allow.write_text("127.0.0.1\n::1\n")
+        os.environ["WINGMAN_ADMIN_ALLOWLIST"] = str(allow)
         server = ThreadingHTTPServer(("127.0.0.1", 0), AdminHandler)
         port = server.server_address[1]
         web = threading.Thread(target=server.serve_forever, daemon=True)

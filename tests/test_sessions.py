@@ -530,6 +530,8 @@ class GateRevokeTests(unittest.TestCase):
         self.assertIn("disabled", raw.lower())
         self.assertEqual(len([item for item in self.upstream.seen if item[1] == "/api/v1/auths/signin"]), seen)
         book.enable("staff.user@example.edu", actor="admin@example.edu", reason="Rejoined the department", now=self.moment["now"])
+        # The disabled attempt already used this authenticator step.
+        self.moment["now"] = self.moment["now"] + timedelta(seconds=31)
         status, raw = self._signin("staff.user@example.edu")
         self.assertEqual(status, 200, raw)
 
@@ -540,7 +542,7 @@ class GateRevokeTests(unittest.TestCase):
         status, body, _headers = _call(self.port, "GET", "/api/v1/auths/", None, token)
         self.assertEqual(status, 401, body)
         self.assertIn("idle", body.lower())
-        self.moment["now"] = NOW
+        self.moment["now"] = NOW + timedelta(seconds=31)
         status, raw = self._signin("staff.user@example.edu")
         self.assertEqual(status, 200, raw)
         token = json.loads(raw)["token"]

@@ -52,9 +52,14 @@ rollback_wingman_egress() {
 
 # Remember the chains that are already installed. A failed reinstall must put
 # them back. Deleting them leaves the previous install with no egress rules.
+# A held snapshot is the previous install. The installer refreshes it once,
+# before this run changes PUBLISH or EGRESS. Later calls keep that copy.
 snapshot_wingman_egress() {
   local dir="${WINGMAN_EGRESS_SNAPSHOT_DIR:-/run/wingman-egress-snapshot}"
   local ipt="${WINGMAN_IPTABLES:-iptables}"
+  if [[ -f "${dir}/held" && "${WINGMAN_EGRESS_SNAPSHOT_REFRESH:-}" != "1" ]]; then
+    return 0
+  fi
   rm -rf "${dir}"
   mkdir -p "${dir}"
   if ! "${ipt}" -S WINGMAN-EGRESS >"${dir}/filter.rules" 2>/dev/null; then
@@ -63,7 +68,11 @@ snapshot_wingman_egress() {
   if ! "${ipt}" -t nat -S WINGMAN-EGRESS >"${dir}/nat.rules" 2>/dev/null; then
     : > "${dir}/nat.rules"
   fi
+  if ! "${ipt}" -S WINGMAN-PUBLISH >"${dir}/publish.rules" 2>/dev/null; then
+    : > "${dir}/publish.rules"
+  fi
   "${ipt}" -S DOCKER-USER 2>/dev/null | grep -F -- '-j WINGMAN-EGRESS' >"${dir}/jump.rules" || : > "${dir}/jump.rules"
+  "${ipt}" -S DOCKER-USER 2>/dev/null | grep -F -- '-j WINGMAN-PUBLISH' >"${dir}/publish-jump.rules" || : > "${dir}/publish-jump.rules"
   "${ipt}" -t nat -S PREROUTING 2>/dev/null | grep -F -- '-j WINGMAN-EGRESS' >"${dir}/prerouting.rules" || : > "${dir}/prerouting.rules"
 }
 
@@ -111,6 +120,35 @@ restore_saved_egress() {
       "${ipt}" -t nat -I PREROUTING 1 -p tcp -m addrtype ! --dst-type LOCAL -j WINGMAN-EGRESS || true
     fi
   fi
+  if [[ -s "${dir}/publish.rules" ]]; then
+    "${ipt}" -N WINGMAN-PUBLISH 2>/dev/null || "${ipt}" -F WINGMAN-PUBLISH || true
+    _restore_chain_file "${ipt}" filter "${dir}/publish.rules"
+  elif [[ -f "${dir}/held" && -f "${dir}/publish.rules" ]]; then
+    while "${ipt}" -D DOCKER-USER -j WINGMAN-PUBLISH 2>/dev/null; do
+      :
+    done
+    "${ipt}" -F WINGMAN-PUBLISH 2>/dev/null || true
+    "${ipt}" -X WINGMAN-PUBLISH 2>/dev/null || true
+  fi
+  if [[ -s "${dir}/publish-jump.rules" ]]; then
+    while "${ipt}" -D DOCKER-USER -j WINGMAN-PUBLISH 2>/dev/null; do
+      :
+    done
+    # Published ports are judged before the egress drop.
+    "${ipt}" -I DOCKER-USER 1 -j WINGMAN-PUBLISH || true
+  fi
+}
+
+# Root installs real rules. A unit test points WINGMAN_IPTABLES at a fake
+# binary, which does not change this host, so it may run without root.
+egress_privileged() {
+  if [[ "$(id -u)" -eq 0 ]]; then
+    return 0
+  fi
+  if [[ -n "${WINGMAN_IPTABLES:-}" && "${WINGMAN_IPTABLES}" != "iptables" ]]; then
+    return 0
+  fi
+  return 1
 }
 
 # Filter rules for container egress. Inbound DNAT to a published port arrives
@@ -142,8 +180,19 @@ if [[ "${WINGMAN_EGRESS_LIB:-}" == "1" ]]; then
   return 0
 fi
 
+if [[ "${WINGMAN_EGRESS_RESTORE:-}" == "1" ]]; then
+  if ! egress_privileged; then
+    echo "Egress restore must run as root." >&2
+    exit 1
+  fi
+  rollback_wingman_egress
+  restore_saved_egress
+  echo "Previous container egress rules were restored."
+  exit 0
+fi
+
 if [[ "${WINGMAN_EGRESS_ROLLBACK:-}" == "1" ]]; then
-  if [[ "$(id -u)" -ne 0 ]]; then
+  if ! egress_privileged; then
     echo "Egress rollback must run as root." >&2
     exit 1
   fi
@@ -152,7 +201,7 @@ if [[ "${WINGMAN_EGRESS_ROLLBACK:-}" == "1" ]]; then
   exit 0
 fi
 
-if [[ "$(id -u)" -ne 0 ]]; then
+if ! egress_privileged; then
   echo "Egress rules must be installed as root." >&2
   exit 1
 fi

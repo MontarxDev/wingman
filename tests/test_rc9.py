@@ -245,7 +245,13 @@ class MaintenancePageTests(unittest.TestCase):
         listen = _free_port()
         caddy_text = text.replace("chat-gate:8080", f"127.0.0.1:{closed}")
         caddy_text = caddy_text.replace("admin:8080", f"127.0.0.1:{closed}")
-        caddy_text = caddy_text.replace(":80 {", f":{listen} {{", 1)
+        # The bare :80 site only redirects non-local clients. The maintenance
+        # page is on the localhost site, which is the one that proxies chat.
+        caddy_text = caddy_text.replace(
+            "http://127.0.0.1, http://localhost {",
+            f"http://127.0.0.1:{listen}, http://localhost:{listen} {{",
+            1,
+        )
         root = Path(tempfile.mkdtemp())
         caddyfile = root / "Caddyfile"
         caddyfile.write_text(caddy_text)
@@ -267,6 +273,7 @@ class MaintenancePageTests(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
+            timeout=90,
         )
         self.assertEqual(launched.returncode, 0, launched.stderr[-400:])
         try:

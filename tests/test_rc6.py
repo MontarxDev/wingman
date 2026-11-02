@@ -404,8 +404,8 @@ class RunnerTests(Rc6Tests):
         self.assertIn("internal: true", compose.split("networks:", 1)[1])
         self.assertNotIn("docker.sock", block)
         webui = compose.split("\n  open-webui:\n", 1)[1].split("\n  chat-gate:\n", 1)[0]
-        network = next(line for line in webui.splitlines() if "networks:" in line)
-        self.assertNotIn("sandbox", network)
+        self.assertIn('network_mode: "service:webui-guard"', webui)
+        self.assertNotIn("sandbox", webui)
         host = (ROOT / "scripts" / "host_setup.sh").read_text()
         wrapper = (ROOT / "sandbox" / "iptables-legacy").read_text()
         for name in ("ip_tables", "iptable_filter", "nf_tables"):

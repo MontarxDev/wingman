@@ -166,7 +166,7 @@ class UnitPathTests(unittest.TestCase):
         self.assertIn("ExecStart=/usr/bin/python3 ${proxy}", egress)
         self.assertNotIn("iptables -A WINGMAN-EGRESS -j DROP\n", egress)
         self.assertIn("-i 'br-+' -j DROP", egress)
-        self.assertLess(egress.index("trap on_exit EXIT"), egress.index("-i 'br-+' -j DROP"))
+        self.assertLess(egress.index("trap on_exit EXIT"), egress.rindex("\nwingman_install_egress_filter\n"))
         self.assertLess(egress.index("-i 'br-+' -j DROP"), egress.index("egress_ok=1"))
         self.assertLess(egress.index("-j WINGMAN-EGRESS"), egress.index("-j WINGMAN-PUBLISH"))
 

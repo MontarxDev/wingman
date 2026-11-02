@@ -726,20 +726,63 @@ def install_skillspector(answers: dict, log, run=None) -> bool:
     return True
 
 
+def _previous_install(state: Path) -> bool:
+    """True when an earlier install already wrote its settings."""
+    return (state / "env").is_file() or (state / "answers.json").is_file()
+
+
+def snapshot_previous_egress() -> None:
+    """Save EGRESS and PUBLISH before this run replaces them.
+
+    egress.sh takes its own snapshot later. The held file tells that call to
+    keep this copy, which is the rules the running install is using.
+    """
+    script = ROOT / "scripts" / "egress.sh"
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail\n'
+            'source "$1"\n'
+            'snapshot_wingman_egress\n'
+            'dir="${WINGMAN_EGRESS_SNAPSHOT_DIR:-/run/wingman-egress-snapshot}"\n'
+            'touch "${dir}/held"\n',
+            "bash",
+            str(script),
+        ],
+        env={**os.environ, "WINGMAN_EGRESS_LIB": "1", "WINGMAN_EGRESS_SNAPSHOT_REFRESH": "1"},
+        check=False,
+    )
+
+
+def rollback_failed_egress(previous: bool) -> None:
+    """Put the previous rules back, or remove rules from a failed first install.
+
+    WINGMAN_EGRESS_ROLLBACK only deletes. A reinstall that dies on a later step
+    must restore the saved EGRESS and PUBLISH chains or the old containers can
+    reach the internet.
+    """
+    flag = "WINGMAN_EGRESS_RESTORE" if previous else "WINGMAN_EGRESS_ROLLBACK"
+    subprocess.run(
+        ["bash", str(ROOT / "scripts" / "egress.sh")],
+        env={**os.environ, flag: "1"},
+        check=False,
+    )
+
+
 def apply(raw: dict, log=log_print) -> dict:
     from lib.progress import InstallLog
 
     tracker = log if isinstance(log, InstallLog) else InstallLog(echo=log, path=STATE / "install.log")
     owns = tracker is not log
+    previous = _previous_install(STATE)
+    if previous:
+        snapshot_previous_egress()
     try:
         return _apply(raw, tracker)
     except Exception as exc:
         # A failed install must not leave WINGMAN-EGRESS in default deny.
-        subprocess.run(
-            ["bash", str(ROOT / "scripts" / "egress.sh")],
-            env={**os.environ, "WINGMAN_EGRESS_ROLLBACK": "1"},
-            check=False,
-        )
+        rollback_failed_egress(previous)
         if tracker.failure is None:
             tracker.fail(exc)
         tracker.write_failure()

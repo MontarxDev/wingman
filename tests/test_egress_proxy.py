@@ -1,6 +1,8 @@
 """Hostname egress proxy. CDN addresses are not frozen when the rules are written."""
 
+import json
 import os
+import shlex
 import socket
 import struct
 import subprocess
@@ -9,6 +11,7 @@ import threading
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -304,7 +307,7 @@ ip netns exec "$router" iptables -P FORWARD DROP
 ip netns exec "$router" iptables -N DOCKER-USER
 ip netns exec "$router" iptables -A FORWARD -j DOCKER-USER
 ip netns exec "$router" iptables -A FORWARD -j ACCEPT
-ip netns exec "$router" env WINGMAN_EGRESS_LIB=1 bash -c 'source /workspace/scripts/egress.sh && wingman_install_egress_filter'
+ip netns exec "$router" env WINGMAN_EGRESS_LIB=1 bash -c "source __EGRESS_SH__ && wingman_install_egress_filter"
 ip netns exec "$box" python3 - <<'PY' &
 import socket
 s = socket.socket()
@@ -338,6 +341,7 @@ status=$?
 set -e
 test "$status" -eq 0
 """
+        script = script.replace("__EGRESS_SH__", shlex.quote(str(ROOT / "scripts" / "egress.sh")))
         completed = subprocess.run(["sudo", "-n", "timeout", "20", "bash", "-c", script], text=True, capture_output=True, check=False)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
@@ -380,6 +384,138 @@ test "$status" -eq 0
         text = log.read_text()
         self.assertIn("-A WINGMAN-EGRESS -p tcp --dport 53 -j RETURN", text)
         self.assertIn("-A WINGMAN-EGRESS -s 172.30.80.0/24 -j DROP", text)
+
+    def test_a_later_step_failure_restores_egress_and_publish(self) -> None:
+        """Step 5 dying on a reinstall must put the previous rules back.
+
+        The installer used to call egress.sh with WINGMAN_EGRESS_ROLLBACK=1,
+        which deletes the chains and leaves DOCKER-USER empty.
+        """
+        from lib.setup import apply
+
+        folder = Path(tempfile.mkdtemp())
+        state_dir = folder / "state"
+        state_dir.mkdir()
+        (state_dir / "env").write_text("WEBUI_URL=http://wingman.example\n")
+        rules = folder / "rules.json"
+        log = folder / "log"
+        rules.write_text(
+            json.dumps(
+                {
+                    "filter": {
+                        "DOCKER-USER": [
+                            "-A DOCKER-USER -j WINGMAN-PUBLISH",
+                            "-A DOCKER-USER -j WINGMAN-EGRESS",
+                        ],
+                        "WINGMAN-EGRESS": [
+                            "-A WINGMAN-EGRESS -p tcp --dport 53 -j RETURN",
+                            "-A WINGMAN-EGRESS -s 172.30.80.0/24 -j DROP",
+                        ],
+                        "WINGMAN-PUBLISH": [
+                            "-A WINGMAN-PUBLISH -p tcp -m multiport --dports 80,443 -j DROP",
+                        ],
+                    }
+                }
+            )
+        )
+        iptables = folder / "iptables"
+        iptables.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "log = Path(os.environ['LOG'])\n"
+            "state = Path(os.environ['IPT_STATE'])\n"
+            "args = sys.argv[1:]\n"
+            "with log.open('a') as handle:\n"
+            "    handle.write(' '.join(args) + '\\n')\n"
+            "table = 'filter'\n"
+            "if args[:2] == ['-t', 'nat']:\n"
+            "    table = 'nat'\n"
+            "    args = args[2:]\n"
+            "data = json.loads(state.read_text()) if state.exists() else {}\n"
+            "chains = data.setdefault(table, {})\n"
+            "def save():\n"
+            "    state.write_text(json.dumps(data))\n"
+            "cmd = args[0] if args else ''\n"
+            "if cmd == '-S' and len(args) > 1:\n"
+            "    name = args[1]\n"
+            "    if name not in chains:\n"
+            "        raise SystemExit(1)\n"
+            "    print('-N ' + name)\n"
+            "    for rule in chains[name]:\n"
+            "        print(rule)\n"
+            "    raise SystemExit(0)\n"
+            "if cmd == '-N' and len(args) > 1:\n"
+            "    chains.setdefault(args[1], [])\n"
+            "    save()\n"
+            "    raise SystemExit(0)\n"
+            "if cmd == '-F' and len(args) > 1:\n"
+            "    if args[1] not in chains:\n"
+            "        raise SystemExit(1)\n"
+            "    chains[args[1]] = []\n"
+            "    save()\n"
+            "    raise SystemExit(0)\n"
+            "if cmd == '-X' and len(args) > 1:\n"
+            "    if args[1] not in chains:\n"
+            "        raise SystemExit(1)\n"
+            "    del chains[args[1]]\n"
+            "    save()\n"
+            "    raise SystemExit(0)\n"
+            "if cmd in {'-A', '-C', '-D'} and len(args) > 1:\n"
+            "    rule = '-A ' + ' '.join(args[1:])\n"
+            "    rows = chains.setdefault(args[1], [])\n"
+            "    if cmd == '-A':\n"
+            "        rows.append(rule)\n"
+            "        save()\n"
+            "        raise SystemExit(0)\n"
+            "    if rule in rows:\n"
+            "        if cmd == '-D':\n"
+            "            rows.remove(rule)\n"
+            "            save()\n"
+            "        raise SystemExit(0)\n"
+            "    raise SystemExit(1)\n"
+            "if cmd == '-I' and len(args) > 2:\n"
+            "    body = args[1:]\n"
+            "    if body[1].isdigit():\n"
+            "        body = [body[0]] + body[2:]\n"
+            "    chains.setdefault(args[1], []).insert(0, '-A ' + ' '.join(body))\n"
+            "    save()\n"
+            "    raise SystemExit(0)\n"
+            "raise SystemExit(0)\n"
+        )
+        iptables.chmod(0o755)
+
+        def fail_later(*_args, **_kwargs):
+            live = json.loads(rules.read_text())
+            live["filter"]["WINGMAN-EGRESS"] = []
+            live["filter"]["DOCKER-USER"] = []
+            live["filter"].pop("WINGMAN-PUBLISH", None)
+            rules.write_text(json.dumps(live))
+            raise RuntimeError("step 5 images failed")
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "LOG": str(log),
+                "IPT_STATE": str(rules),
+                "WINGMAN_IPTABLES": str(iptables),
+                "WINGMAN_EGRESS_SNAPSHOT_DIR": str(folder / "snap"),
+            }
+        )
+        import lib.setup as setup
+
+        with patch.dict(os.environ, env, clear=False), patch.object(setup, "STATE", state_dir), patch.object(setup, "_apply", side_effect=fail_later):
+            with self.assertRaises(RuntimeError) as failed:
+                apply({})
+        self.assertIn("step 5", str(failed.exception))
+        restored = json.loads(rules.read_text())["filter"]
+        self.assertIn("-A WINGMAN-EGRESS -s 172.30.80.0/24 -j DROP", restored["WINGMAN-EGRESS"])
+        self.assertIn("-A WINGMAN-PUBLISH -p tcp -m multiport --dports 80,443 -j DROP", restored["WINGMAN-PUBLISH"])
+        jumps = restored["DOCKER-USER"]
+        self.assertTrue(any(rule.endswith("-j WINGMAN-EGRESS") for rule in jumps), jumps)
+        self.assertTrue(any(rule.endswith("-j WINGMAN-PUBLISH") for rule in jumps), jumps)
+        self.assertLess(jumps.index(next(rule for rule in jumps if rule.endswith("-j WINGMAN-PUBLISH"))), jumps.index(next(rule for rule in jumps if rule.endswith("-j WINGMAN-EGRESS"))))
+        self.assertTrue((folder / "snap" / "held").is_file())
 
 
 if __name__ == "__main__":

@@ -167,32 +167,48 @@ class DenylistTests(unittest.TestCase):
         token = "bob-live"
         email = "bob@example.edu"
         SessionBook(sessions).record(token, email, device="Browser", ip="127.0.0.1", now=NOW)
+        (root / "membership.json").write_text(
+            json.dumps({email: {"succeeded_at": NOW.isoformat(), "groups": ["staff"], "directory_state": "ok"}})
+        )
         upstream = socket.socket()
         upstream.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         upstream.bind(("127.0.0.1", 0))
         upstream.listen(4)
+        upstream.settimeout(5)
 
         def serve() -> None:
-            try:
-                connection, _address = upstream.accept()
-            except OSError:
-                return
-            data = b""
-            connection.settimeout(5)
-            try:
-                while b"\r\n\r\n" not in data:
-                    chunk = connection.recv(4096)
-                    if not chunk:
-                        return
-                    data += chunk
-                connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nhello-from-upstream")
-                connection.settimeout(30)
-                while connection.recv(4096):
+            while True:
+                try:
+                    connection, _address = upstream.accept()
+                except OSError:
+                    return
+                data = b""
+                connection.settimeout(5)
+                try:
+                    while b"\r\n\r\n" not in data:
+                        chunk = connection.recv(4096)
+                        if not chunk:
+                            break
+                        data += chunk
+                    if b"Upgrade: websocket" in data:
+                        connection.sendall(
+                            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nhello-from-upstream"
+                        )
+                        connection.settimeout(5)
+                        while connection.recv(4096):
+                            pass
+                    else:
+                        body = b'{"groups":["staff"]}'
+                        connection.sendall(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                            + str(len(body)).encode()
+                            + b"\r\nConnection: close\r\n\r\n"
+                            + body
+                        )
+                except OSError:
                     pass
-            except OSError:
-                pass
-            finally:
-                connection.close()
+                finally:
+                    connection.close()
 
         threading.Thread(target=serve, daemon=True).start()
         gate = Gate(
@@ -222,9 +238,15 @@ class DenylistTests(unittest.TestCase):
                 ).encode()
             )
             opened = b""
-            client.settimeout(5)
+            client.settimeout(1)
+            deadline = time.monotonic() + 5
             while b"hello-from-upstream" not in opened:
-                chunk = client.recv(4096)
+                if time.monotonic() > deadline:
+                    self.fail(f"websocket upgrade did not finish: {opened!r}")
+                try:
+                    chunk = client.recv(4096)
+                except TimeoutError:
+                    continue
                 self.assertTrue(chunk, opened)
                 opened += chunk
             self.assertIn(b" 101 ", opened)
@@ -254,7 +276,9 @@ class DenylistTests(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 5)
         finally:
             client.close()
-            front.shutdown()
+            stopper = threading.Thread(target=front.shutdown, daemon=True)
+            stopper.start()
+            stopper.join(2)
             front.server_close()
             upstream.close()
 
@@ -585,7 +609,16 @@ class RestoreChatTests(unittest.TestCase):
             psql("DELETE FROM chat")
             self.assertNotIn("north-office", psql("SELECT title FROM chat"))
             subprocess.run(docker + ["rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            started = subprocess.run(docker + ["run", "-d", "--name", name, PYTHON_IMAGE, "sleep", "300"], capture_output=True, text=True, check=False)
+            try:
+                started = subprocess.run(
+                    docker + ["run", "-d", "--name", name, PYTHON_IMAGE, "sleep", "300"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=90,
+                )
+            except subprocess.TimeoutExpired:
+                self.skipTest("docker run did not finish")
             self.assertEqual(started.returncode, 0, started.stderr[-400:])
             apply_backup_restore(
                 snapshot="latest",
@@ -647,12 +680,16 @@ class SkillImageTests(unittest.TestCase):
         binary = folder / "skillspector"
         binary.write_text("#!/usr/bin/python3\nprint('ran')\n")
         binary.chmod(0o755)
-        host = subprocess.run(
-            docker + ["run", "--rm", "-v", f"{binary}:/tmp/skillspector:ro", PYTHON_IMAGE, "sh", "-c", "/tmp/skillspector"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            host = subprocess.run(
+                docker + ["run", "--rm", "-v", f"{binary}:/tmp/skillspector:ro", PYTHON_IMAGE, "sh", "-c", "/tmp/skillspector"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=90,
+            )
+        except subprocess.TimeoutExpired:
+            self.skipTest("docker run did not finish")
         self.assertNotEqual(host.returncode, 0)
         self.assertIn("not found", (host.stdout + host.stderr).lower())
         tag = f"wingman-skillspector:rc8shebang-{os.getpid()}"

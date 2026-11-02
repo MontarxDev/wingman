@@ -250,8 +250,16 @@ class BackupTests(unittest.TestCase):
         os.environ["PATH"] = str(bindir) + os.pathsep + previous
         try:
             agent, session = _agent(root, runner, execute=True)
-            with self.assertRaises(AgentError):
-                agent.dispatch("backups.run", {}, session)
+            started = agent.dispatch("backups.run", {}, session)
+            self.assertEqual(started["state"], "running")
+            deadline = time.time() + 5
+            payload = {}
+            while time.time() < deadline:
+                payload = agent.dispatch("jobs.get", {"id": started["job_id"]}, session)
+                if payload.get("state") in {"done", "error"}:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(payload.get("state"), "error")
             with self.assertRaises(AgentError):
                 agent.backups_restore({"snapshot": "latest", "confirm": "RESTORE"}, "admin@example.edu")
         finally:

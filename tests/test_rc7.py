@@ -46,10 +46,13 @@ def _ci() -> bool:
 
 
 def _docker() -> list[str] | None:
-    if subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        return ["docker"]
-    if subprocess.run(["sudo", "-n", "docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        return ["sudo", "docker"]
+    for argv in (["docker", "info"], ["sudo", "-n", "docker", "info"]):
+        try:
+            completed = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if completed.returncode == 0:
+            return argv[:-1]
     return None
 
 
@@ -257,6 +260,8 @@ class ForceSignOutTests(unittest.TestCase):
             admin_email=email,
             sessions_path=sessions,
         )
+        moment = {"now": datetime.now(timezone.utc)}
+        gate.clock = lambda: moment["now"]
         front = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler())
         threading.Thread(target=front.serve_forever, daemon=True).start()
         port = front.server_address[1]
@@ -274,7 +279,7 @@ class ForceSignOutTests(unittest.TestCase):
                 return exc.code, exc.read()
 
         try:
-            code = totp_code(secret, int(time.time()))
+            code = totp_code(secret, int(moment["now"].timestamp()))
             status, raw = request(
                 "POST",
                 "/api/v1/auths/signin",
@@ -306,7 +311,8 @@ class ForceSignOutTests(unittest.TestCase):
             self.assertLess(elapsed, 5)
             self.assertEqual(status, 401)
             self.assertIn(REVOKED_SESSION, raw.decode())
-            fresh = totp_code(secret, int(time.time()))
+            moment["now"] = moment["now"] + timedelta(seconds=60)
+            fresh = totp_code(secret, int(moment["now"].timestamp()))
             status, raw = request(
                 "POST",
                 "/api/v1/auths/signin",
@@ -464,6 +470,7 @@ class RestoreButtonTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=90,
             )
             self.assertEqual(started.returncode, 0, started.stderr[-400:])
             before = subprocess.check_output(docker + ["inspect", "-f", "{{.State.StartedAt}}", name], text=True).strip()
@@ -818,6 +825,9 @@ class ProxyTests(unittest.TestCase):
         from lib.sessions import SessionBook
 
         SessionBook(sessions).record("socket-token", "ada@example.edu", device="Browser", ip="127.0.0.1", now=NOW)
+        (root / "membership.json").write_text(
+            json.dumps({"ada@example.edu": {"succeeded_at": NOW.isoformat(), "groups": ["staff"], "directory_state": "ok"}})
+        )
         gate = Gate(
             upstream=f"http://127.0.0.1:{upstream.getsockname()[1]}",
             policy_path=root / "access.yaml",
@@ -845,9 +855,15 @@ class ProxyTests(unittest.TestCase):
                 ).encode()
             )
             data = b""
-            client.settimeout(5)
+            client.settimeout(1)
+            deadline = time.monotonic() + 5
             while b"hello-from-upstream" not in data:
-                chunk = client.recv(4096)
+                if time.monotonic() > deadline:
+                    self.fail(f"websocket upgrade did not finish: {data!r}")
+                try:
+                    chunk = client.recv(4096)
+                except TimeoutError:
+                    continue
                 if not chunk:
                     break
                 data += chunk
@@ -1364,13 +1380,19 @@ def _wait_exec(docker: list[str], name: str, timeout: int) -> str:
     deadline = time.time() + timeout
     last = ""
     while time.time() < deadline:
-        completed = subprocess.run(
-            docker + ["exec", "-i", name, "python3", "-"],
-            input=source,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            completed = subprocess.run(
+                docker + ["exec", "-i", name, "python3", "-"],
+                input=source,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=8,
+            )
+        except subprocess.TimeoutExpired:
+            last = "docker exec timed out"
+            time.sleep(1)
+            continue
         last = completed.stdout + completed.stderr
         if completed.returncode == 0 and "200" in completed.stdout:
             return completed.stdout
