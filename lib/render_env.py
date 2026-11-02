@@ -564,9 +564,9 @@ def render_caddy(env: dict[str, str]) -> str:
     local_https = f"""https://127.0.0.1, https://localhost {{
 {security}{local_tls}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
 """
-    servers = """
+    # default_sni is a global option. Caddy 2.11 rejects it inside servers {}.
+    global_options = """	default_sni localhost
 	servers {
-		default_sni localhost
 		max_header_size 16kb
 		protocols h1 h2
 	}
@@ -576,7 +576,7 @@ def render_caddy(env: dict[str, str]) -> str:
         return f"""{{
 	email {email}
 	admin off
-{servers}}}
+{global_options}}}
 
 {domain} {{
 {security}{tls}	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -586,7 +586,7 @@ def render_caddy(env: dict[str, str]) -> str:
 {local_https}"""
     return f"""{{
 	admin off
-{servers}}}
+{global_options}}}
 
 http://:80 {{
 {routes}}}

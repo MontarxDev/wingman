@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.copilot import analyze, fresh_install_policy, load_policy, save_policy
 from lib.render_env import ADMIN_CSP, MAINTENANCE_HTML, render_caddy
 from lib.setup import _write_access_policy, replace_built_services
-from tests.test_rc7 import CADDY_IMAGE, NOW, _docker, _free_port, _require
+from tests.test_rc7 import CADDY_IMAGE, NOW, _caddy_cert_mounts, _docker, _free_port, _require
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -261,6 +261,7 @@ class MaintenancePageTests(unittest.TestCase):
                 "host",
                 "-v",
                 f"{caddyfile}:/etc/caddy/Caddyfile:ro",
+                *_caddy_cert_mounts(root),
                 CADDY_IMAGE,
             ],
             capture_output=True,

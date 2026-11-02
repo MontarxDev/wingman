@@ -53,6 +53,40 @@ def _docker() -> list[str] | None:
     return None
 
 
+def _caddy_cert_mounts(folder: Path) -> list[str]:
+    """The rendered Caddyfile loads these files before it serves."""
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(folder / "localhost.key"),
+            "-out",
+            str(folder / "localhost.crt"),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    crt = folder / "localhost.crt"
+    key = folder / "localhost.key"
+    return [
+        "-v",
+        f"{crt}:/etc/caddy/localhost.crt:ro",
+        "-v",
+        f"{key}:/etc/caddy/localhost.key:ro",
+    ]
+
+
 def _require(test: unittest.TestCase, ok: bool, message: str) -> None:
     if ok:
         return
@@ -911,6 +945,7 @@ class RealChatTests(unittest.TestCase):
                 "host",
                 "-v",
                 f"{caddyfile}:/etc/caddy/Caddyfile:ro",
+                *_caddy_cert_mounts(root),
                 CADDY_IMAGE,
             ],
             capture_output=True,
