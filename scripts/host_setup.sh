@@ -200,7 +200,50 @@ wingman_apply_firewall_rules() {
     ufw allow from 192.168.0.0/16 to any port 443 proto tcp
   fi
   ufw --force enable
+  wingman_publish_rules "${tls_source}"
   echo "Firewall allows SSH, HTTP, and HTTPS. Wizard port ${setup_port} stays on localhost."
+}
+
+# Docker publishes 80 and 443 on the host before ufw sees the packet.
+# When the certificate is not a public ACME cert, drop those ports from
+# anywhere except private networks. ACME stays reachable so issuance works.
+wingman_publish_rules() {
+  local tls_source="${1:-${WINGMAN_TLS_SOURCE:-acme}}"
+  local ipt net
+  for ipt in iptables ip6tables; do
+    if ! command -v "${ipt}" >/dev/null 2>&1; then
+      continue
+    fi
+    while "${ipt}" -D DOCKER-USER -j WINGMAN-PUBLISH 2>/dev/null; do
+      :
+    done
+    "${ipt}" -F WINGMAN-PUBLISH 2>/dev/null || true
+    "${ipt}" -X WINGMAN-PUBLISH 2>/dev/null || true
+    if [[ "${tls_source}" == "acme" ]]; then
+      continue
+    fi
+    "${ipt}" -N WINGMAN-PUBLISH
+    "${ipt}" -A WINGMAN-PUBLISH -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+    if [[ "${ipt}" == "iptables" ]]; then
+      for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.0/8; do
+        "${ipt}" -A WINGMAN-PUBLISH -s "${net}" -p tcp -m multiport --dports 80,443 -j RETURN
+      done
+    else
+      for net in fc00::/7 fe80::/10 ::1/128; do
+        "${ipt}" -A WINGMAN-PUBLISH -s "${net}" -p tcp -m multiport --dports 80,443 -j RETURN || true
+      done
+    fi
+    "${ipt}" -A WINGMAN-PUBLISH -p tcp -m multiport --dports 80,443 -j DROP
+    "${ipt}" -A WINGMAN-PUBLISH -j RETURN
+    if "${ipt}" -S DOCKER-USER >/dev/null 2>&1 || "${ipt}" -N DOCKER-USER 2>/dev/null; then
+      "${ipt}" -C DOCKER-USER -j WINGMAN-PUBLISH 2>/dev/null || "${ipt}" -I DOCKER-USER 1 -j WINGMAN-PUBLISH
+    fi
+  done
+  if [[ "${tls_source}" == "acme" ]]; then
+    echo "Published HTTP and HTTPS stay open for certificate issuance."
+  else
+    echo "Published HTTP and HTTPS are limited to private networks."
+  fi
 }
 
 wingman_apply_accounts() {
@@ -215,6 +258,17 @@ wingman_apply_accounts() {
   chmod 750 /etc/wingman
   install -d -m 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/secrets/totp /etc/wingman/runtime
   chmod 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/runtime
+  if [[ ! -s /etc/wingman/runtime/admin-allowlist.txt ]]; then
+    cat > /etc/wingman/runtime/admin-allowlist.txt <<'EOF'
+# Private networks and this server. An empty file denies the admin console.
+127.0.0.1
+::1
+10.0.0.0/8
+172.16.0.0/12
+192.168.0.0/16
+EOF
+    chmod 644 /etc/wingman/runtime/admin-allowlist.txt
+  fi
   if [[ ! -s /etc/wingman/secrets/admin-agent.token ]]; then
     ( umask 077; openssl rand -hex 32 > /etc/wingman/secrets/admin-agent.token )
   fi

@@ -1128,7 +1128,69 @@ with urllib.request.urlopen(request, timeout=180) as response:
 """
 
 
-def _probe(env: dict, url: str, body: dict, *, signin: bool = False) -> dict:
+def capability_targets(engine: str) -> dict[str, str]:
+    """URLs that resolve from the guard network, which open-webui shares.
+
+    `ollama` is only on the private network, so a probe inside open-webui
+    fails with a temporary name-resolution error. The proxy is on webui_origin.
+    Open WebUI itself listens on 127.0.0.1:8090. Port 8080 is the guard.
+    """
+    runtime = "vllm" if (engine or "ollama") in {"vllm", "both"} else "ollama"
+    if runtime == "vllm":
+        model = "http://vllm:8000/v1/chat/completions"
+        model_health = "http://vllm:8000/health"
+    else:
+        model = "http://ollama-proxy:11434/api/chat"
+        model_health = "http://ollama-proxy:11434/api/tags"
+    return {
+        "service": "webui-guard",
+        "tool": "http://127.0.0.1:8090/api/chat/completions",
+        "model": model,
+        "tool_health": "http://127.0.0.1:8090/health",
+        "model_health": model_health,
+    }
+
+
+def _wait_capability(env: dict, log, attempts: int = 40) -> bool:
+    import time
+
+    targets = capability_targets(env.get("WINGMAN_ENGINE", "ollama"))
+    script = (
+        "import sys, urllib.request\n"
+        "for url in sys.argv[1:]:\n"
+        "    with urllib.request.urlopen(url, timeout=4) as response:\n"
+        "        if response.status != 200:\n"
+        "            raise SystemExit(1)\n"
+    )
+    for attempt in range(attempts):
+        command = [
+            "docker",
+            "compose",
+            "--progress",
+            "quiet",
+            "--env-file",
+            str(STATE / "env"),
+            "-f",
+            str(COMPOSE),
+            "exec",
+            "-T",
+            targets["service"],
+            "python3",
+            "-c",
+            script,
+            targets["tool_health"],
+            targets["model_health"],
+        ]
+        completed = subprocess.run(command, cwd=ROOT / "compose", capture_output=True, timeout=30, check=False)
+        if completed.returncode == 0:
+            return True
+        if attempt % 4 == 0:
+            log("Waiting for the chat service and the model runtime.")
+        time.sleep(3)
+    return False
+
+
+def _probe(env: dict, url: str, body: dict, *, signin: bool = False, service: str = "webui-guard") -> dict:
     command = [
         "docker",
         "compose",
@@ -1148,7 +1210,11 @@ def _probe(env: dict, url: str, body: dict, *, signin: bool = False) -> dict:
         "WINGMAN_PROBE_KEY=" + (env.get("VLLM_API_KEY") or "localdesk"),
         "-e",
         "WINGMAN_PROBE_SIGNIN=" + ("1" if signin else "0"),
-        "open-webui",
+        "-e",
+        "WEBUI_ADMIN_EMAIL=" + (env.get("WEBUI_ADMIN_EMAIL") or ""),
+        "-e",
+        "WEBUI_ADMIN_PASSWORD=" + (env.get("WEBUI_ADMIN_PASSWORD") or ""),
+        service,
         "python3",
         "-c",
         _PROBE,
@@ -1181,7 +1247,7 @@ def _wait_vllm(env: dict, log, attempts: int = 120) -> None:
             "-T",
             "-e",
             "WINGMAN_PROBE_URL=http://vllm:8000/health",
-            "open-webui",
+            "webui-guard",
             "python3",
             "-c",
             script,
@@ -1199,7 +1265,10 @@ def _capability_check(env: dict, log) -> None:
     engine = env.get("WINGMAN_ENGINE", "ollama")
     runtime = "vllm" if engine in {"vllm", "both"} else "ollama"
     model = env.get("WINGMAN_MODEL") or env.get("WINGMAN_OLLAMA_MODEL")
-    url = "http://vllm:8000/v1/chat/completions" if runtime == "vllm" else "http://ollama:11434/api/chat"
+    targets = capability_targets(engine)
+    if not _wait_capability(env, log):
+        log("Warning: the chat service was not ready, so the capability check was skipped.")
+        return
     log("Running a short capability check: native tool call, JSON, a markdown report, and a cited answer.")
 
     def chat(kind: str) -> dict:
@@ -1207,11 +1276,12 @@ def _capability_check(env: dict, log) -> None:
             # Open WebUI native function-calling mode. The Ollama proxy turns thinking off when tools are present.
             return _probe(
                 env,
-                "http://127.0.0.1:8080/api/chat/completions",
+                targets["tool"],
                 probe_body(kind, model, "webui"),
                 signin=True,
+                service=targets["service"],
             )
-        return _probe(env, url, probe_body(kind, model, runtime))
+        return _probe(env, targets["model"], probe_body(kind, model, runtime), service=targets["service"])
 
     try:
         results = run_capability_suite(chat)

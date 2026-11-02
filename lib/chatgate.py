@@ -152,6 +152,38 @@ def _oauth_callback(target: str) -> bool:
     return len(parts) == 4 and parts[0] == "" and parts[1] == "oauth" and parts[2] and parts[3] == "callback"
 
 
+class _LiveStream:
+    """Upstream event stream. The caller writes each chunk as it arrives."""
+
+    def __init__(self, status: int, headers: list, response, connection) -> None:
+        self.status = status
+        self.headers = headers
+        self._response = response
+        self._connection = connection
+        self.on_close = None
+        self._closed = False
+
+    def read(self, size: int = 512) -> bytes:
+        # read1 returns bytes already received. read(n) can wait until n
+        # bytes arrive, which would hold the first token for the rest.
+        read1 = getattr(self._response, "read1", None)
+        if read1 is not None:
+            return read1(size)
+        return self._response.read(size)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._connection.close()
+        finally:
+            done = self.on_close
+            self.on_close = None
+            if done:
+                done()
+
+
 class Gate:
     def __init__(
         self,
@@ -255,10 +287,36 @@ class Gate:
                 # Upstream responses are already decoded. Forwarding
                 # Transfer-Encoding: chunked makes the browser read the
                 # event stream as chunk sizes, so the model reply never appears.
+                # A live event stream is written as the bytes arrive, with no
+                # Content-Length, so the first token is not held for the last.
+                streaming = isinstance(raw, _LiveStream)
                 for key, value in headers:
                     if key.lower() in {"transfer-encoding", "content-length"}:
                         continue
                     self.send_header(key, value)
+                if streaming:
+                    self.send_header("Cache-Control", "no-cache, no-transform")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.close_connection = True
+                    try:
+                        import socket
+
+                        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    except OSError:
+                        pass
+                    self.end_headers()
+                    try:
+                        while True:
+                            chunk = raw.read(512)
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        self.close_connection = True
+                    finally:
+                        raw.close()
+                    return
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
@@ -404,8 +462,13 @@ class Gate:
             outbound = self._chat_request(body, user, model=str(ticket.get("model") or ""))
         try:
             status, response_headers, raw = self._proxy(method, path, headers, outbound, token=self._bearer(headers))
-        finally:
+        except Exception:
             self._end_model_turn(ticket)
+            raise
+        if isinstance(raw, _LiveStream):
+            raw.on_close = lambda: self._end_model_turn(ticket)
+            return status, response_headers, raw
+        self._end_model_turn(ticket)
         if status >= 400 or not raw:
             return status, response_headers, raw
         if not self._content_path(target):
@@ -1240,9 +1303,19 @@ class Gate:
         # opening connection. Try again before telling the browser it failed.
         for attempt in range(3):
             connection = HTTPConnection(parts.hostname, parts.port or 80, timeout=60)
+            live = None
             try:
                 connection.request(method, path, body=body or None, headers=outbound)
                 response = connection.getresponse()
+                content_type = (response.getheader("Content-Type") or "").lower()
+                if "text/event-stream" in content_type:
+                    try:
+                        connection.sock.settimeout(300)
+                    except (OSError, AttributeError):
+                        pass
+                    response_headers = [(key, value) for key, value in response.getheaders()]
+                    live = _LiveStream(response.status, response_headers, response, connection)
+                    return response.status, response_headers, live
                 raw = response.read()
                 response_headers = [(key, value) for key, value in response.getheaders()]
                 if response.status in {502, 503, 504} and retry_status and attempt < 2:
@@ -1250,12 +1323,15 @@ class Gate:
                     continue
                 return response.status, response_headers, raw
             except OSError:
-                if attempt < 2:
+                if live is not None:
+                    live.close()
+                if attempt < 2 and live is None:
                     time.sleep(0.05 * (attempt + 1))
                     continue
                 return 502, [("Content-Type", "application/json")], json.dumps({"detail": "The chat service did not answer."}).encode()
             finally:
-                connection.close()
+                if live is None:
+                    connection.close()
         return 502, [("Content-Type", "application/json")], json.dumps({"detail": "The chat service did not answer."}).encode()
 
     def _json(self, status: int, payload: dict):

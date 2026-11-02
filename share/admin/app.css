@@ -177,6 +177,7 @@ button {
 html[data-theme="dark"] button { color: #241c14; }
 html[data-theme="dark"] .sidebar nav button,
 html[data-theme="dark"] #theme-toggle { color: var(--nav-ink); }
+#nav-toggle { display: none; }
 button.secondary, #logout, #nav-toggle {
   background: var(--card);
   color: var(--ink);
@@ -199,10 +200,16 @@ html[data-theme="dark"] #nav-toggle {
   clip: rect(0, 0, 0, 0);
   border: 0;
 }
-@media (max-width: 860px) {
-  .sidebar { display: none; }
-  .sidebar.open { display: block; }
+.help-panel {
+  border: 1px solid var(--line);
+  border-left: 4px solid #b07a4a;
+  background: var(--card);
+  padding: 0.8rem 1rem;
+  margin: 0 0 1rem;
 }
+.help-panel h2 { font-size: 1.05rem; margin: 0 0 0.35rem; }
+.help-panel h3 { font-size: 0.85rem; margin: 0.6rem 0 0.2rem; }
+.login-mark { width: 48px; height: 48px; display: block; margin-bottom: 0.7rem; }
 .brand img, #login-logo { max-height: 36px; max-width: 160px; vertical-align: middle; }
 button.danger { background: var(--bad); border-color: var(--bad); color: white; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -274,10 +281,20 @@ dialog::backdrop { background: rgba(28, 22, 16, 0.55); }
 }
 #login h1 { font-size: 2.1rem; }
 @media (max-width: 860px) {
+  #nav-toggle { display: inline-block; }
   .frame { flex-direction: column; }
-  .sidebar { width: auto; border-right: 0; border-bottom: 4px solid #b07a4a; }
-  .sidebar nav { flex-direction: row; flex-wrap: wrap; }
-  .nav-label { width: 100%; }
+  .sidebar {
+    display: none;
+    position: fixed;
+    z-index: 20;
+    inset: 0 auto 0 0;
+    width: min(18rem, 86vw);
+    border-right: 0;
+    border-bottom: 0;
+    overflow: auto;
+  }
+  .sidebar.open { display: block; }
+  .sidebar nav { flex-direction: column; }
   #theme-toggle { margin-top: 0.4rem; }
   .row, .filters { grid-template-columns: 1fr; }
   .topbar { flex-direction: column; align-items: flex-start; }

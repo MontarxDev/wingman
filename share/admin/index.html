@@ -12,6 +12,10 @@
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <section id="login">
+    <svg id="login-mark" class="login-mark" viewBox="0 0 48 48" role="img" aria-label="Wingman">
+      <rect width="48" height="48" rx="4" fill="#243028"></rect>
+      <path d="M10 34 L18 14 L24 26 L30 14 L38 34" fill="none" stroke="#f6f1e7" stroke-width="3"></path>
+    </svg>
     <img id="login-logo" alt="" hidden>
     <h1 id="login-title">Wingman admin</h1>
     <p id="login-message" class="lede" hidden></p>
@@ -79,6 +83,10 @@
     <main class="shell" id="main">
       <p id="page-state" class="page-state" role="status" hidden></p>
       <p id="status" class="banner" role="status" hidden></p>
+      <aside id="help-panel" class="help-panel" hidden>
+        <h2 id="help-title">This setting</h2>
+        <div id="help-body"></div>
+      </aside>
 
       <section id="page-overview" data-page-panel="overview">
         <h2 data-help="overview">Overview</h2>
@@ -345,7 +353,7 @@
         <div class="actions"><button type="button" id="engine-set">Use this engine</button></div>
         <div class="actions">
           <button type="button" id="model-recommend" class="secondary" data-help="model-recommend">Recommend a model</button>
-          <button type="button" id="model-test" class="secondary" data-help="model-test">Record a capability test</button>
+          <button type="button" id="model-test" class="secondary" data-help="model-test">Run a capability test</button>
         </div>
         <pre id="model-report" hidden></pre>
         <label for="model-name">Catalog model</label>
@@ -678,7 +686,6 @@
   <dialog id="confirm">
     <h2 id="confirm-title">Confirm</h2>
     <p id="confirm-text"></p>
-    <p>Use the authenticator code in the top bar. A sensitive action is refused without a current code.</p>
     <label for="confirm-input">Type it here</label>
     <input id="confirm-input" type="text" autocomplete="off">
     <label for="confirm-totp">Authenticator code</label>

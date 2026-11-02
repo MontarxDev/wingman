@@ -477,7 +477,7 @@ def _load_answers() -> dict:
 
 def _run_tui() -> dict:
     from lib.models import detect_hardware
-    from lib.tui import build_installer, run_installer
+    from lib.tui import RawTerminalError, build_installer, run_installer
 
     tty = _tty()
     if tty is None:
@@ -491,7 +491,12 @@ def _run_tui() -> dict:
             existing = {}
     installer = build_installer(detect_hardware(), existing=existing if isinstance(existing, dict) else {})
     print("Wingman setup. One question at a time. Up and down choose. Left goes back. Right goes on.")
-    return run_installer(installer, input_stream=tty, output_stream=tty)
+    try:
+        return run_installer(installer, input_stream=tty, output_stream=tty)
+    except RawTerminalError:
+        tty.write("\r\nThe full-screen setup needs the terminal in the foreground. Continuing with one question at a time.\r\n")
+        tty.flush()
+        return prompt_answers()
 
 
 def cmd_tui(_args) -> None:

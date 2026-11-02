@@ -488,9 +488,13 @@ def render_caddy(env: dict[str, str]) -> str:
 		reverse_proxy admin:8080
 	}}
 """
+    # 100ms, not -1. Caddy's -1 flush interval holds a normal response until it
+    # ends, which makes time_starttransfer equal time_total for chat tokens.
     chat_proxy = f"""	handle {{
 		header >Content-Security-Policy "{CHAT_CSP}"
-		reverse_proxy chat-gate:8080
+		reverse_proxy chat-gate:8080 {{
+			flush_interval 100ms
+		}}
 	}}
 """
     # chat-gate is stopped while a backup is restored, so this page cannot come from the gate.

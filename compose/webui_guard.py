@@ -91,6 +91,11 @@ def serve(listen: str, upstream: str, secret: str) -> None:
 
 
 def _relay(left: socket.socket, right: socket.socket) -> None:
+    for sock in (left, right):
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
     pair = [left, right]
     while True:
         readable, _, _ = __import__("select").select(pair, [], [], 60)

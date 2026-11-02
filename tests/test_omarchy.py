@@ -45,6 +45,40 @@ class TtyTests(unittest.TestCase):
         tty.write("ok")
         self.assertEqual(tty.read(1), "")
 
+    def test_raw_mode_error_falls_back_to_plain_prompts(self):
+        from lib.models import Hardware
+        from lib.tui import RawTerminalError, run_installer
+
+        class Stream:
+            def fileno(self):
+                return 0
+
+            def read(self, size=-1):
+                return ""
+
+            def write(self, text):
+                return len(text)
+
+            def flush(self):
+                return None
+
+        with mock.patch("termios.tcgetattr", side_effect=OSError(5, "Input/output error")):
+            with self.assertRaises(RawTerminalError):
+                run_installer(None, input_stream=Stream(), output_stream=Stream())
+
+        from lib import cli
+
+        fake = mock.Mock()
+        with mock.patch.object(cli, "_tty", return_value=fake), mock.patch(
+            "lib.models.detect_hardware",
+            return_value=Hardware(ram_gb=8, cpu_cores=4, disk_free_gb=40, gpus=()),
+        ), mock.patch("lib.tui.build_installer", return_value=object()), mock.patch(
+            "lib.tui.run_installer", side_effect=RawTerminalError("errno 5")
+        ), mock.patch.object(cli, "prompt_answers", return_value={"fallback": True}) as prompts:
+            self.assertEqual(cli._run_tui(), {"fallback": True})
+        prompts.assert_called_once()
+        fake.write.assert_called()
+
 
 class BcryptTests(unittest.TestCase):
     def test_hash_is_bcrypt_without_the_crypt_module(self):

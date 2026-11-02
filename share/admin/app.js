@@ -45,24 +45,37 @@ function call(command, args) {
   return api("/admin/api/call", { command: command, args: body });
 }
 
+function fillHelp(id) {
+  const row = HELP.get(id);
+  const panel = document.getElementById("help-panel");
+  const body = document.getElementById("help-body");
+  const title = document.getElementById("help-title");
+  if (!row || !panel || !body || !title) return;
+  title.textContent = row.title || "This setting";
+  clear(body);
+  if (row.what) body.appendChild(el("p", row.what));
+  if (row.recommended) body.appendChild(el("p", "Recommended for most.", "badge"));
+  if (row.pros && row.pros.length) {
+    body.appendChild(el("h3", "Pros"));
+    const pros = el("ul");
+    row.pros.forEach(function (line) { pros.appendChild(el("li", line)); });
+    body.appendChild(pros);
+  }
+  if (row.cons && row.cons.length) {
+    body.appendChild(el("h3", "Cons"));
+    const cons = el("ul");
+    row.cons.forEach(function (line) { cons.appendChild(el("li", line)); });
+    body.appendChild(cons);
+  }
+  panel.hidden = false;
+}
+
 function attachHelp(node) {
-  const row = HELP.get(node.getAttribute("data-help"));
-  if (!row) return;
-  const anchor = node.closest("label") || node;
-  if (anchor.nextElementSibling && anchor.nextElementSibling.classList.contains("help")) return;
-  const details = el("details", null, "help");
-  details.appendChild(el("summary", "What this does and the trade-offs"));
-  if (row.what) details.appendChild(el("p", row.what));
-  if (row.recommended) details.appendChild(el("p", "Recommended for most.", "badge"));
-  details.appendChild(el("h3", "Pros"));
-  const pros = el("ul");
-  row.pros.forEach(function (line) { pros.appendChild(el("li", line)); });
-  details.appendChild(pros);
-  details.appendChild(el("h3", "Cons"));
-  const cons = el("ul");
-  row.cons.forEach(function (line) { cons.appendChild(el("li", line)); });
-  details.appendChild(cons);
-  anchor.insertAdjacentElement("afterend", details);
+  if (!node || node.dataset.helpBound) return;
+  node.dataset.helpBound = "1";
+  function show() { fillHelp(node.getAttribute("data-help")); }
+  node.addEventListener("focus", show);
+  node.addEventListener("click", show);
 }
 
 function mountHelp() {
@@ -101,10 +114,38 @@ function failedResult(result) {
   return "";
 }
 
+function settle(result) {
+  let current = result;
+  let waits = 0;
+  function step() {
+    if (!current || !current.job_id || current.state !== "running" || waits >= 450) {
+      if (current && current.state === "running") {
+        return Promise.resolve({ ok: false, error: "That is still running. Check again in a minute." });
+      }
+      if (current && current.state === "done") {
+        return Promise.resolve(current.result && typeof current.result === "object" ? current.result : current);
+      }
+      if (current && current.state === "error") {
+        return Promise.resolve({ ok: false, error: current.error || "That did not finish." });
+      }
+      return Promise.resolve(current);
+    }
+    waits += 1;
+    showStatus("Working on the server.", "ok");
+    return new Promise(function (resolve) { setTimeout(resolve, 2000); }).then(function () {
+      return call("jobs.get", { id: current.job_id });
+    }).then(function (next) {
+      current = next;
+      return step();
+    });
+  }
+  return step();
+}
+
 async function confirmed(phrase, text, action) {
   const accepted = await askConfirm(phrase, text);
   if (!accepted) return null;
-  const result = await action();
+  const result = await settle(await action());
   const problem = failedResult(result);
   showStatus(problem || "Done.", problem ? "bad" : "ok");
   return result;
@@ -994,11 +1035,17 @@ function renderLibrary(result) {
   node.appendChild(table);
 }
 
-document.getElementById("confirm-input").addEventListener("input", function (event) {
-  document.getElementById("confirm-ok").disabled = event.target.value !== confirmPhrase;
-});
+function confirmReady() {
+  const phrase = document.getElementById("confirm-input").value === confirmPhrase;
+  const code = (document.getElementById("confirm-totp").value || "").replace(/\s/g, "");
+  document.getElementById("confirm-ok").disabled = !(phrase && /^\d{6,8}$/.test(code));
+}
+
+document.getElementById("confirm-input").addEventListener("input", confirmReady);
+document.getElementById("confirm-totp").addEventListener("input", confirmReady);
 document.getElementById("confirm-ok").addEventListener("click", function () {
-  if (document.getElementById("confirm-input").value === confirmPhrase) finishConfirm(true);
+  const code = (document.getElementById("confirm-totp").value || "").replace(/\s/g, "");
+  if (document.getElementById("confirm-input").value === confirmPhrase && /^\d{6,8}$/.test(code)) finishConfirm(true);
 });
 document.getElementById("confirm-cancel").addEventListener("click", function () { finishConfirm(false); });
 document.getElementById("confirm").addEventListener("cancel", function (event) {
@@ -1061,11 +1108,14 @@ function applyBrand(view) {
   ["login-logo", "nav-logo"].forEach(function (id) {
     const img = document.getElementById(id);
     if (!img) return;
+    const mark = document.getElementById("login-mark");
     if (!logoUrl) {
       img.hidden = true;
       img.removeAttribute("src");
+      if (mark && id === "login-logo") mark.hidden = false;
       return;
     }
+    if (mark && id === "login-logo") mark.hidden = true;
     img.hidden = false;
     img.alt = view.organization_name || name;
     img.src = logoUrl;
@@ -1365,9 +1415,10 @@ document.getElementById("updates-apply").addEventListener("click", function () {
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("backups-run").addEventListener("click", function () {
-  call("backups.run").then(function (result) {
-    if (!result.ran) {
-      showStatus(result.note || "The backup did not run.", "bad");
+  call("backups.run").then(settle).then(function (result) {
+    const problem = failedResult(result);
+    if (problem || !result || result.ran === false) {
+      showStatus(problem || (result && result.note) || "The backup did not run.", "bad");
       return null;
     }
     showStatus("Backup finished.", "ok");
@@ -1377,12 +1428,7 @@ document.getElementById("backups-run").addEventListener("click", function () {
 document.getElementById("backups-restore").addEventListener("click", function () {
   const snapshot = document.getElementById("snapshot").value.trim();
   confirmed("RESTORE", "This stops the assistant, replaces the database and files from snapshot " + snapshot + ", and starts the assistant again. Type RESTORE.", function () {
-    return call("backups.restore", { snapshot: snapshot, confirm: "RESTORE" }).then(function (result) {
-      if (!result.ran) {
-        throw new Error(result.note || "The restore did not run.");
-      }
-      return result;
-    });
+    return call("backups.restore", { snapshot: snapshot, confirm: "RESTORE" });
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("alerts-save").addEventListener("click", function () {

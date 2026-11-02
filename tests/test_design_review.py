@@ -67,6 +67,48 @@ class AdminSurfaceTests(unittest.TestCase):
         self.assertIn("Saved office", script)
         self.assertIn(".sidebar.open", css)
         self.assertIn("html[data-theme=\"dark\"] button.secondary", css)
+        self.assertIn('id="help-panel"', html)
+        self.assertIn("function settle", script)
+        self.assertIn('call("jobs.get"', script)
+        self.assertIn("Run a capability test", html)
+        self.assertNotIn("Record a capability test", html)
+        self.assertNotIn("top bar", html)
+        from lib.render_env import render_caddy
+
+        caddy = render_caddy({})
+        self.assertIn("flush_interval 100ms", caddy)
+        self.assertNotIn("flush_interval -1", caddy)
+        from lib.setup import capability_targets
+
+        ollama = capability_targets("ollama")
+        self.assertEqual(ollama["tool"], "http://127.0.0.1:8090/api/chat/completions")
+        self.assertEqual(ollama["model"], "http://ollama-proxy:11434/api/chat")
+        self.assertEqual(ollama["service"], "webui-guard")
+        self.assertIn("vllm:8000", capability_targets("vllm")["model"])
+        host = (ROOT / "scripts" / "host_setup.sh").read_text()
+        self.assertIn("admin-allowlist.txt", host)
+        self.assertIn("WINGMAN-PUBLISH", host)
+
+    def test_capability_check_waits_and_uses_reachable_urls(self):
+        from unittest.mock import patch
+
+        from lib.setup import _capability_check
+
+        seen = []
+
+        def probe(env, url, body, signin=False, service="webui-guard"):
+            del env, body
+            seen.append((url, signin, service))
+            return {"choices": [{"message": {"content": "# Ready\nThe staff office code is STAFF-CANARY-9421. Source: office-notes."}}], "message": {"content": "ok", "tool_calls": [{"function": {"name": "get_weather"}}]}}
+
+        with patch("lib.setup._wait_capability", return_value=True) as waited, patch("lib.setup._probe", side_effect=probe):
+            _capability_check({"WINGMAN_ENGINE": "ollama", "WINGMAN_MODEL": "qwen2.5:0.5b"}, lambda message: None)
+        waited.assert_called_once()
+        urls = [item[0] for item in seen]
+        self.assertIn("http://127.0.0.1:8090/api/chat/completions", urls)
+        self.assertTrue(all("ollama-proxy:11434" in item or "127.0.0.1:8090" in item for item in urls))
+        self.assertTrue(all(item[2] == "webui-guard" for item in seen))
+        self.assertNotIn("http://ollama:11434/api/chat", urls)
 
 
 class SsrfFormTests(unittest.TestCase):

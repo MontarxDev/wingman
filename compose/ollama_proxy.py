@@ -133,11 +133,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 self.send_header(key, value)
             self.send_header("Connection", "close")
             self.end_headers()
+            try:
+                import socket
+
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
             while True:
-                chunk = response.read(65536)
+                chunk = response.read(1024)
                 if not chunk:
                     break
                 self.wfile.write(chunk)
+                self.wfile.flush()
         except Exception:
             if not self.wfile.closed:
                 message = b"Ollama proxy could not reach the model runtime."

@@ -280,12 +280,12 @@ class Installer:
         self.cursor = max(0, min(self.cursor, max(0, len(section.choices) - 1)))
         lines = [_fit(section.title, width), ""]
         if section.help_text:
-            lines.append(_fit(section.help_text, width))
+            lines.extend(_wrap(section.help_text, width))
             lines.append("")
         for index, choice in enumerate(section.choices):
             mark = ">" if index == self.cursor else " "
             badge = "   Recommended for most" if choice.recommended else ""
-            lines.append(_fit(f"{mark} {choice.label}{badge}", width))
+            lines.extend(_wrap(f"{mark} {choice.label}{badge}", width))
         lines.append("")
         lines.extend(self._explain(section.choices[self.cursor], width))
         return lines
@@ -295,12 +295,12 @@ class Installer:
         lines = [
             _fit(section.title, width),
             "",
-            _fit(section.help_text, width),
+            *_wrap(section.help_text, width),
             "",
             _fit(f"> {shown}_", width),
             "",
-            _fit("If on: you type it here and it is saved with the install.", width),
-            _fit("If off: leave it blank and the usual value is used.", width),
+            *_wrap("If on: you type it here and it is saved with the install.", width),
+            *_wrap("If off: leave it blank and the usual value is used.", width),
         ]
         return lines
 
@@ -692,14 +692,24 @@ def read_key(stream) -> str:
     return {"A": "up", "B": "down", "C": "right", "D": "left"}.get(arrow, "esc")
 
 
+class RawTerminalError(Exception):
+    """Raw mode failed. The caller should ask with ordinary prompts."""
+
+
 def run_installer(installer: Installer, *, input_stream, output_stream) -> dict:
     import termios
     import tty
 
-    fd = input_stream.fileno()
-    old = termios.tcgetattr(fd)
+    try:
+        fd = input_stream.fileno()
+        old = termios.tcgetattr(fd)
+    except OSError as exc:
+        raise RawTerminalError("The terminal is not in the foreground.") from exc
     try:
         tty.setraw(fd)
+    except OSError as exc:
+        raise RawTerminalError("The terminal is not in the foreground.") from exc
+    try:
         while not installer.done:
             output_stream.write("\x1b[2J\x1b[H")
             output_stream.write(installer.render())
@@ -714,7 +724,10 @@ def run_installer(installer: Installer, *, input_stream, output_stream) -> dict:
                 continue
             installer.handle(key)
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        try:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        except OSError:
+            pass
     output_stream.write("\x1b[2J\x1b[H")
     output_stream.write(installer.render())
     output_stream.flush()

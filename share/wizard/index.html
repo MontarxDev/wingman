@@ -556,36 +556,80 @@
       const section = document.getElementById(sectionId);
       if (!section || section.dataset.paned) return;
       const actions = section.querySelector(":scope > .actions");
-      const nodes = [...section.children].filter((node) => node !== actions && node.tagName !== "H2");
-      const groups = [];
-      let bucket = [];
-      function flush() {
-        if (!bucket.length) return;
-        const wrap = document.createElement("div");
-        wrap.dataset.setting = sectionId + "-" + groups.length;
-        wrap.hidden = true;
-        const hint = bucket.map((node) => (node.id || "") + " " + (node.className || "")).join(" ");
-        if (hint.includes("entra")) wrap.dataset.when = "entra";
-        if (hint.includes("ldap")) wrap.dataset.when = "ldap";
-        if (hint.includes("smtp")) wrap.dataset.when = "smtp";
-        const marked = bucket.find((node) => node.dataset && node.dataset.when);
-        if (marked) wrap.dataset.when = marked.dataset.when;
-        bucket.forEach((node) => wrap.appendChild(node));
-        groups.push(wrap);
-        bucket = [];
-      }
-      nodes.forEach((node) => {
-        if (node.tagName === "FIELDSET" || (node.tagName === "DIV" && node.id)) {
-          flush();
-          bucket = [node];
-          flush();
+      const pieces = [];
+      function attach(node, when) {
+        const last = pieces[pieces.length - 1];
+        if (last && last.when === when) {
+          last.nodes.push(node);
+          last.loose = false;
           return;
         }
-        if (node.tagName === "LABEL" && bucket.length) flush();
-        bucket.push(node);
+        pieces.push({ nodes: [node], when: when, loose: true });
+      }
+      function walk(node, when) {
+        if (!node || node === actions || node.tagName === "H2") return;
+        const localWhen = when
+          || (node.id === "entra-fields" ? "entra" : "")
+          || (node.id === "ldap-fields" ? "ldap" : "")
+          || (node.id === "smtp-fields" ? "smtp" : "")
+          || (node.dataset && node.dataset.when)
+          || "";
+        if (node.tagName === "FIELDSET" || node.tagName === "LABEL") {
+          pieces.push({ nodes: [node], when: localWhen, loose: false });
+          return;
+        }
+        if (node.classList && (node.classList.contains("guide") || node.classList.contains("stat"))) {
+          pieces.push({ nodes: [node], when: localWhen, loose: true });
+          return;
+        }
+        if (node.id === "brand-preview" || node.id === "model-tradeoff") {
+          attach(node, localWhen);
+          return;
+        }
+        if (node.classList && node.classList.contains("row")) {
+          [...node.children].forEach((child) => walk(child, localWhen));
+          return;
+        }
+        if (node.tagName === "DIV" && (node.querySelector("label, fieldset, input, select, textarea") || node.id)) {
+          [...node.children].forEach((child) => walk(child, localWhen));
+          return;
+        }
+        if (["INPUT", "SELECT", "TEXTAREA", "P", "BUTTON", "UL", "H3"].includes(node.tagName)) {
+          attach(node, localWhen);
+          return;
+        }
+        if (node.tagName === "DIV") {
+          [...node.children].forEach((child) => walk(child, localWhen));
+          return;
+        }
+        attach(node, localWhen);
+      }
+      [...section.children].forEach((node) => {
+        if (node !== actions && node.tagName !== "H2") walk(node, "");
       });
-      flush();
-      groups.forEach((wrap) => section.insertBefore(wrap, actions));
+      const folded = [];
+      let pending = [];
+      function meaningful(nodes) {
+        return nodes.some((node) => node.matches("fieldset, label, input, select, textarea") || node.querySelector("fieldset, label, input, select, textarea"));
+      }
+      pieces.forEach((piece) => {
+        if (!meaningful(piece.nodes)) {
+          pending.push(...piece.nodes);
+          return;
+        }
+        piece.nodes = pending.concat(piece.nodes);
+        pending = [];
+        folded.push(piece);
+      });
+      if (pending.length && folded.length) folded[folded.length - 1].nodes.push(...pending);
+      folded.forEach((piece, index) => {
+        const wrap = document.createElement("div");
+        wrap.dataset.setting = sectionId + "-" + index;
+        wrap.hidden = true;
+        if (piece.when) wrap.dataset.when = piece.when;
+        piece.nodes.forEach((node) => wrap.appendChild(node));
+        section.insertBefore(wrap, actions);
+      });
       section.dataset.paned = "1";
     }
 
@@ -601,6 +645,8 @@
     function screens() {
       return [...document.querySelectorAll("[data-setting], section[id^='step-']:not([data-paned])")].filter((node) => {
         if (node.id === "step-progress" || node.id === "step-done" || node.id === "step-gate") return false;
+        const parent = node.closest("section");
+        if (node.dataset.setting && parent && !parent.dataset.paned) return false;
         if (node.dataset.setting) return settingVisible(node);
         return true;
       });
@@ -1032,7 +1078,7 @@
       if (!list.length) return;
       if (next < 0) next = 0;
       if (next >= list.length) next = list.length - 1;
-      if (next > index && !validate(list[index] && list[index].id ? list[index].id.replace("step-", "") : "")) return;
+      if (next > index && !validate(list[index])) return;
       index = next;
       paintSteps();
       const node = list[index];
@@ -1049,35 +1095,59 @@
       }
     }
 
-    function validate(step) {
-      if (step === "branding" && (!colorOk($("brand-accent").value.trim()) || !colorOk($("brand-primary").value.trim()))) {
+    function onScreen(node, id) {
+      const field = document.getElementById(id);
+      return !!(field && node && node.contains(field));
+    }
+
+    function validate(node) {
+      if (onScreen(node, "brand-accent") && !colorOk($("brand-accent").value.trim())) {
         $("brand-accent").focus();
         paintBrand();
         return false;
       }
-      if (step === "branding" && brandException() === "written_permission" && $("brand-reference").value.trim().split(/\s+/).length < 2) {
-        $("brand-reference").focus();
+      if (onScreen(node, "brand-primary") && !colorOk($("brand-primary").value.trim())) {
+        $("brand-primary").focus();
+        paintBrand();
         return false;
       }
-      if (step === "branding" && brandException() === "enterprise" && $("brand-reference").value.trim().split(/\s+/).length < 2) {
-        $("brand-reference").focus();
+      if (onScreen(node, "brand-reference") && (brandException() === "written_permission" || brandException() === "enterprise")) {
+        if ($("brand-reference").value.trim().split(/\s+/).length < 2) {
+          $("brand-reference").focus();
+          return false;
+        }
+      }
+      if (onScreen(node, "org-name") && !$("org-name").value.trim()) {
+        $("org-name").focus();
         return false;
       }
-      if (step === "org" && (!$("org-name").value.trim() || !$("admin-email").value.includes("@"))) {
+      if (onScreen(node, "admin-email") && !$("admin-email").value.includes("@")) {
         $("admin-email").focus();
         return false;
       }
-      if (step === "hardware" && (!$("model").value || Number($("users").value) < 1)) {
+      if (onScreen(node, "users") && Number($("users").value) < 1) {
+        $("users").focus();
+        return false;
+      }
+      if (onScreen(node, "model") && !$("model").value) {
         $("model").focus();
         return false;
       }
-      if (step === "groups" && !$("groups").value.trim()) {
+      if (onScreen(node, "groups") && !$("groups").value.trim()) {
         $("groups").focus();
         return false;
       }
-      if (step === "security" && picked("alerts") === "smtp") {
-        if (!$("smtp-host").value.trim() || !$("smtp-from").value.includes("@") || !$("smtp-to").value.includes("@")) {
+      if (picked("alerts") === "smtp") {
+        if (onScreen(node, "smtp-host") && !$("smtp-host").value.trim()) {
           $("smtp-host").focus();
+          return false;
+        }
+        if (onScreen(node, "smtp-from") && !$("smtp-from").value.includes("@")) {
+          $("smtp-from").focus();
+          return false;
+        }
+        if (onScreen(node, "smtp-to") && !$("smtp-to").value.includes("@")) {
+          $("smtp-to").focus();
           return false;
         }
       }
@@ -1119,7 +1189,7 @@
         if (state.answers.org_name) $("org-name").value = state.answers.org_name;
         if (state.answers.admin_email) $("admin-email").value = state.answers.admin_email;
         if (state.answers.groups) $("groups").value = state.answers.groups.join("\n");
-        ["step-hardware", "step-branding", "step-auth", "step-addons", "step-security"].forEach(paneize);
+        ["step-hardware", "step-org", "step-branding", "step-auth", "step-groups", "step-m365", "step-addons", "step-security"].forEach(paneize);
         index = 0;
         go(0);
         paintSteps();
@@ -1278,6 +1348,8 @@
       }
     });
 
+    window.wingmanPaneize = paneize;
+    window.wingmanScreens = screens;
     window.wingmanPaintProgress = paintProgress;
     window.wingmanShowFailure = showFailure;
     window.localdeskPaintProgress = paintProgress;

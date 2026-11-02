@@ -722,6 +722,87 @@ class ProxyTests(unittest.TestCase):
             front.server_close()
             upstream.close()
 
+    def test_event_stream_sends_the_first_token_before_the_reply_ends(self) -> None:
+        release = threading.Event()
+        seen = threading.Event()
+
+        def serve(connection, _address):
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += connection.recv(4096)
+            connection.sendall(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"\r\n"
+                b"data: alpha\n\n"
+            )
+            release.wait(2)
+            try:
+                connection.sendall(b"data: beta\n\n")
+            except OSError:
+                pass
+            connection.close()
+
+        upstream = _listen(serve)
+        root = Path(tempfile.mkdtemp())
+        sessions = root / "chat-sessions.json"
+        (root / "membership.json").write_text(
+            json.dumps({"ada@example.edu": {"succeeded_at": NOW.isoformat(), "groups": ["staff"], "directory_state": "ok"}})
+        )
+        from lib.sessions import SessionBook
+
+        SessionBook(sessions).record("stream-token", "ada@example.edu", device="Browser", ip="127.0.0.1", now=NOW)
+        gate = Gate(
+            upstream=f"http://127.0.0.1:{upstream.getsockname()[1]}",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "catalog.json",
+            membership_path=root / "membership.json",
+            secrets_dir=root / "secrets",
+            sessions_path=sessions,
+            clock=lambda: NOW,
+        )
+        front = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler())
+        threading.Thread(target=front.serve_forever, daemon=True).start()
+        port = front.server_address[1]
+
+        def read_first() -> None:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=2)
+            sock.settimeout(1.5)
+            sock.sendall(
+                b"POST /api/chat/completions HTTP/1.1\r\n"
+                b"Host: localhost\r\n"
+                b"Authorization: Bearer stream-token\r\n"
+                b"Content-Type: application/json\r\n"
+                b"Content-Length: 2\r\n"
+                b"Connection: close\r\n"
+                b"\r\n"
+                b"{}"
+            )
+            buf = b""
+            try:
+                while b"alpha" not in buf:
+                    block = sock.recv(4096)
+                    if not block:
+                        break
+                    buf += block
+            except OSError:
+                pass
+            if b"alpha" in buf and b"beta" not in buf:
+                seen.set()
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+        threading.Thread(target=read_first, daemon=True).start()
+        try:
+            self.assertTrue(seen.wait(1.5), "the first token waited for the rest of the reply")
+        finally:
+            release.set()
+            front.shutdown()
+            front.server_close()
+            upstream.close()
+
     def test_websocket_upgrade_is_relayed(self) -> None:
         def serve(connection, _address):
             data = b""
