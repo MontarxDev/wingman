@@ -209,11 +209,14 @@ class SpliceTests(unittest.TestCase):
         self.assertIn("https://127.0.0.1, https://localhost", plain)
         self.assertNotIn("auto_https off", plain)
         self.assertIn("http://:80", plain)
+        self.assertIn("@not_local not remote_ip 127.0.0.1/32 ::1/128", plain)
+        self.assertIn("tls internal", plain)
         self.assertIn("http://127.0.0.1, http://localhost", plain)
         self.assertIn("default_sni localhost", plain.split("servers {", 1)[0])
         self.assertNotIn("default_sni", plain.split("servers {", 1)[1].split("}", 1)[0])
         self.assertIn("/etc/caddy/localhost.crt", plain)
-        self.assertNotIn("redir", plain)
+        localhost = plain.split("http://127.0.0.1, http://localhost", 1)[1]
+        self.assertNotIn("redir", localhost)
 
     def test_health_and_add_user_do_not_follow_a_redirect_to_the_ip(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

@@ -37,14 +37,18 @@ def unsafe_host(host: str, *, resolve: bool = False) -> str:
     try:
         infos = socket.getaddrinfo(name, None)
     except socket.gaierror:
-        return ""
+        return "That host did not resolve."
+    checked = False
     for info in infos:
         address = _address(info[4][0])
         if address is None:
             continue
+        checked = True
         reason = _unsafe_ip(address)
         if reason:
             return reason
+    if not checked:
+        return "That host did not resolve."
     return ""
 
 
@@ -52,7 +56,14 @@ def _address(text: str):
     try:
         return ipaddress.ip_address(text)
     except ValueError:
+        pass
+    # inet_aton accepts decimal, hex, octal, and short forms such as 127.1
+    # that ipaddress refuses. Those still name a loopback or metadata host.
+    try:
+        packed = socket.inet_aton(text)
+    except OSError:
         return None
+    return ipaddress.IPv4Address(packed)
 
 
 def _unsafe_ip(address) -> str:

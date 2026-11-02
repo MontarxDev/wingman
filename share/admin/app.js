@@ -38,8 +38,10 @@ async function api(url, body) {
 
 function call(command, args) {
   const body = Object.assign({}, args || {});
+  const inline = document.getElementById("confirm-totp");
   const code = document.getElementById("reauth-code");
-  if (code && code.value.trim() && !body.totp) body.totp = code.value.trim();
+  const value = (inline && inline.value.trim()) || (code && code.value.trim()) || "";
+  if (value && !body.totp) body.totp = value;
   return api("/admin/api/call", { command: command, args: body });
 }
 
@@ -74,6 +76,8 @@ function askConfirm(phrase, text) {
   document.getElementById("confirm-title").textContent = "Type " + phrase + " to confirm";
   document.getElementById("confirm-text").textContent = text;
   input.value = "";
+  const totp = document.getElementById("confirm-totp");
+  if (totp) totp.value = "";
   document.getElementById("confirm-ok").disabled = true;
   dialog.showModal();
   input.focus();
@@ -88,11 +92,21 @@ function finishConfirm(accepted) {
   if (resolve) resolve(accepted);
 }
 
+function failedResult(result) {
+  if (!result || typeof result !== "object") return "";
+  const inner = result.result && typeof result.result === "object" ? result.result : result;
+  if (inner.ok === false || inner.ran === false || inner.state === "rolled-back" || inner.state === "backup-failed" || inner.error) {
+    return inner.note || inner.error || inner.message || "That did not finish.";
+  }
+  return "";
+}
+
 async function confirmed(phrase, text, action) {
   const accepted = await askConfirm(phrase, text);
   if (!accepted) return null;
   const result = await action();
-  showStatus("Done.", "ok");
+  const problem = failedResult(result);
+  showStatus(problem || "Done.", problem ? "bad" : "ok");
   return result;
 }
 
@@ -481,7 +495,7 @@ function renderSessions(rows) {
         return call("sessions.revoke", { id: row.id, confirm: row.id }).then(loadAccess);
       }).catch(function (error) { showStatus(error.message, "bad"); });
     });
-    card.appendChild(el("p", row.id, "note"));
+    card.appendChild(el("p", "Handle " + row.id, "note"));
     card.appendChild(button);
     attachHelp(button);
     node.appendChild(card);
@@ -492,8 +506,17 @@ function splitGroups(value) {
   return value.split(",").map(function (item) { return item.trim(); }).filter(Boolean);
 }
 
+function loadLibrary() {
+  return call("models.library", {
+    engine: document.getElementById("library-engine").value,
+    quant: document.getElementById("library-quant").value,
+    licence: document.getElementById("library-licence").value.trim(),
+    min_context: Number(document.getElementById("library-context").value || 0)
+  }).then(renderLibrary);
+}
+
 function loadModels() {
-  return Promise.all([call("models.status"), call("health")]).then(function (parts) {
+  return Promise.all([call("models.status"), call("health"), loadLibrary()]).then(function (parts) {
     const status = parts[0];
     const swap = status.swap || {};
     document.getElementById("engine-now").textContent = "Chat engine now: " + (status.engine || "ollama") + (status.model ? ". Selected model: " + status.model + "." : ".") + (status.quant ? " vLLM quant: " + status.quant + "." : "");
@@ -778,7 +801,30 @@ function renderComponents(rows, history) {
   clear(list);
   componentGroups(rows || []).forEach(function (group) {
     list.appendChild(el("h3", group.title));
-    group.rows.forEach(function (row) { list.appendChild(componentCard(row)); });
+    const table = el("table");
+    const head = el("tr");
+    ["Component", "Installed", "Latest", "Status", ""].forEach(function (name) { head.appendChild(el("th", name)); });
+    const thead = el("thead");
+    thead.appendChild(head);
+    table.appendChild(thead);
+    const body = el("tbody");
+    group.rows.forEach(function (row) {
+      const line = el("tr");
+      line.appendChild(el("td", row.name || row.id || ""));
+      line.appendChild(el("td", row.installed || "unknown"));
+      line.appendChild(el("td", row.latest || row.installed || "unknown"));
+      line.appendChild(el("td", row.status || ""));
+      const actions = el("td");
+      if (isAdmin()) {
+        const card = componentCard(row);
+        const buttons = card.querySelector(".actions");
+        if (buttons) actions.appendChild(buttons);
+      }
+      line.appendChild(actions);
+      body.appendChild(line);
+    });
+    table.appendChild(body);
+    list.appendChild(table);
   });
   const log = document.getElementById("component-history");
   clear(log);
@@ -797,7 +843,13 @@ function renderComponents(rows, history) {
     line.appendChild(el("td", (row.result || "") + (row.before ? " " + row.before + " to " + (row.after || "") : "")));
     body.appendChild(line);
   });
-  if (!(history || []).length) body.appendChild(el("tr")).appendChild(el("td", "No component updates are recorded."));
+  if (!(history || []).length) {
+    const line = el("tr");
+    const cell = el("td", "No component updates are recorded.");
+    cell.colSpan = 4;
+    line.appendChild(cell);
+    body.appendChild(line);
+  }
   table.appendChild(body);
   log.appendChild(table);
 }
@@ -972,6 +1024,10 @@ document.getElementById("login-form").addEventListener("submit", function (event
   });
 });
 
+document.getElementById("nav-toggle").addEventListener("click", function () {
+  const nav = document.querySelector(".sidebar");
+  if (nav) nav.classList.toggle("open");
+});
 document.getElementById("logout").addEventListener("click", function () {
   api("/admin/api/logout", {}).then(function () { showLogin(); }).catch(function () { showLogin(); });
 });
@@ -1247,7 +1303,9 @@ document.getElementById("model-recommend").addEventListener("click", function ()
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("model-test").addEventListener("click", function () {
-  call("models.test").then(function (result) { showStatus(result.note || "Recorded.", "ok"); }).catch(function (error) { showStatus(error.message, "bad"); });
+  call("models.test").then(function (result) {
+    showStatus(result.note || (result.ok ? "The model answered." : "The model did not answer."), result.ok ? "ok" : "bad");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("model-install").addEventListener("click", function () {
   const name = document.getElementById("model-name").value;
@@ -1282,6 +1340,10 @@ document.getElementById("model-remove").addEventListener("click", function () {
 });
 document.getElementById("docs-reindex").addEventListener("click", function () {
   const path = document.getElementById("reindex-path").value.trim();
+  if (!path) {
+    showStatus("Type the file path before reindexing.", "bad");
+    return;
+  }
   confirmed(path, "The next pass will read this file again. Type the path.", function () {
     return call("docs.reindex", { path: path, confirm: path }).then(loadDocs);
   }).catch(function (error) { showStatus(error.message, "bad"); });
@@ -1377,6 +1439,10 @@ document.getElementById("privacy-export").addEventListener("click", function () 
 });
 document.getElementById("privacy-erase").addEventListener("click", function () {
   const email = document.getElementById("privacy-email").value.trim();
+  if (!email || email.indexOf("@") < 0) {
+    showStatus("Type the person's email before erasing.", "bad");
+    return;
+  }
   confirmed(email, "This deletes that person's chats, including ones still inside the retention window. Type the email.", function () {
     return call("privacy.erase", { email: email, confirm: email, reason: "Erased from the admin console" });
   }).catch(function (error) { showStatus(error.message, "bad"); });
@@ -1398,6 +1464,10 @@ document.getElementById("hold-place").addEventListener("click", function () {
 });
 document.getElementById("hold-release").addEventListener("click", function () {
   const target = document.getElementById("hold-target").value.trim();
+  if (!target) {
+    showStatus("Type the person, group, or collection before releasing the hold.", "bad");
+    return;
+  }
   confirmed(target, "Releasing a hold lets retention delete matching chats again. Type the name.", function () {
     return call("holds.release", {
       target: target,
@@ -1782,7 +1852,9 @@ document.getElementById("copilot-save").addEventListener("click", function () {
         m365_drafts: document.getElementById("copilot-drafts").checked,
         confirm: "SAVE",
       });
-    }).then(loadCopilot).catch(function (error) { showStatus(error.message, "bad"); });
+    }).then(loadCopilot).then(function () {
+      showStatus("Saved office, meeting, mail, and spreadsheet access for " + group + ".", "ok");
+    }).catch(function (error) { showStatus(error.message, "bad"); });
   });
 });
 

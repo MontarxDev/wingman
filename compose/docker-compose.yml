@@ -208,7 +208,7 @@ services:
     image: ${OPEN_WEBUI_IMAGE}
     restart: unless-stopped
     env_file:
-      - ${WINGMAN_ENV_FILE}
+      - ${WINGMAN_STATE_DIR}/env.d/open-webui
       - ./telemetry.env
     volumes:
       - webui:/app/backend/data
@@ -220,7 +220,7 @@ services:
     environment:
       # Listener is only for the guard on webui_origin. No host port.
       PORT: "8090"
-      HOST: "0.0.0.0"
+      HOST: "127.0.0.1"
       PYTHONPATH: /opt/wingman
       WINGMAN_ACCESS: /etc/wingman/access.yaml
       WINGMAN_CATALOG: /etc/wingman/runtime/retrieval-catalog.json
@@ -234,8 +234,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # Not on private or sandbox. Other containers cannot open this port.
-    networks: [webui_origin]
+      webui-guard:
+        condition: service_started
+    # Shares the guard's network namespace and listens on loopback only,
+    # so nothing else on webui_origin can open the chat service directly.
+    network_mode: "service:webui-guard"
     healthcheck:
       test:
         [
@@ -254,12 +257,13 @@ services:
     image: ${PYTHON_IMAGE}
     restart: unless-stopped
     env_file:
-      - ${WINGMAN_ENV_FILE}
+      - ${WINGMAN_STATE_DIR}/env.d/chat-gate
       - ./telemetry.env
     environment:
       PYTHONPATH: /opt/wingman
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
+      WEBUI_ADMIN_EMAIL: ${WEBUI_ADMIN_EMAIL}
       WINGMAN_UPSTREAM: http://webui-guard:8080
       WINGMAN_GATE_SECRET_FILE: /run/secrets/webui-gate
       WINGMAN_ACCESS: /etc/wingman/access.yaml
@@ -277,7 +281,7 @@ services:
     volumes:
       - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
       - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
-      - ${WINGMAN_STATE_DIR}/secrets:/etc/wingman/secrets:ro
+      - ${WINGMAN_STATE_DIR}/secrets/totp:/etc/wingman/secrets/totp:ro
       - ${WINGMAN_STATE_DIR}/secrets/webui-gate:/run/secrets/webui-gate:ro
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime
       - /srv/wingman/audit:/audit
@@ -293,6 +297,8 @@ services:
     depends_on:
       webui-guard:
         condition: service_healthy
+      open-webui:
+        condition: service_healthy
 
   webui-guard:
     <<: *lockdown
@@ -303,7 +309,7 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
       PORT: "8080"
-      WINGMAN_UPSTREAM: http://open-webui:8090
+      WINGMAN_UPSTREAM: http://127.0.0.1:8090
       WINGMAN_GUARD_LISTEN: 0.0.0.0:8080
       WINGMAN_GATE_SECRET_FILE: /run/secrets/webui-gate
     volumes:
@@ -316,9 +322,6 @@ services:
     mem_limit: 128m
     pids_limit: 64
     networks: [webui, webui_origin]
-    depends_on:
-      open-webui:
-        condition: service_healthy
     healthcheck:
       test:
         [
@@ -363,7 +366,7 @@ services:
     image: ${PYTHON_IMAGE}
     restart: unless-stopped
     env_file:
-      - ${WINGMAN_ENV_FILE}
+      - ${WINGMAN_STATE_DIR}/env.d/ingest
       - ./telemetry.env
     environment:
       WINGMAN_SHARED: /shared

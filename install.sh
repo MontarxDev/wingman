@@ -93,19 +93,38 @@ if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
+CLEAN_SOURCE=""
+cleanup_install() {
+  if [[ -n "${CLEAN_SOURCE}" && -d "${CLEAN_SOURCE}" ]]; then
+    rm -rf "${CLEAN_SOURCE}"
+  fi
+}
+trap cleanup_install EXIT
+
 if [[ -n "${REF}" || ! -f "${SOURCE}/lib/setup.py" ]]; then
-  SOURCE="/tmp/wingman-src"
-  rm -rf "${SOURCE}"
+  CLEAN_SOURCE="$(mktemp -d)"
+  SOURCE="${CLEAN_SOURCE}"
   repo="${WINGMAN_REPO:-https://github.com/MontarxDev/wingman.git}"
   if [[ -n "${REF}" ]]; then
     git clone --depth 1 --branch "${REF}" "${repo}" "${SOURCE}"
+    if ! git -C "${SOURCE}" rev-parse "refs/tags/${REF}^{commit}" >/dev/null 2>&1; then
+      echo "Refusing --version ${REF}: it is not a tag." >&2
+      exit 1
+    fi
+    if git -C "${SOURCE}" verify-tag "${REF}" >/dev/null 2>&1; then
+      echo "Verified the signature on ${REF}."
+    else
+      echo "Tag ${REF} has no signature. The cloned commit is the tag itself." >&2
+    fi
   else
     git clone --depth 1 "${repo}" "${SOURCE}"
   fi
 fi
 
 install -d /opt/wingman
-tar -C "${SOURCE}" --exclude .git --exclude dist --exclude tests -cf - . | tar -C /opt/wingman -xf -
+tar -C "${SOURCE}" --exclude .git --exclude dist --exclude tests -cf - . | tar --no-same-owner -C /opt/wingman -xf -
+chown -R root:root /opt/wingman
+chmod -R go-w /opt/wingman
 install -m 0755 "${SOURCE}/bin/wingman" /usr/local/bin/wingman
 install -m 0755 "${SOURCE}/bin/localdesk" /usr/local/bin/localdesk
 export WINGMAN_ROOT=/opt/wingman

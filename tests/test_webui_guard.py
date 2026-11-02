@@ -153,7 +153,9 @@ class ComposeIsolationTests(unittest.TestCase):
     def test_open_webui_is_not_on_the_shared_private_network(self):
         text = _compose()
         webui = _service(text, "open-webui", "chat-gate")
-        self.assertEqual(_nets(webui), {"webui_origin"})
+        self.assertIn('network_mode: "service:webui-guard"', webui)
+        self.assertIn('HOST: "127.0.0.1"', webui)
+        self.assertNotIn("networks:", webui)
         gate = _service(text, "chat-gate", "webui-guard")
         self.assertEqual(_nets(gate), {"web", "webui"})
         guard = _service(text, "webui-guard", "skillspector")

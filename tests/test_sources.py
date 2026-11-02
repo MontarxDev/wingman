@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -121,16 +122,20 @@ class SourcesTests(unittest.TestCase):
         with self.assertRaises(SourceError):
             validate({"name": "Bad", "type": "sharepoint", "site": "contoso.sharepoint.com:/sites/Bad", "groups": "Staff", "secrets": {"tenant_id": "t", "client_id": "c", "client_secret": "s", "scope": "Sites.ReadWrite.All"}})
 
-        webdav = self.store.save(
-            {
-                "name": "Cloud",
-                "type": "webdav",
-                "url": "https://cloud.example.edu/remote.php/dav/files/svc/",
-                "username": "svc",
-                "password": "dav-secret",
-                "groups": "Staff",
-            }
-        )
+        with patch(
+            "lib.security.ssrf.socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("203.0.113.10", 0))],
+        ):
+            webdav = self.store.save(
+                {
+                    "name": "Cloud",
+                    "type": "webdav",
+                    "url": "https://cloud.example.edu/remote.php/dav/files/svc/",
+                    "username": "svc",
+                    "password": "dav-secret",
+                    "groups": "Staff",
+                }
+            )
         dav = self.store.connection_plan(webdav["id"])["requests"]
         self.assertEqual([item["method"] for item in dav], ["PROPFIND", "GET"])
 

@@ -67,13 +67,12 @@
     <div class="main-col">
     <header class="topbar">
       <div>
-        <h1 id="app-title">Wingman admin</h1>
+        <h1 id="app-title" class="visually-hidden">Wingman admin</h1>
         <p class="lede">Health, documents, and the settings that keep this server private.</p>
       </div>
       <div class="who">
         <p id="who" class="note"></p>
-        <label for="reauth-code">Authenticator code for a sensitive action</label>
-        <input id="reauth-code" inputmode="numeric" autocomplete="one-time-code">
+        <button type="button" id="nav-toggle" class="secondary">Menu</button>
         <button type="button" class="secondary" id="logout">Sign out</button>
       </div>
     </header>
@@ -682,6 +681,9 @@
     <p>Use the authenticator code in the top bar. A sensitive action is refused without a current code.</p>
     <label for="confirm-input">Type it here</label>
     <input id="confirm-input" type="text" autocomplete="off">
+    <label for="confirm-totp">Authenticator code</label>
+    <input id="confirm-totp" inputmode="numeric" autocomplete="one-time-code">
+    <input id="reauth-code" type="hidden" value="">
     <div class="actions">
       <button type="button" class="secondary" id="confirm-cancel">Cancel</button>
       <button type="button" id="confirm-ok" disabled>Confirm</button>

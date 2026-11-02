@@ -29,7 +29,17 @@ def _read(path: Path) -> dict:
 
 def _write(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2) + "\n")
+    # Drop stale rows and cap the file so a flood of names cannot grow it forever.
+    now = datetime.now(timezone.utc)
+    pruned = {}
+    for key, stamps in payload.items():
+        recent = _recent(stamps if isinstance(stamps, list) else [], now)
+        if recent:
+            pruned[key] = recent
+    if len(pruned) > 256:
+        ordered = sorted(pruned.items(), key=lambda item: item[1][-1])
+        pruned = dict(ordered[-256:])
+    path.write_text(json.dumps(pruned, indent=2) + "\n")
     try:
         os.chmod(path, 0o600)
     except OSError:

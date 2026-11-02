@@ -68,7 +68,7 @@ class WizardState:
         self.sessions: set[str] = set()
         self.progress = {"lines": [], "done": False, "error": "", "result": None, "running": False}
         self.lock = threading.Lock()
-        self.attempts = 0
+        self.attempts = {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -222,9 +222,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _login(self, data: dict) -> None:
         state = self.server.state
-        state.attempts += 1
-        if state.attempts > 8:
-            self._json(429, {"error": "Too many attempts. Read the code again from the server console."})
+        host = (self.headers.get("Host") or "").split(",")[0].strip()
+        origin = self.headers.get("Origin") or ""
+        if origin and urlparse(origin).netloc != host:
+            self._json(403, {"error": "That request did not come from this setup page."})
+            return
+        peer = self.client_address[0] if isinstance(self.client_address, tuple) else "unknown"
+        with state.lock:
+            count = int(state.attempts.get(peer, 0)) + 1
+            state.attempts[peer] = count
+        if count > 8:
+            self._json(429, {"error": "Too many attempts from this address. Read the code again from the server console."})
             return
         presented = data.get("code") or data.get("password") or ""
         if not hmac.compare_digest(str(presented), state.code):
@@ -300,7 +308,7 @@ def _setup_code(mode: str) -> str:
     path = STATE_DIR / "setup-code"
     if path.exists():
         return path.read_text().strip()
-    code = secrets.token_hex(4)
+    code = secrets.token_hex(16)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(STATE_DIR, 0o750)
     path.write_text(code + "\n")

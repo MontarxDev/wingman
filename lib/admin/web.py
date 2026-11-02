@@ -7,20 +7,22 @@ from lib.compat import env_get
 import json
 import os
 import socket
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
 from lib.admin.helptext import help_catalog
 from lib.security.controls import client_allowed
+from lib.security.ratelimit import RateWindow
 
-# Caddy on the Docker bridge, and localhost. A workstation that connects
-# directly is judged by its own TCP address, not by a header it can set.
-DEFAULT_TRUSTED_PROXIES = "127.0.0.1,::1,172.16.0.0/12"
+# Localhost and the Caddy container by name. A whole Docker range is not trusted.
+DEFAULT_TRUSTED_PROXIES = "127.0.0.1,::1"
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARE = ROOT / "share" / "admin"
 COOKIE = "wingman_admin"
+_login_rates = RateWindow(limit=8, window_seconds=900)
 
 
 def socket_path() -> Path:
@@ -70,6 +72,8 @@ class AdminHandler(BaseHTTPRequestHandler):
         if self._brand(path):
             return
         if path == "/admin/api/help":
+            if not self._session_ok():
+                return
             self._json(200, {"ok": True, "result": help_catalog()})
             return
         if path == "/admin/api/me":
@@ -86,7 +90,14 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._json(403, {"ok": False, "error": "That request did not come from this console."})
             return
         if path == "/admin/api/login":
+            peer = self.client_address[0] if isinstance(self.client_address, tuple) else ""
+            if not _login_rates.allow(peer or "unknown", datetime.now(timezone.utc)):
+                self._json(429, {"ok": False, "error": "Too many sign-in attempts from this address. Wait and try again."})
+                return
             body = self._body()
+            if body is None:
+                self._json(400, {"ok": False, "error": "That content length is not accepted."})
+                return
             self._forward(
                 {
                     "command": "auth.login",
@@ -104,6 +115,9 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
         if path == "/admin/api/call":
             body = self._body()
+            if body is None:
+                self._json(400, {"ok": False, "error": "That content length is not accepted."})
+                return
             command = str(body.get("command", ""))
             args = body.get("args") or {}
             if not isinstance(args, dict):
@@ -159,6 +173,29 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
         self._forward({"command": command, "args": args, "session": session})
 
+    def _session_ok(self) -> bool:
+        session = _cookie(self.headers.get("Cookie", ""), COOKIE)
+        if not session:
+            self._json(401, {"ok": False, "error": "Sign in again."})
+            return False
+        reply = self._ask({"command": "auth.who", "args": {}, "session": session})
+        if not reply or not reply.get("ok"):
+            self._json(401, {"ok": False, "error": "Sign in again."})
+            return False
+        return True
+
+    def _ask(self, payload: dict) -> dict | None:
+        if not socket_path().exists():
+            return None
+        try:
+            payload["token"] = token_file().read_text().strip()
+        except OSError:
+            return None
+        try:
+            return exchange(socket_path(), payload)
+        except (OSError, json.JSONDecodeError):
+            return None
+
     def _forward(self, payload: dict) -> None:
         if not socket_path().exists():
             self._json(503, {"ok": False, "error": "The admin agent is not running on this server."})
@@ -188,10 +225,17 @@ class AdminHandler(BaseHTTPRequestHandler):
         code = 200 if reply.get("ok") else 400
         if str(reply.get("error", "")).startswith("Sign in again"):
             code = 401
+        self._last_ok = bool(reply.get("ok"))
         self._json(code, reply)
 
-    def _body(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0") or "0")
+    def _body(self) -> dict | None:
+        raw_length = self.headers.get("Content-Length", "0") or "0"
+        try:
+            length = int(raw_length)
+        except ValueError:
+            return None
+        if length < 0:
+            return None
         if length > 1_000_000:
             return {}
         raw = self.rfile.read(length) if length else b""

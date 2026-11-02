@@ -45,8 +45,8 @@ from lib.sessions import SessionBook, SessionError, client_ip, device_label
 
 DENIED_KNOWLEDGE = "You are not allowed to open this knowledge base."
 DENIED_FILE = "You are not allowed to open this file."
-NEED_CODE = "Sign-in needs an authenticator code."
-BAD_CODE = "That authenticator code is not valid."
+NEED_CODE = "That sign-in was not accepted."
+BAD_CODE = "That sign-in was not accepted."
 NEED_MFA = "Microsoft sign-in needs multi-factor authentication."
 NEED_SESSION = "Sign-in needs a second factor."
 PAUSED = "The directory could not be reached. Chat is paused until it answers. You stay signed in."
@@ -146,6 +146,12 @@ def _when(value) -> datetime | None:
     return parsed
 
 
+def _oauth_callback(target: str) -> bool:
+    """Only /oauth/<provider>/callback. A longer path must not match."""
+    parts = (target or "").split("/")
+    return len(parts) == 4 and parts[0] == "" and parts[1] == "oauth" and parts[2] and parts[3] == "callback"
+
+
 class Gate:
     def __init__(
         self,
@@ -180,6 +186,7 @@ class Gate:
         self.lockdown_path = self.sessions_path.parent / "lockdown"
         self.rates = RateWindow()
         self.signin_rates = RateWindow(limit=10, window_seconds=900)
+        self._used_totp: set[str] = set()
         self.book = SessionBook(self.sessions_path)
         self.sessions: dict[str, str] = {}
 
@@ -205,10 +212,36 @@ class Gate:
                 self._go("DELETE")
 
             def _go(self, method: str) -> None:
-                if "websocket" in (self.headers.get("Upgrade") or "").lower():
+                upgrade = (self.headers.get("Upgrade") or "").strip()
+                target = self.path.split("?", 1)[0]
+                if upgrade:
+                    # Exact token only. "websocketx" and a knowledge URL must not
+                    # skip the access checks by looking a bit like a socket.
+                    if upgrade.lower() != "websocket" or not target.startswith("/ws/"):
+                        message = b'{"detail":"This upgrade is not accepted."}'
+                        self.send_response(400)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(message)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(message)
+                        return
                     gate._relay_websocket(self)
                     return
-                length = int(self.headers.get("Content-Length") or 0)
+                raw_length = self.headers.get("Content-Length")
+                try:
+                    length = int(raw_length) if raw_length not in (None, "") else 0
+                except ValueError:
+                    length = -1
+                if length < 0:
+                    message = b'{"detail":"That content length is not accepted."}'
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(message)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(message)
+                    return
                 body = self.rfile.read(length) if length else b""
                 client = self.client_address[0] if isinstance(self.client_address, tuple) else ""
                 status, headers, raw = gate.serve(
@@ -298,6 +331,7 @@ class Gate:
         self._save_member(email, member)
 
     def serve(self, method: str, path: str, headers: dict, body: bytes, client: str = "") -> tuple[int, list[tuple[str, str]], bytes]:
+        client = client_ip(headers, client)
         target = path.split("?", 1)[0]
         if method == "GET" and target in _SKILL_PAGES:
             return self._skill_file(target)
@@ -321,7 +355,7 @@ class Gate:
             return self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."})
         if method == "POST" and target == "/api/v1/auths/signin":
             return self._signin(body, headers, client)
-        if target.startswith("/oauth/") and target.endswith("/callback"):
+        if _oauth_callback(target):
             return self._oauth(method, path, headers, body, client)
         if target in {"/health", "/healthz"}:
             return self._proxy(method, path, headers, body)
@@ -623,13 +657,13 @@ class Gate:
             return self._json(403, {"detail": LOCKDOWN})
         if not email or not code:
             self._note("refused sign-in: authenticator code missing")
-            return self._json(401, {"detail": NEED_CODE})
+            return self._json(401, {"detail": BAD_CODE})
         secret = totp_secret(self.secrets_dir, email, self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", ""))
-        if not secret or not self._code_ok(secret, code):
+        if not secret or not self._code_ok(secret, email, code):
             if email:
                 note_failure(self.lockouts, email, self.clock())
             self._note("refused sign-in: authenticator code rejected")
-            return self._json(401, {"detail": BAD_CODE if secret else NEED_CODE})
+            return self._json(401, {"detail": BAD_CODE})
         if self.book.disabled(email):
             self._note("refused sign-in: account disabled by an administrator")
             return self._end(DISABLED_ACCOUNT)
@@ -638,7 +672,7 @@ class Gate:
         if status != 200:
             note_failure(self.lockouts, email, self.clock())
             self._note("refused sign-in: directory rejected the password")
-            return status, [("Content-Type", "application/json")], raw
+            return self._json(401, {"detail": BAD_CODE})
         try:
             parsed = json.loads(raw.decode() or "{}")
         except json.JSONDecodeError:
@@ -660,21 +694,34 @@ class Gate:
         self._note("accepted sign-in")
         # The browser session is this cookie. Returning only the JSON token leaves
         # Open WebUI on the splash: later calls have no session and come back 401.
-        cookie = f"token={token}; Path=/; HttpOnly; SameSite=Lax"
+        cookie = f"token={token}; Path=/{self._cookie_flags(headers)}"
         response_headers = [("Content-Type", "application/json"), ("Set-Cookie", cookie)]
         for key, value in _headers:
             if key.lower() == "set-cookie" and not value.lower().startswith("token="):
                 response_headers.append((key, value))
         return 200, response_headers, raw
 
-    def _code_ok(self, secret: str, code: str) -> bool:
+    def _code_ok(self, secret: str, email: str, code: str) -> bool:
         import hmac
 
         moment = int(self.clock().timestamp())
         for offset in (0, -30, 30):
-            if hmac.compare_digest(code, totp_code(secret, moment + offset)):
-                return True
+            if not hmac.compare_digest(code, totp_code(secret, moment + offset)):
+                continue
+            step = (moment + offset) // 30
+            mark = f"{email.strip().lower()}:{step}"
+            if mark in self._used_totp:
+                return False
+            self._used_totp.add(mark)
+            if len(self._used_totp) > 256:
+                self._used_totp = set(list(self._used_totp)[-128:])
+            return True
         return False
+
+    def _cookie_flags(self, headers: dict) -> str:
+        proto = self._header(headers, "x-forwarded-proto").split(",")[0].strip().lower()
+        secure = "; Secure" if proto == "https" else ""
+        return f"; HttpOnly; SameSite=Lax{secure}"
 
     def _oauth(self, method, path, headers, body, client: str = ""):
         status, response_headers, raw = self._proxy(method, path, headers, body)
@@ -701,7 +748,7 @@ class Gate:
             self._touch(email)
         kept = [("Content-Type", "application/json")]
         if token_cookie and sso_mfa_ok(claims):
-            kept.append(("Set-Cookie", f"token={token_cookie}; Path=/; HttpOnly"))
+            kept.append(("Set-Cookie", f"token={token_cookie}; Path=/{self._cookie_flags(headers)}"))
         return status, kept, raw
 
     def _remember(self, token: str, email: str, headers: dict, client: str) -> None:
@@ -1070,14 +1117,25 @@ class Gate:
         import socket
 
         headers = {key: value for key, value in handler.headers.items()}
-        client = handler.client_address[0] if isinstance(handler.client_address, tuple) else ""
+        peer = handler.client_address[0] if isinstance(handler.client_address, tuple) else ""
+        client = client_ip(headers, peer)
         if client and not self.rates.allow(client, self.clock()):
             self._note("refused: rate limit")
             self._write_handler(handler, *self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."}))
             return
-        _email, failure = self._authenticate(headers, touch=False)
+        email, failure = self._authenticate(headers, touch=False)
         if failure:
             self._write_handler(handler, *failure)
+            return
+        action, _groups = self._directory(email, headers)
+        if action == "end":
+            self._write_handler(handler, *self._end(DIRECTORY_END))
+            return
+        if self._locked_down() and not self._break_glass(email):
+            self._write_handler(handler, *self._json(403, {"detail": LOCKDOWN}))
+            return
+        if action == "pause":
+            self._write_handler(handler, *self._pause())
             return
         parts = urlsplit(self.upstream)
         try:
@@ -1087,9 +1145,10 @@ class Gate:
             return
         lines = [f"GET {handler.path} HTTP/1.1", f"Host: {parts.hostname}:{parts.port or 80}"]
         for key, value in headers.items():
-            if key.lower() in {"host", "content-length", "x-wingman-gate"} or "\r" in value or "\n" in value:
+            if key.lower() in {"host", "content-length", "upgrade", "x-wingman-gate"} or "\r" in value or "\n" in value:
                 continue
             lines.append(f"{key}: {value}")
+        lines.append("Upgrade: websocket")
         token = self._bearer(headers)
         if token and not any(key.lower() == "authorization" for key in headers):
             lines.append(f"Authorization: Bearer {token}")

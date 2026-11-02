@@ -822,6 +822,9 @@ def _apply(raw: dict, log=log_print) -> dict:
     env_path = STATE / "env"
     env_path.write_text(format_env(env))
     env_path.chmod(0o600)
+    from lib.env_scope import write_service_envs
+
+    write_service_envs(env, env_path.parent / "env.d")
     from lib.security.mail import write_alert_config
 
     write_alert_config(STATE, answers)
@@ -1051,7 +1054,7 @@ def write_localhost_cert(directory: Path) -> None:
         capture_output=True,
     )
     os.chmod(cert, 0o644)
-    os.chmod(key, 0o644)
+    os.chmod(key, 0o600)
 
 
 def domain_help(ip: str) -> str:

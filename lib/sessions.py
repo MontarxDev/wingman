@@ -64,17 +64,51 @@ def device_label(user_agent: str) -> str:
     return f"{browser} on {platform}"
 
 
+def trusted_proxy_ips() -> set[str]:
+    """Exact addresses allowed to set X-Forwarded-For. A network range is ignored.
+
+    127.0.0.1 covers a gate reached on the host. The name ``caddy`` is the
+    container on the web network. 172.16.0.0/12 is not trusted: another
+    container could then pick the client address.
+    """
+    import ipaddress
+    import os
+    import socket
+
+    found: set[str] = set()
+    raw = os.environ.get("WINGMAN_TRUSTED_PROXY", "127.0.0.1,::1,caddy")
+    for item in raw.split(","):
+        name = item.strip()
+        if not name or "/" in name:
+            continue
+        try:
+            found.add(str(ipaddress.ip_address(name)))
+            continue
+        except ValueError:
+            pass
+        try:
+            for info in socket.getaddrinfo(name, None):
+                found.add(str(ipaddress.ip_address(info[4][0])))
+        except (OSError, ValueError):
+            continue
+    return found
+
+
 def client_ip(headers: dict, socket_ip: str = "") -> str:
-    forwarded = ""
-    for key, value in headers.items():
-        if str(key).lower() == "x-forwarded-for":
-            forwarded = str(value)
-            break
-    if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first[:80]
-    return (socket_ip or "unknown")[:80]
+    peer = (socket_ip or "").strip()
+    if peer and peer in trusted_proxy_ips():
+        forwarded = ""
+        for key, value in headers.items():
+            if str(key).lower() == "x-forwarded-for":
+                forwarded = str(value)
+                break
+            if str(key).lower() == "x-real-ip" and not forwarded:
+                forwarded = str(value)
+        if forwarded:
+            first = forwarded.split(",")[0].strip()
+            if first:
+                return first[:80]
+    return (peer or "unknown")[:80]
 
 
 def _normalize_token(token: str) -> str:

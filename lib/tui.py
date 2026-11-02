@@ -98,8 +98,13 @@ class Installer:
     message: str = ""
 
     def questions(self) -> list[Section]:
-        """One setting per step. The review screen is not a setting."""
-        return [section for section in self.sections if section.kind in {"choice", "text"}]
+        """One setting per step. The review screen is not a setting.
+
+        vLLM weight questions stay hidden while the engine is Ollama.
+        """
+        engine = self.values.get("engine") or self.profile.get("engine") or "ollama"
+        hidden = {"four_bit", "quant"} if engine == "ollama" else set()
+        return [section for section in self.sections if section.kind in {"choice", "text"} and section.id not in hidden]
 
     def step_count(self) -> int:
         return len(self.questions()) + 1
@@ -266,10 +271,10 @@ class Installer:
             lines.append(_fit(self.message, width))
         lines.append("─" * width)
         if self.on_review():
-            lines.append(_fit("Left back     Right or Enter install     q quit", width))
+            lines.extend(_wrap("Left back. Right or Enter installs. Esc quits.", width))
         else:
-            lines.append(_fit("Up/Down choose     Left back     Right or Enter next     q quit", width))
-        return "\n".join(lines) + "\n"
+            lines.extend(_wrap("Up or Down chooses. Left goes back. Right or Enter goes on. Esc quits.", width))
+        return "\r\n".join(lines) + "\r\n"
 
     def _render_choice(self, section: Section, width: int) -> list[str]:
         self.cursor = max(0, min(self.cursor, max(0, len(section.choices) - 1)))
@@ -320,16 +325,15 @@ class Installer:
         return lines
 
     def _explain(self, choice: Choice, width: int) -> list[str]:
-        block = [
-            _fit(f"If on: {choice.if_on}", width),
-            _fit(f"If off: {choice.if_off}", width),
-        ]
+        block: list[str] = []
+        block.extend(_wrap(f"If on: {choice.if_on}", width))
+        block.extend(_wrap(f"If off: {choice.if_off}", width))
         if choice.recommended:
-            block.append(_fit("Recommended for most", width))
+            block.extend(_wrap("Recommended for most", width))
         for line in choice.pros:
-            block.append(_fit(f"  + {line}", width))
+            block.extend(_wrap(f"+ {line}", width))
         for line in choice.cons:
-            block.append(_fit(f"  - {line}", width))
+            block.extend(_wrap(f"- {line}", width))
         return block
 
     def _section(self, section_id: str) -> Section:
@@ -643,11 +647,27 @@ def _model_choices(profile: dict) -> list[Choice]:
     return rows
 
 
+def _wrap(text: str, width: int) -> list[str]:
+    words = str(text).split()
+    if not words:
+        return [""]
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        trial = word if not current else current + " " + word
+        if len(trial) <= max(8, width):
+            current = trial
+            continue
+        if current:
+            lines.append(current)
+        current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
 def _fit(text: str, width: int) -> str:
-    text = " ".join(str(text).split())
-    if len(text) <= width:
-        return text
-    return text[: width - 1] + "…"
+    return _wrap(text, width)[0]
 
 
 def read_key(stream) -> str:
@@ -656,8 +676,6 @@ def read_key(stream) -> str:
     if not char:
         return "quit"
     if char == "\x03":
-        return "quit"
-    if char in {"q", "Q"}:
         return "quit"
     if char in {"\r", "\n"}:
         return "enter"
@@ -687,8 +705,13 @@ def run_installer(installer: Installer, *, input_stream, output_stream) -> dict:
             output_stream.write(installer.render())
             output_stream.flush()
             key = read_key(input_stream)
-            if key == "quit":
-                raise SystemExit("Installer cancelled. Nothing was changed.")
+            if key in {"quit", "esc"}:
+                output_stream.write("\r\nCancel setup? Press Esc or Ctrl-C again to quit. Any other key continues.\r\n")
+                output_stream.flush()
+                again = read_key(input_stream)
+                if again in {"quit", "esc"}:
+                    raise SystemExit("Installer cancelled. Nothing was changed.")
+                continue
             installer.handle(key)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)

@@ -330,14 +330,14 @@ def proxy_trusted(peer: str, trusted_proxies: str) -> bool:
 
 
 def ip_allowed(peer: str, forwarded: str, rules: str, trusted_proxies: str = "") -> bool:
-    """True when the address is inside an allowlist. An empty list allows every address.
+    """True when the address is inside an allowlist. An empty list allows nobody.
 
     X-Forwarded-For is used only when the TCP peer is a trusted proxy. A client
     that can open the port directly cannot pick an allowlisted address by header.
     """
     lines = [line.strip() for line in rules.splitlines() if line.strip() and not line.strip().startswith("#")]
     if not lines:
-        return True
+        return False
     candidate = peer.strip()
     if forwarded.strip() and proxy_trusted(peer, trusted_proxies):
         candidate = forwarded.split(",")[0].strip()
@@ -358,12 +358,17 @@ def ip_allowed(peer: str, forwarded: str, rules: str, trusted_proxies: str = "")
 
 
 def client_allowed(peer: str, forwarded: str, rules_path: str, trusted_proxies: str = "") -> bool:
+    """Missing, unreadable, or empty allowlist files deny the request."""
     if not rules_path:
-        return True
+        return False
     path = Path(rules_path)
-    if not path.is_file():
-        return True
-    return ip_allowed(peer, forwarded, path.read_text(), trusted_proxies)
+    try:
+        text = path.read_text()
+    except OSError:
+        return False
+    if not text.strip():
+        return False
+    return ip_allowed(peer, forwarded, text, trusted_proxies)
 
 
 def update_plan(confirmed: bool, backup_ok: bool, health_ok: bool) -> list[str]:

@@ -176,6 +176,40 @@
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
+    <section id="step-preset" hidden>
+      <h2>Industry preset</h2>
+      <p class="note">A preset fills retention, memory, and groups. It is a starting point, not a compliance certificate. If on, those values are applied. If off, you keep the choices on the later screens.</p>
+      <fieldset data-setting="preset">
+        <legend>Preset</legend>
+        <label class="check"><input type="radio" name="preset" value="" checked> No preset — I will choose each setting</label>
+        <label class="check"><input type="radio" name="preset" value="schools"> Schools — a school year of chats, memory off. If on: chats kept 365 days and groups staff and students. If off: nothing industry-specific is applied.</label>
+        <label class="check"><input type="radio" name="preset" value="finance"> Finance — long retention, memory off. If on: chats kept 2555 days. If off: you pick retention yourself.</label>
+        <label class="check"><input type="radio" name="preset" value="small-business"> Small business — memory people can turn on. If on: memory starts on. If off: memory stays off until you enable it.</label>
+        <label class="check"><input type="radio" name="preset" value="email-contract"> Email and contracts — memory off so one matter does not leak into the next.</label>
+      </fieldset>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-memory" hidden>
+      <h2>Personal memory</h2>
+      <fieldset data-setting="memory">
+        <legend>Memory</legend>
+        <label class="check"><input type="radio" name="memory" value="off" checked> Memory off. If on, you would be keeping a private note per person. If off, the assistant starts from the current conversation only.</label>
+        <label class="check"><input type="radio" name="memory" value="on"> Memory on, and each person can turn it off. If on, notes stay in that person's folder. If off, people re-explain preferences each time.</label>
+      </fieldset>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-storage" hidden>
+      <h2>Storage path</h2>
+      <div data-setting="storage">
+        <label for="storage-root">Optional storage path</label>
+        <input id="storage-root" placeholder="/mnt/nas/wingman">
+        <p class="note">Leave blank to keep files on this server. If on, an absolute path such as a mounted NAS is used with the same per-person rules. If off, the local folders stay.</p>
+      </div>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
     <section id="step-org" hidden>
       <h2>Organization and break-glass admin</h2>
       <label for="org-name">Organization name</label>
@@ -491,8 +525,8 @@
     </section>
   </main>
   <script>
-    const steps = ["welcome", "hardware", "org", "branding", "auth", "groups", "m365", "addons", "security", "review"];
-    const labels = ["Welcome", "Hardware", "Organization", "Branding", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Security", "Review"];
+    const steps = ["welcome", "hardware", "preset", "memory", "storage", "org", "branding", "auth", "groups", "m365", "addons", "security", "review"];
+    const labels = ["Welcome", "Hardware", "Preset", "Memory", "Storage", "Organization", "Branding", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Security", "Review"];
     const brandFiles = { logo_light: "", logo_dark: "", favicon: "" };
     const BRAND_ATTEST = "I attest that end users with direct access will not exceed 50 in any rolling 30 days.";
     let index = 0;
@@ -518,15 +552,81 @@
       document.querySelectorAll("main > section").forEach((node) => { node.hidden = node.id !== id; });
     }
 
+    function paneize(sectionId) {
+      const section = document.getElementById(sectionId);
+      if (!section || section.dataset.paned) return;
+      const actions = section.querySelector(":scope > .actions");
+      const nodes = [...section.children].filter((node) => node !== actions && node.tagName !== "H2");
+      const groups = [];
+      let bucket = [];
+      function flush() {
+        if (!bucket.length) return;
+        const wrap = document.createElement("div");
+        wrap.dataset.setting = sectionId + "-" + groups.length;
+        wrap.hidden = true;
+        const hint = bucket.map((node) => (node.id || "") + " " + (node.className || "")).join(" ");
+        if (hint.includes("entra")) wrap.dataset.when = "entra";
+        if (hint.includes("ldap")) wrap.dataset.when = "ldap";
+        if (hint.includes("smtp")) wrap.dataset.when = "smtp";
+        const marked = bucket.find((node) => node.dataset && node.dataset.when);
+        if (marked) wrap.dataset.when = marked.dataset.when;
+        bucket.forEach((node) => wrap.appendChild(node));
+        groups.push(wrap);
+        bucket = [];
+      }
+      nodes.forEach((node) => {
+        if (node.tagName === "FIELDSET" || (node.tagName === "DIV" && node.id)) {
+          flush();
+          bucket = [node];
+          flush();
+          return;
+        }
+        if (node.tagName === "LABEL" && bucket.length) flush();
+        bucket.push(node);
+      });
+      flush();
+      groups.forEach((wrap) => section.insertBefore(wrap, actions));
+      section.dataset.paned = "1";
+    }
+
+    function settingVisible(node) {
+      const when = node.dataset.when || "";
+      if (when === "entra" && authMode() !== "entra") return false;
+      if (when === "ldap" && authMode() !== "ldap") return false;
+      if (when === "smtp" && picked("alerts") !== "smtp") return false;
+      if (when === "vllm" && engineMode() === "ollama") return false;
+      return true;
+    }
+
+    function screens() {
+      return [...document.querySelectorAll("[data-setting], section[id^='step-']:not([data-paned])")].filter((node) => {
+        if (node.id === "step-progress" || node.id === "step-done" || node.id === "step-gate") return false;
+        if (node.dataset.setting) return settingVisible(node);
+        return true;
+      });
+    }
+
+    function showScreen(node) {
+      document.querySelectorAll("main > section").forEach((section) => { section.hidden = true; });
+      document.querySelectorAll("[data-setting]").forEach((pane) => { pane.hidden = true; });
+      if (!node) return;
+      if (node.dataset.setting) {
+        node.hidden = false;
+        const parent = node.closest("section");
+        if (parent) parent.hidden = false;
+      } else {
+        node.hidden = false;
+      }
+    }
+
     function paintSteps() {
       const list = $("step-list");
       list.replaceChildren();
-      labels.forEach((label, position) => {
-        const item = document.createElement("li");
-        item.textContent = label;
-        if (position === index) item.setAttribute("aria-current", "step");
-        list.append(item);
-      });
+      const count = screens().length || labels.length;
+      const item = document.createElement("li");
+      item.textContent = "Setting " + (index + 1) + " of " + count;
+      item.setAttribute("aria-current", "step");
+      list.append(item);
     }
 
     function authMode() {
@@ -737,6 +837,10 @@
         tool_groups: $("m365-groups").value.split(",").map((part) => part.trim()).filter(Boolean),
         model: $("model").value,
         engine: engineMode(),
+        preset: picked("preset"),
+        memory_enabled: picked("memory") === "on",
+        memory_user_toggle: picked("memory") === "on",
+        storage_root: ($("storage-root").value || "").trim(),
         concurrent_users: Number($("users").value || "4"),
         vision: $("vision").checked,
         addons,
@@ -924,16 +1028,21 @@
     }
 
     function go(next) {
-      if (next > index && !validate(steps[index])) return;
+      const list = screens();
+      if (!list.length) return;
+      if (next < 0) next = 0;
+      if (next >= list.length) next = list.length - 1;
+      if (next > index && !validate(list[index] && list[index].id ? list[index].id.replace("step-", "") : "")) return;
       index = next;
       paintSteps();
-      if (steps[index] === "branding") paintBrand();
-      if (steps[index] === "review") {
+      const node = list[index];
+      if (node && (node.id === "step-branding" || (node.dataset.setting || "").startsWith("step-branding"))) paintBrand();
+      if (node && node.id === "step-review") {
         review();
         loadVolumeNote();
       }
-      show("step-" + steps[index]);
-      const heading = document.querySelector("#step-" + steps[index] + " h2");
+      showScreen(node);
+      const heading = node && (node.querySelector("h2") || node.closest("section") && node.closest("section").querySelector("h2"));
       if (heading) {
         heading.setAttribute("tabindex", "-1");
         heading.focus();
@@ -1010,7 +1119,9 @@
         if (state.answers.org_name) $("org-name").value = state.answers.org_name;
         if (state.answers.admin_email) $("admin-email").value = state.answers.admin_email;
         if (state.answers.groups) $("groups").value = state.answers.groups.join("\n");
-        show("step-welcome");
+        ["step-hardware", "step-branding", "step-auth", "step-addons", "step-security"].forEach(paneize);
+        index = 0;
+        go(0);
         paintSteps();
       } catch (error) {
         banner($("gate-error"), false, error.message);

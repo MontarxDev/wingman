@@ -177,7 +177,32 @@ button {
 html[data-theme="dark"] button { color: #241c14; }
 html[data-theme="dark"] .sidebar nav button,
 html[data-theme="dark"] #theme-toggle { color: var(--nav-ink); }
-button.secondary { background: transparent; color: var(--accent); }
+button.secondary, #logout, #nav-toggle {
+  background: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--ink);
+}
+html[data-theme="dark"] button.secondary,
+html[data-theme="dark"] #logout,
+html[data-theme="dark"] #nav-toggle {
+  background: #3a3128;
+  color: #f6f1e7;
+  border-color: #f0d2b4;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
+@media (max-width: 860px) {
+  .sidebar { display: none; }
+  .sidebar.open { display: block; }
+}
 .brand img, #login-logo { max-height: 36px; max-width: 160px; vertical-align: middle; }
 button.danger { background: var(--bad); border-color: var(--bad); color: white; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }

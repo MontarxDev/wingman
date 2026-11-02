@@ -91,8 +91,9 @@ class ReuseGlueTests(unittest.TestCase):
         self.assertTrue(client_allowed("172.18.0.2", "10.1.2.3, 172.18.0.2", _rules(rules), trusted))
         self.assertFalse(client_allowed("172.18.0.2", "8.8.8.8", _rules(rules), trusted))
         self.assertFalse(client_allowed("172.18.0.2", "10.1.2.3", _rules(rules)))
-        self.assertTrue(client_allowed("8.8.8.8", "", _rules("")))
-        self.assertTrue(client_allowed("8.8.8.8", "", ""))
+        self.assertFalse(client_allowed("8.8.8.8", "", _rules("")))
+        self.assertFalse(client_allowed("8.8.8.8", "", ""))
+        self.assertFalse(client_allowed("8.8.8.8", "", str(Path(tempfile.mkdtemp()) / "missing")))
 
     def test_cert_expiry_is_an_alert_label_and_the_outbox_does_not_send_mail(self) -> None:
         self.assertLess(cert_days_left("notAfter=Oct  1 00:00:00 2026 GMT", NOW), 30)

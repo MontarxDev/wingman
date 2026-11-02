@@ -199,6 +199,17 @@ def _name(value: str) -> str:
     return text
 
 
+LONG_JOBS = {
+    "models.install",
+    "components.update",
+    "components.update_all",
+    "components.revert",
+    "backups.run",
+    "backups.restore",
+    "updates.apply",
+}
+
+
 def _rel(value: str) -> str:
     text = (value or "").strip().replace("\\", "/")
     if not text or text.startswith("/") or ".." in text.split("/"):
@@ -240,6 +251,7 @@ class AdminAgent:
             "access.disable": self.access_disable,
             "sessions.list": self.sessions_list,
             "sessions.revoke": self.sessions_revoke,
+            "jobs.get": self.jobs_get,
             "chat.sessions": self.chat_sessions,
             "chat.revoke": self.chat_revoke,
             "chat.revoke_all": self.chat_revoke_all,
@@ -358,6 +370,8 @@ class AdminAgent:
         self._allow(session, command)
         if command in REAUTH:
             self._reauth(args, actor)
+        if self.execute and command in LONG_JOBS:
+            return self._start_job(command, args, actor)
         try:
             result = self._commands[command](args, actor)
         except AgentError:
@@ -552,7 +566,34 @@ class AdminAgent:
         if not hmac.compare_digest(code, totp_code(secret_path.read_text().strip(), int(time.time()))):
             self._audit("auth.fail", {"actor": upn, "outcome": "mfa-failed"}, upn)
             raise AgentError("That authenticator code was not accepted.")
+        if self._totp_replayed(upn, code):
+            self._audit("auth.fail", {"actor": upn, "outcome": "mfa-replay"}, upn)
+            raise AgentError("That authenticator code was not accepted.")
         return self._issue(upn, [ADMIN_GROUP], True)
+
+    def _totp_replayed(self, upn: str, code: str) -> bool:
+        step = int(time.time()) // 30
+        path = self.state / "secrets" / "totp-replay.json"
+        data: dict = {}
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text() or "{}")
+                if isinstance(loaded, dict):
+                    data = loaded
+            except (OSError, json.JSONDecodeError):
+                data = {}
+        used = [str(item) for item in data.get("used") or []]
+        mark = f"{upn}:{step}:{code}"
+        if mark in used:
+            return True
+        used.append(mark)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"used": used[-64:]}) + "\n")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return False
 
     def _login_assertion(self, token: str) -> dict:
         key_path = self.state / "secrets" / "admin-oidc.key"
@@ -582,6 +623,7 @@ class AdminAgent:
             "upn": upn,
             "groups": groups,
             "mfa": mfa,
+            "handle": os.urandom(4).hex(),
             "expires": datetime.fromtimestamp(expires, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
@@ -980,27 +1022,77 @@ class AdminAgent:
         os.chmod(disabled, 0o600)
         return {"upn": upn, "actions": actions}
 
+    def _start_job(self, command: str, args: dict, actor: str) -> dict:
+        job_id = os.urandom(8).hex()
+        folder = self.state / "runtime" / "jobs"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{job_id}.json"
+
+        def write(payload: dict) -> None:
+            path.write_text(json.dumps(payload) + "\n")
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+
+        write({"id": job_id, "command": command, "state": "running"})
+
+        def work() -> None:
+            try:
+                result = self._commands[command](args, actor)
+                write({"id": job_id, "command": command, "state": "done", "result": result})
+            except AgentError as exc:
+                write({"id": job_id, "command": command, "state": "error", "error": str(exc)})
+            except Exception as exc:
+                write({"id": job_id, "command": command, "state": "error", "error": str(exc)})
+
+        threading.Thread(target=work, name=f"wingman-job-{job_id[:8]}", daemon=True).start()
+        return {"job_id": job_id, "state": "running"}
+
+    def jobs_get(self, args: dict, actor: str) -> dict:
+        del actor
+        job_id = str(args.get("id") or "").strip()
+        if not job_id or "/" in job_id or ".." in job_id:
+            raise AgentError("That job was not found.")
+        path = self.state / "runtime" / "jobs" / f"{job_id}.json"
+        if not path.is_file():
+            raise AgentError("That job was not found.")
+        try:
+            payload = json.loads(path.read_text() or "{}")
+        except json.JSONDecodeError as exc:
+            raise AgentError("That job record is unreadable.") from exc
+        return payload if isinstance(payload, dict) else {"id": job_id, "state": "error", "error": "That job record is unreadable."}
+
     def sessions_list(self, args: dict, actor: str) -> dict:
         del args
         rows = []
         for key, row in self._sessions().items():
-            rows.append({"id": key, "upn": row.get("upn"), "expires": row.get("expires"), "current": row.get("upn") == actor})
+            handle = str(row.get("handle") or "")
+            if not handle or handle == key:
+                continue
+            rows.append({"id": handle, "upn": row.get("upn"), "expires": row.get("expires"), "current": row.get("upn") == actor})
         return {"sessions": rows}
+
+    def _session_key(self, handle: str) -> str:
+        for key, row in self._sessions().items():
+            if str(row.get("handle") or "") == handle:
+                return key
+        return ""
 
     def sessions_revoke(self, args: dict, actor: str) -> dict:
         del actor
-        session_id = str(args.get("id", "")).strip()
-        self._confirm(args, session_id)
-        found = self._sessions()
-        if session_id not in found:
+        handle = str(args.get("id", "")).strip()
+        self._confirm(args, handle)
+        session_id = self._session_key(handle)
+        if not session_id:
             raise AgentError("That session is not active.")
-        upn = found[session_id].get("upn")
+        upn = self._sessions()[session_id].get("upn")
 
         def change(rows: dict) -> None:
             rows.pop(session_id, None)
 
         self._update_sessions(change)
-        return {"revoked": session_id, "upn": upn}
+        return {"revoked": handle, "upn": upn}
 
     def _book(self):
         from lib.sessions import SessionBook
@@ -1578,6 +1670,28 @@ class AdminAgent:
             "default_group": default_chat_group(env),
         }
 
+    def _installed_models(self) -> set[str]:
+        if not self.execute:
+            return set()
+        names: set[str] = set()
+        text, code = self._checked(self._compose_argv("exec", "-T", "ollama", "ollama", "list"))
+        if code in (0, None):
+            for line in text.splitlines()[1:]:
+                token = line.split()
+                if token:
+                    names.add(token[0])
+        probe, probe_code = self._checked(self._compose_argv("exec", "-T", "vllm", "python", "-c", "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/v1/models', timeout=4).read().decode())"))
+        if probe_code in (0, None) and (probe.startswith("{") or probe.startswith("[")):
+            try:
+                payload = json.loads(probe[probe.find("{") if "{" in probe else probe.find("[") :])
+            except json.JSONDecodeError:
+                payload = {}
+            rows = payload.get("data", payload if isinstance(payload, list) else [])
+            for row in rows if isinstance(rows, list) else []:
+                if isinstance(row, dict) and row.get("id"):
+                    names.add(str(row["id"]))
+        return names
+
     def models_library(self, args: dict, actor: str) -> dict:
         del actor
         from lib.models import library_rows
@@ -1585,8 +1699,9 @@ class AdminAgent:
         downloaded = args.get("downloaded") or []
         if isinstance(downloaded, str):
             downloaded = [part.strip() for part in downloaded.split(",") if part.strip()]
+        present = set(str(item) for item in downloaded) | self._installed_models()
         rows = library_rows(
-            downloaded=set(str(item) for item in downloaded),
+            downloaded=present,
             engine=str(args.get("engine") or ""),
             quant=str(args.get("quant") or ""),
             licence=str(args.get("licence") or ""),
@@ -1679,7 +1794,11 @@ class AdminAgent:
 
     def models_test(self, args: dict, actor: str) -> dict:
         del args, actor
-        return {"note": "The capability check runs from the server command wingman models test. This console records that you asked."}
+        if not self.execute:
+            return {"ok": False, "note": "The capability test did not run. It needs the office server, where it asks the installed model for a short reply."}
+        text, code = self._checked(self._compose_argv("exec", "-T", "ollama", "ollama", "run", self._env().get("WINGMAN_MODEL", "qwen2.5:0.5b"), "Reply with the single word ready."))
+        ok = code in (0, None) and "ready" in text.lower()
+        return {"ok": ok, "note": text[-400:] or ("The model answered." if ok else "The model did not answer.")}
 
     def engine_set(self, args: dict, actor: str) -> dict:
         del actor

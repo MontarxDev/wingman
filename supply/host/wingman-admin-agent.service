@@ -13,6 +13,11 @@ RuntimeDirectoryMode=0750
 # A crash used to delete /run/wingman and the admin container could not mount it.
 RuntimeDirectoryPreserve=yes
 WorkingDirectory=/opt/wingman
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/etc/wingman /srv/wingman /run/wingman /var/lib/wingman /var/log
 
 [Install]
 WantedBy=multi-user.target

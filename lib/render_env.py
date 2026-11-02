@@ -584,13 +584,22 @@ def render_caddy(env: dict[str, str]) -> str:
 
 {local_http}
 {local_https}"""
+    lan_https = f"""https:// {{
+	tls internal {{
+		protocols tls1.2 tls1.3
+	}}
+{security}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
+"""
     return f"""{{
 	admin off
 {global_options}}}
 
 http://:80 {{
-{routes}}}
+	@not_local not remote_ip 127.0.0.1/32 ::1/128
+	redir @not_local https://{{host}}{{uri}} permanent
+}}
 
+{lan_https}
 {local_http}
 {local_https}"""
 

@@ -213,7 +213,7 @@ wingman_apply_accounts() {
   install -d -m 0750 -o wingman -g wingman /var/lib/wingman
   install -d -m 2770 -o root -g wingman /srv/wingman/shared /srv/wingman/backups /etc/wingman /etc/wingman/ingest
   chmod 750 /etc/wingman
-  install -d -m 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/runtime
+  install -d -m 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/secrets/totp /etc/wingman/runtime
   chmod 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/runtime
   if [[ ! -s /etc/wingman/secrets/admin-agent.token ]]; then
     ( umask 077; openssl rand -hex 32 > /etc/wingman/secrets/admin-agent.token )
@@ -569,11 +569,14 @@ install_docker
 
 if [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>&1; then
   if ! dpkg -s nvidia-container-toolkit >/dev/null 2>&1; then
-    curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey -o /tmp/nvidia-container-toolkit.asc
-    require_fingerprint /tmp/nvidia-container-toolkit.asc "${NVIDIA_KEY_FINGERPRINT}"
+    nvidia_asc="$(mktemp)"
+    cleanup_nvidia_asc() { rm -f "${nvidia_asc}"; }
+    trap cleanup_nvidia_asc EXIT
+    curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey -o "${nvidia_asc}"
+    require_fingerprint "${nvidia_asc}" "${NVIDIA_KEY_FINGERPRINT}"
     rm -f /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-    gpg --batch --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg /tmp/nvidia-container-toolkit.asc
-    rm -f /tmp/nvidia-container-toolkit.asc
+    gpg --batch --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg "${nvidia_asc}"
+    rm -f "${nvidia_asc}"
     chmod a+r /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
     require_fingerprint /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg "${NVIDIA_KEY_FINGERPRINT}"
     # shellcheck disable=SC1091
