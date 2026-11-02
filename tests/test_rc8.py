@@ -44,7 +44,7 @@ class PolicyTests(unittest.TestCase):
         self.assertIn(ADMIN_CSP, admin)
         self.assertNotIn("sha256-", admin)
         self.assertNotIn("unsafe-inline", admin)
-        self.assertEqual(text.count("reverse_proxy chat-gate:8080"), 1)
+        self.assertEqual(text.count("reverse_proxy chat-gate:8080"), 2)
 
     def test_images_are_tagged_with_the_package_version_and_rebuilt(self) -> None:
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()

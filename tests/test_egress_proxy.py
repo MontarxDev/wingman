@@ -188,7 +188,8 @@ class SpliceTests(unittest.TestCase):
         self.assertEqual(dialed, {"host": "registry.ollama.ai", "port": 443})
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
         self.assertIn("HTTPS_PROXY: http://172.30.80.1:15080", compose)
-        self.assertIn("NO_PROXY: localhost,127.0.0.1", compose)
+        self.assertIn("NO_PROXY: 0.0.0.0,localhost,127.0.0.1", compose)
+        self.assertIn("no_proxy: 0.0.0.0,localhost,127.0.0.1,::1,ollama,", compose)
         self.assertIn("subnet: 172.30.80.0/24", compose)
         updates = (ROOT / "supply" / "egress-updates.txt").read_text()
         for name in ("registry.ollama.ai", "huggingface.co", "cdn-lfs.huggingface.co", "hf.co"):
@@ -203,6 +204,15 @@ class SpliceTests(unittest.TestCase):
         self.assertIn("https://127.0.0.1, https://localhost", named)
         self.assertIn("tls internal", named)
         self.assertIn("https://127.0.0.1, https://localhost", plain)
+        self.assertNotIn("auto_https off", plain)
+        self.assertIn("http://:80", plain)
+        self.assertIn("disable --now wingman-egress-proxy.service", (ROOT / "scripts" / "egress.sh").read_text())
+        from lib.access import access_model_ids
+
+        live = ["qwen2.5:0.5b:latest", "nomic-embed-text:latest"]
+        self.assertEqual(access_model_ids(live, "qwen2.5:0.5b"), ["qwen2.5:0.5b:latest"])
+        self.assertEqual(access_model_ids(["qwen2.5:0.5b"], "qwen2.5:0.5b"), ["qwen2.5:0.5b"])
+        self.assertNotIn("qwen2.5:0.5b", access_model_ids(live, "qwen2.5:0.5b"))
 
 
 if __name__ == "__main__":

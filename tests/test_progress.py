@@ -113,6 +113,7 @@ class ProgressTests(unittest.TestCase):
         )
         try:
             log.begin("chat")
+            log.download = {"eta_seconds": 0, "percent": 1}
             first = log.snapshot()["remaining_seconds"]
             self.assertEqual(first, 34 * 60)
             clock.now += 180

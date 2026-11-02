@@ -21,6 +21,17 @@ rollback_wingman_egress() {
   if command -v ufw >/dev/null 2>&1; then
     ufw --force delete allow from "${subnet}" to any port "${proxy_port}" proto tcp >/dev/null 2>&1 || true
   fi
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now wingman-egress-proxy.service >/dev/null 2>&1 || true
+  fi
+  if [[ -f /run/wingman-egress-proxy.pid ]]; then
+    local proxy_pid
+    proxy_pid="$(cat /run/wingman-egress-proxy.pid 2>/dev/null || true)"
+    if [[ -n "${proxy_pid}" ]]; then
+      kill "${proxy_pid}" 2>/dev/null || true
+    fi
+    rm -f /run/wingman-egress-proxy.pid
+  fi
   while "${ipt}" -D DOCKER-USER -j WINGMAN-EGRESS 2>/dev/null; do
     :
   done

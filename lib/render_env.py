@@ -575,16 +575,17 @@ def render_caddy(env: dict[str, str]) -> str:
 {breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
 
 {local_site}"""
+    # auto_https off makes `tls internal` answer with a TLS internal_error alert.
+    # The public listener is plain HTTP. Localhost is an explicit HTTPS site.
     return f"""{{
 	admin off
-	auto_https off
 	servers {{
 		max_header_size 16kb
 		protocols h1 h2
 	}}
 }}
 
-:80 {{
+http://:80 {{
 {security}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
 
 {local_site}"""

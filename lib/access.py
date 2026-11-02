@@ -43,6 +43,37 @@ def group_grants(group_id: str, *, write: bool = False) -> list[dict]:
     return grants
 
 
+def access_model_ids(live_ids: list[str], preferred: str) -> list[str]:
+    """Model ids that should receive the group grant.
+
+    Ollama often lists ``name:latest`` while the installer stores ``name``.
+    Granting only the stored name creates a database row that is not the
+    running model, and Open WebUI then hides the real model from every
+    non-admin. Permitted users see an empty ``/api/models`` and chat returns 400.
+    """
+    preferred = (preferred or "").strip()
+    base = preferred[: -len(":latest")] if preferred.endswith(":latest") else preferred
+    chosen: list[str] = []
+
+    def add(value: str) -> None:
+        if value and value not in chosen:
+            chosen.append(value)
+
+    for item in live_ids:
+        text = str(item or "").strip()
+        bare = text[: -len(":latest")] if text.endswith(":latest") else text
+        if text and (not base or bare == base):
+            add(text)
+    if base and base in live_ids:
+        add(base)
+    twin = f"{base}:latest" if base else ""
+    if twin and twin in live_ids:
+        add(twin)
+    if not chosen and preferred:
+        add(preferred)
+    return chosen
+
+
 def grants_for_groups(group_ids: list[str], *, write: bool = False) -> list[dict]:
     grants: list[dict] = []
     for group_id in group_ids:

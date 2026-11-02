@@ -345,12 +345,10 @@ class InstallLog:
                 if position < index:
                     continue
                 planned += item.usual_minutes * 60
-            # Count down from the plan. A stuck download ETA must not freeze the total.
+            # Count down with the clock. A download line that reports ETA 0 used to
+            # pin this at the sum of the later steps (34 minutes on the image and
+            # model steps) for the whole step.
             remaining = max(0.0, planned - step_elapsed)
-            if download and download.get("eta_seconds") is not None:
-                later = planned - usual_seconds
-                via_download = max(0.0, later + float(download["eta_seconds"]))
-                remaining = min(remaining, via_download)
             if not self.steps:
                 remaining = 0.0
             note = f"Still working, this step usually takes ~{usual} min."

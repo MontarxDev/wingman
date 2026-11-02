@@ -63,6 +63,10 @@ class PackagePlanTests(unittest.TestCase):
         self.assertIn("base build-essential", debian_packages)
         self.assertIn("base python3-dev", debian_packages)
         self.assertIn("base libyara-dev", debian_packages)
+        depends = (ROOT / "packaging" / "build-deb.sh").read_text()
+        self.assertIn("build-essential", depends)
+        self.assertIn("python3-dev", depends)
+        self.assertIn("libyara-dev", depends)
         self.assertIn("supply iptables", debian_packages)
 
         arch = _bash(PLAN, {"ID": "arch", "VERSION_ID": "", "ID_LIKE": "", "VERSION_CODENAME": ""})

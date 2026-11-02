@@ -77,6 +77,20 @@ class GvisorArchiveTests(unittest.TestCase):
         self.assertTrue((folder / "runsc").stat().st_mode & stat.S_IXUSR)
         self.assertNotIn(b"bad", (folder / "runsc").read_bytes())
 
+    def test_a_running_binary_is_left_alone_when_the_bytes_match(self):
+        from scripts.install_supply import _write_exec
+
+        folder = Path(tempfile.mkdtemp())
+        binary = folder / "runsc"
+        binary.write_bytes(b"#!/bin/sh\necho runsc\n")
+        inode = binary.stat().st_ino
+        _write_exec(binary, b"#!/bin/sh\necho runsc\n")
+        self.assertEqual(binary.stat().st_ino, inode)
+        _write_exec(binary, b"#!/bin/sh\necho newer\n")
+        self.assertEqual(binary.read_bytes(), b"#!/bin/sh\necho newer\n")
+        self.assertNotEqual(binary.stat().st_ino, inode)
+        self.assertFalse(list(folder.glob(".runsc.*.tmp")))
+
 
 class ModelInstallTests(unittest.TestCase):
     def test_a_failed_pull_is_not_reported_as_success(self):

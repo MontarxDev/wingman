@@ -45,8 +45,22 @@ def verify_bytes(payload: bytes, digest: str) -> None:
 
 
 def _write_exec(path: Path, payload: bytes) -> None:
-    path.write_bytes(payload)
-    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    """Install an executable without writing a file that is currently running.
+
+    Opening /usr/local/bin/runsc for write while gVisor is in use raises
+    errno 26 (text file busy). The same bytes are left untouched. A changed
+    file is written beside it and renamed into place.
+    """
+    try:
+        if path.is_file() and hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(payload).digest():
+            return
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_bytes(payload)
+    temporary.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+    os.replace(temporary, path)
 
 
 def install_payload(name: str, kind: str, payload: bytes, dest: Path) -> None:

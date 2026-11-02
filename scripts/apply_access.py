@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.compat import env_get
 
-from lib.access import grants_for_groups
+from lib.access import access_model_ids, grants_for_groups
 from lib.render_env import format_env, parse_env
 from lib.webui import WebUI, WebUIError
 
@@ -110,10 +110,7 @@ def main() -> None:
         )
         by_name[name] = created["id"]
     grants = grants_for_groups([by_name[name] for name in wanted])
-    targets = model_ids(base, client.token)
-    preferred = env.get("WINGMAN_MODEL", "")
-    if preferred and preferred not in targets and f"{preferred}:latest" not in targets:
-        targets.append(preferred)
+    targets = access_model_ids(model_ids(base, client.token), env.get("WINGMAN_MODEL", ""))
     for model_id in targets:
         client.request(
             "POST",
