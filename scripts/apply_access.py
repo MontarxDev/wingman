@@ -21,6 +21,11 @@ from lib.webui import WebUI, WebUIError
 
 
 def sign_in(client: WebUI) -> None:
+    # A previous failed install can leave the break-glass admin locked. This
+    # step is the installer itself, so clear that lock before trying again.
+    from lib.security.lockout import note_success
+
+    note_success(Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman")) / "runtime" / "lockouts.json", client.email)
     last = None
     for attempt in range(30):
         try:

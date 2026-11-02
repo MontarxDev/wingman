@@ -37,9 +37,25 @@ _WEBUI_PREFIXES = (
 _NAMED = {"DATABASE_URL", "PGVECTOR_DB_URL", "VECTOR_DB", "JWT_EXPIRES_IN", "DO_NOT_TRACK"}
 
 
+# The gate refreshes directory groups from the process environment. These are
+# the keys that code reads. The rest of the install file stays off the container.
+_CHAT_GATE_KEYS = (
+    "WEBUI_ADMIN_EMAIL",
+    "WINGMAN_AUTH",
+    "LDAP_SERVER_HOST",
+    "LDAP_ATTRIBUTE_FOR_MAIL",
+    "LDAP_APP_DN",
+    "LDAP_SEARCH_BASE",
+    "LDAP_APP_PASSWORD",
+    "MICROSOFT_CLIENT_TENANT_ID",
+    "MICROSOFT_CLIENT_ID",
+    "MICROSOFT_CLIENT_SECRET",
+)
+
+
 def scoped_env(env: dict, service: str) -> dict:
     if service == "chat-gate":
-        return {key: env[key] for key in ("WEBUI_ADMIN_EMAIL",) if key in env}
+        return {key: env[key] for key in _CHAT_GATE_KEYS if key in env}
     if service == "ingest":
         keys = ("WEBUI_ADMIN_EMAIL", "WEBUI_ADMIN_PASSWORD", "WINGMAN_PUBLIC_GROUPS", "WINGMAN_INGEST_INTERVAL")
         return {key: env[key] for key in keys if key in env}

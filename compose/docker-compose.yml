@@ -282,6 +282,7 @@ services:
       - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
       - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
       - ${WINGMAN_STATE_DIR}/secrets/totp:/etc/wingman/secrets/totp:ro
+      - ${WINGMAN_STATE_DIR}/secrets/breakglass.totp:/etc/wingman/secrets/breakglass.totp:ro
       - ${WINGMAN_STATE_DIR}/secrets/webui-gate:/run/secrets/webui-gate:ro
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime
       - /srv/wingman/audit:/audit
@@ -393,6 +394,8 @@ services:
       - /run/clamav:/run/clamav:ro
       - ${WINGMAN_STATE_DIR}/sources:/sources:ro
       - ${WINGMAN_STATE_DIR}/runtime:/catalog
+      - ${WINGMAN_STATE_DIR}/secrets/totp:/etc/wingman/secrets/totp:ro
+      - ${WINGMAN_STATE_DIR}/secrets/breakglass.totp:/etc/wingman/secrets/breakglass.totp:ro
     tmpfs:
       - /tmp
       - /run

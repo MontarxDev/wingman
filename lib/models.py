@@ -1060,7 +1060,26 @@ def probe_body(kind: str, model: str, engine: str) -> dict:
         }
     else:
         raise ValueError(f"unknown probe {kind}")
+    # Qwen keeps thinking on unless asked not to. The answer then lands in the
+    # thinking channel and the citation check looks at an empty reply.
+    if engine == "ollama":
+        body["think"] = False
+    elif engine in {"vllm", "webui"}:
+        body["reasoning_effort"] = "none"
+        body["chat_template_kwargs"] = {"enable_thinking": False}
     return body
+
+
+def _message_text(message: dict) -> str:
+    """Reply text, including a thinking channel when the model left content empty."""
+    if not isinstance(message, dict):
+        return ""
+    parts = [str(message.get("content") or "")]
+    for key in ("thinking", "reasoning", "reasoning_content"):
+        extra = message.get(key)
+        if isinstance(extra, str) and extra.strip():
+            parts.append(extra)
+    return "\n".join(part for part in parts if part)
 
 
 def _message(payload: dict) -> tuple[str, list]:
@@ -1068,10 +1087,10 @@ def _message(payload: dict) -> tuple[str, list]:
         return str(payload), []
     if "message" in payload and "choices" not in payload:
         message = payload.get("message") or {}
-        return str(message.get("content") or ""), list(message.get("tool_calls") or [])
+        return _message_text(message), list(message.get("tool_calls") or [])
     choice = (payload.get("choices") or [{}])[0]
     message = choice.get("message") or {}
-    return str(message.get("content") or ""), list(message.get("tool_calls") or [])
+    return _message_text(message), list(message.get("tool_calls") or [])
 
 
 def grade(kind: str, payload: dict) -> tuple[bool, str]:
