@@ -95,7 +95,10 @@ class WebUI:
             headers["Authorization"] = f"Bearer {self.token}"
         request = urllib.request.Request(self.base_url + path, data=body, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            # Do not follow a 308 onto https://127.0.0.1. That handshake has no SNI.
+            from lib.setup import open_without_redirect
+
+            with open_without_redirect(self.base_url + path, timeout=timeout, data=body, headers=headers, method=method) as response:
                 raw = response.read().decode()
                 status = response.status
         except urllib.error.HTTPError as exc:

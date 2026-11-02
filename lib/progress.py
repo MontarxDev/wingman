@@ -203,6 +203,7 @@ class InstallLog:
         self._prev_done = None
         self._prev_at = None
         self._beats = 0
+        self._percent_floor = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="wingman-progress", daemon=True)
@@ -340,6 +341,9 @@ class InstallLog:
             fraction = min(0.99, max(0.0, fraction))
             percent = int(round(100 * (done_weight + weights[index] * fraction) / weight_sum))
             percent = max(0, min(99, percent))
+            # A new layer reporting 0% must not pull the bar backwards.
+            percent = max(self._percent_floor, percent)
+            self._percent_floor = percent
             planned = 0.0
             for position, item in enumerate(self.steps or [step]):
                 if position < index:

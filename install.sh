@@ -110,5 +110,8 @@ install -m 0755 "${SOURCE}/bin/wingman" /usr/local/bin/wingman
 install -m 0755 "${SOURCE}/bin/localdesk" /usr/local/bin/localdesk
 export WINGMAN_ROOT=/opt/wingman
 export PYTHONPATH=/opt/wingman
-python3 -c 'from lib.compat import migrate; migrate()'
-exec python3 -m lib.cli install "${ARGS[@]}"
+# The checkout is often the cwd. Python would import ./lib ahead of
+# /opt/wingman and stage wheels into the checkout. -P ignores the cwd.
+cd /opt/wingman
+python3 -P -c 'from lib.compat import migrate; migrate()'
+exec python3 -P -m lib.cli install "${ARGS[@]}"

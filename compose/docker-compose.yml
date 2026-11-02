@@ -72,6 +72,8 @@ services:
       ACME_EMAIL: ${WEBUI_ADMIN_EMAIL}
     volumes:
       - ${WINGMAN_STATE_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${WINGMAN_STATE_DIR}/tls/localhost.crt:/etc/caddy/localhost.crt:ro
+      - ${WINGMAN_STATE_DIR}/tls/localhost.key:/etc/caddy/localhost.key:ro
       - caddy-data:/data
       - caddy-config:/config
       - ${WINGMAN_STATE_DIR}/caddy-log:/var/log/caddy

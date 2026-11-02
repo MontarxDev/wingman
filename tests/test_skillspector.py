@@ -325,6 +325,40 @@ class AdminScanTests(unittest.TestCase):
 
 
 class WheelStageTests(unittest.TestCase):
+    def test_wheels_follow_wingman_root_when_the_cwd_is_a_checkout(self):
+        from lib.skillspector import stage_skillspector_wheel
+
+        checkout = Path(tempfile.mkdtemp())
+        installed = Path(tempfile.mkdtemp())
+        supply = installed / "supply"
+        supply.mkdir()
+        payload = b"installed-wheel"
+        digest = __import__("hashlib").sha256(payload).hexdigest()
+        (supply / "skillspector.pin").write_text(
+            json.dumps({"wheel": "skillspector-2.13.0-py3-none-any.whl", "sha256": digest, "url": "https://example.invalid/wheel"})
+        )
+        previous = os.environ.get("WINGMAN_ROOT")
+        previous_cwd = Path.cwd()
+        os.environ["WINGMAN_ROOT"] = str(installed)
+        try:
+            os.chdir(checkout)
+            staged = stage_skillspector_wheel(opener=lambda _url: payload)
+        finally:
+            os.chdir(previous_cwd)
+            if previous is None:
+                os.environ.pop("WINGMAN_ROOT", None)
+            else:
+                os.environ["WINGMAN_ROOT"] = previous
+        self.assertEqual(staged, installed / "supply" / "wheels" / "skillspector-2.13.0-py3-none-any.whl")
+        self.assertTrue(staged.is_file())
+        self.assertFalse((checkout / "supply" / "wheels").exists())
+        script = (ROOT / "install.sh").read_text()
+        self.assertIn("cd /opt/wingman", script)
+        self.assertIn("python3 -P -m lib.cli", script)
+        launcher = (ROOT / "bin" / "wingman").read_text()
+        self.assertIn("python3 -P -m lib.cli", launcher)
+        self.assertIn('cd "${ROOT}"', launcher)
+
     def test_a_checked_wheel_is_kept_and_a_bad_download_is_refused(self):
         from lib.skillspector import stage_skillspector_wheel
 
@@ -345,6 +379,7 @@ class WheelStageTests(unittest.TestCase):
         first = stage_skillspector_wheel(folder, opener=opener)
         self.assertEqual(calls, ["https://example.invalid/wheel"])
         self.assertEqual(first.read_bytes(), payload)
+        self.assertTrue(str(first).startswith(str(folder)))
         second = stage_skillspector_wheel(folder, opener=opener)
         self.assertEqual(calls, ["https://example.invalid/wheel"])
         self.assertEqual(second, first)

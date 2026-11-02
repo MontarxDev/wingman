@@ -125,6 +125,33 @@ class ProgressTests(unittest.TestCase):
             clock.now += 20 * 60
             later = log.snapshot()["remaining_seconds"]
             self.assertLess(later, second)
+            log.download = {"eta_seconds": 0, "percent": 90}
+            high = log.snapshot()["percent"]
+            log.download = {"eta_seconds": 0, "percent": 5}
+            self.assertGreaterEqual(log.snapshot()["percent"], high)
+        finally:
+            log.close()
+
+    def test_download_percent_cannot_move_the_bar_backwards(self):
+        class Clock:
+            def __init__(self):
+                self.now = 0.0
+
+            def __call__(self):
+                return self.now
+
+        log = InstallLog(
+            [Step("images", "Downloading container images", 20), Step("chat", "Downloading the chat model", 15)],
+            clock=Clock(),
+            interval=60,
+        )
+        try:
+            log.begin("images")
+            log.download = {"percent": 80, "eta_seconds": 0}
+            high = log.snapshot()["percent"]
+            self.assertGreater(high, 20)
+            log.download = {"percent": 5, "eta_seconds": 0}
+            self.assertGreaterEqual(log.snapshot()["percent"], high)
         finally:
             log.close()
 

@@ -5,6 +5,7 @@ import struct
 import tempfile
 import threading
 import unittest
+import urllib.error
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -202,10 +203,50 @@ class SpliceTests(unittest.TestCase):
         named = render_caddy({"WINGMAN_DOMAIN": "assistant.example.edu", "WEBUI_ADMIN_EMAIL": "a@b.co"})
         plain = render_caddy({})
         self.assertIn("https://127.0.0.1, https://localhost", named)
-        self.assertIn("tls internal", named)
+        self.assertIn("/etc/caddy/localhost.crt", named)
+        self.assertIn("default_sni localhost", named)
         self.assertIn("https://127.0.0.1, https://localhost", plain)
         self.assertNotIn("auto_https off", plain)
         self.assertIn("http://:80", plain)
+        self.assertIn("http://127.0.0.1, http://localhost", plain)
+        self.assertIn("default_sni localhost", plain)
+        self.assertIn("/etc/caddy/localhost.crt", plain)
+        self.assertNotIn("redir", plain)
+
+    def test_health_and_add_user_do_not_follow_a_redirect_to_the_ip(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from lib.setup import open_without_redirect
+        from lib.webui import WebUI, WebUIError
+
+        class Redirect(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(308)
+                self.send_header("Location", "https://127.0.0.1/health")
+                self.end_headers()
+
+            def do_POST(self):
+                self.send_response(308)
+                self.send_header("Location", "https://127.0.0.1/api/v1/auths/signin")
+                self.end_headers()
+
+            def log_message(self, fmt, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                open_without_redirect(f"http://127.0.0.1:{port}/health", timeout=2)
+            self.assertEqual(caught.exception.code, 308)
+            client = WebUI(f"http://127.0.0.1:{port}", "admin@example.edu", "secret")
+            with self.assertRaises(WebUIError) as signin:
+                client.signin()
+            self.assertEqual(signin.exception.status, 308)
+            self.assertIn("/api/v1/auths/signin", signin.exception.path)
+        finally:
+            server.shutdown()
         self.assertIn("disable --now wingman-egress-proxy.service", (ROOT / "scripts" / "egress.sh").read_text())
         from lib.access import access_model_ids
 

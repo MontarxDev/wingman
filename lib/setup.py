@@ -825,6 +825,7 @@ def _apply(raw: dict, log=log_print) -> dict:
     from lib.security.mail import write_alert_config
 
     write_alert_config(STATE, answers)
+    write_localhost_cert(STATE / "tls")
     (STATE / "Caddyfile").write_text(render_caddy(env))
     log_dir = STATE / "caddy-log"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -1018,6 +1019,41 @@ def _apply(raw: dict, log=log_print) -> dict:
     return result
 
 
+def write_localhost_cert(directory: Path) -> None:
+    """Certificate for https://127.0.0.1 and https://localhost. The IP is a SAN."""
+    directory.mkdir(parents=True, exist_ok=True)
+    cert = directory / "localhost.crt"
+    key = directory / "localhost.key"
+    if cert.is_file() and key.is_file() and cert.stat().st_size > 0 and key.stat().st_size > 0:
+        return
+    if shutil.which("openssl") is None:
+        raise RuntimeError("openssl is required to create the localhost certificate.")
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            "-days",
+            "825",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    os.chmod(cert, 0o644)
+    os.chmod(key, 0o644)
+
+
 def domain_help(ip: str) -> str:
     return (
         f"To use a hostname later, create a DNS A record that points at {ip}. "
@@ -1028,12 +1064,25 @@ def domain_help(ip: str) -> str:
     )
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Leave 301/308 in place. Following one sends the probe to https://127.0.0.1."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def open_without_redirect(url: str, timeout: int = 5, data: bytes | None = None, headers: dict | None = None, method: str | None = None):
+    opener = urllib.request.build_opener(_NoRedirect)
+    request = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    return opener.open(request, timeout=timeout)
+
+
 def _wait_http(url: str, log, attempts: int = 90) -> None:
     import time
 
     for _ in range(attempts):
         try:
-            with urllib.request.urlopen(url, timeout=5) as response:
+            with open_without_redirect(url, timeout=5) as response:
                 if response.status == 200:
                     return
         except Exception:

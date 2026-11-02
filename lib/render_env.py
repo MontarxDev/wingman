@@ -549,46 +549,50 @@ def render_caddy(env: dict[str, str]) -> str:
 		protocols tls1.2 tls1.3
 	}
 """
-    # https://127.0.0.1 does not match a site named for the office domain, so Caddy
-    # never answers. This site uses the local CA and the same routes.
+    # An explicit http:// site is not redirected to HTTPS. A bare :80 site is,
+    # and urllib then follows the 308 to https://127.0.0.1 with no SNI.
+    # default_sni plus a certificate that includes the IP makes that URL work too.
+    routes = f"{security}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}"
     local_tls = """
-	tls internal {
+	tls /etc/caddy/localhost.crt /etc/caddy/localhost.key {
 		protocols tls1.2 tls1.3
 	}
 """
-    local_site = f"""https://127.0.0.1, https://localhost {{
+    local_http = f"""http://127.0.0.1, http://localhost {{
+{routes}}}
+"""
+    local_https = f"""https://127.0.0.1, https://localhost {{
 {security}{local_tls}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
+"""
+    servers = """
+	servers {
+		default_sni localhost
+		max_header_size 16kb
+		protocols h1 h2
+	}
 """
     if domain:
         email = env.get("WEBUI_ADMIN_EMAIL", "admin@localhost")
         return f"""{{
 	email {email}
 	admin off
-	servers {{
-		max_header_size 16kb
-		protocols h1 h2
-	}}
-}}
+{servers}}}
 
 {domain} {{
 {security}{tls}	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 {breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
 
-{local_site}"""
-    # auto_https off makes `tls internal` answer with a TLS internal_error alert.
-    # The public listener is plain HTTP. Localhost is an explicit HTTPS site.
+{local_http}
+{local_https}"""
     return f"""{{
 	admin off
-	servers {{
-		max_header_size 16kb
-		protocols h1 h2
-	}}
-}}
+{servers}}}
 
 http://:80 {{
-{security}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
+{routes}}}
 
-{local_site}"""
+{local_http}
+{local_https}"""
 
 
 def main() -> None:

@@ -98,6 +98,16 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def install_tree(root: Path | None = None) -> Path:
+    """The installed tree. Never the process cwd, which may be a checkout."""
+    if root is not None:
+        return Path(root)
+    configured = os.environ.get("WINGMAN_ROOT", "").strip()
+    if configured:
+        return Path(configured)
+    return Path(__file__).resolve().parents[1]
+
+
 def stage_skillspector_wheel(root: Path | None = None, opener=None, host_tag: str | None = None, wheel_run=None) -> Path:
     """Download the pinned wheel on the host and keep it for the image build.
 
@@ -105,7 +115,7 @@ def stage_skillspector_wheel(root: Path | None = None, opener=None, host_tag: st
     when that file is present. Build containers are not a reliable place to
     fetch the pin: their egress is filtered.
     """
-    base = ROOT if root is None else Path(root)
+    base = install_tree(root)
     pin = json.loads((base / "supply" / "skillspector.pin").read_text())
     name = str(pin.get("wheel") or "")
     digest = str(pin.get("sha256") or "")
