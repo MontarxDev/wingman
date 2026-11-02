@@ -49,11 +49,17 @@
       width: 100%; font: inherit; color: inherit; background: white;
       border: 1px solid #b7b0a4; border-radius: 8px; padding: 0.55rem 0.65rem;
     }
+    label.check {
+      font-weight: 450; font-size: 1rem; line-height: 1.45;
+    }
+    label.check input {
+      width: 1.15rem; height: 1.15rem; min-width: 1.15rem; flex: 0 0 1.15rem;
+      padding: 0; margin-top: 0.2rem;
+    }
     textarea { min-height: 6rem; }
     input:focus, select:focus, textarea:focus, button:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
     .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
-    .check { display: flex; gap: 0.55rem; align-items: flex-start; font-weight: 500; margin: 0.7rem 0; }
-    .check input { width: 1.15rem; height: 1.15rem; margin-top: 0.2rem; }
+    .check { display: flex; gap: 0.55rem; align-items: flex-start; margin: 0.7rem 0; }
     fieldset { border: 1px solid var(--line); border-radius: 12px; margin: 0.8rem 0; }
     legend { font-weight: 700; padding: 0 0.3rem; }
     button, .button {
@@ -633,11 +639,17 @@
       folded.forEach((piece, index) => {
         const owned = piece.nodes.find((node) => node.dataset && node.dataset.setting);
         if (owned) {
+          const wrap = document.createElement("div");
+          wrap.dataset.setting = owned.dataset.setting;
+          if (owned.removeAttribute) owned.removeAttribute("data-setting");
+          else delete owned.dataset.setting;
           piece.nodes.forEach((node) => {
-            if (node !== owned) owned.insertBefore(node, owned.firstChild);
+            if (node !== owned) wrap.appendChild(node);
           });
-          owned.hidden = true;
-          if (piece.when && !owned.dataset.when) owned.dataset.when = piece.when;
+          wrap.appendChild(owned);
+          wrap.hidden = true;
+          if (piece.when) wrap.dataset.when = piece.when;
+          section.insertBefore(wrap, actions);
           return;
         }
         if (!piece.nodes.some(hasControl)) return;
@@ -665,12 +677,15 @@
     }
 
     function screens() {
-      return [...document.querySelectorAll("[data-setting]")].filter((node) => {
+      const settings = [...document.querySelectorAll("[data-setting]")].filter((node) => {
         const parentPane = node.parentElement && node.parentElement.closest("[data-setting]");
         if (parentPane) return false;
         if (!screenHasControl(node)) return false;
         return settingVisible(node);
       });
+      const welcome = document.getElementById("step-welcome");
+      const review = document.getElementById("step-review");
+      return [welcome, ...settings, review].filter(Boolean);
     }
 
     function showScreen(node) {
@@ -1376,6 +1391,8 @@
 
     window.wingmanPaneize = paneize;
     window.wingmanScreens = screens;
+    window.wingmanGo = go;
+    window.wingmanIndex = () => index;
     window.wingmanScreens = screens;
     window.wingmanPaintProgress = paintProgress;
     window.wingmanShowFailure = showFailure;

@@ -51,6 +51,15 @@ class El {
     }
   }
   getAttribute(name) { return this.attributes[name] ?? null; }
+  contains(node) {
+    let current = node;
+    while (current) {
+      if (current === this) return true;
+      current = current.parentElement;
+    }
+    return false;
+  }
+  append(...nodes) { nodes.forEach((node) => this.appendChild(node)); }
   appendChild(node) {
     if (node.parentElement) node.parentElement.children = node.parentElement.children.filter((item) => item !== node);
     node.parentElement = this;
@@ -66,6 +75,18 @@ class El {
   }
   addEventListener() {}
   focus() {}
+  removeAttribute(name) {
+    delete this.attributes[name];
+    if (name === "id") this.id = "";
+    if (name.startsWith("data-")) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+      delete this.dataset[key];
+    }
+  }
+  replaceChildren(...nodes) {
+    this.children = [];
+    nodes.forEach((node) => this.appendChild(node));
+  }
   matches(selector) { return matches(this, selector); }
   closest(selector) {
     let node = this;
@@ -85,6 +106,7 @@ function matches(node, selector) {
 
 function matchesOne(node, selector) {
   if (!selector) return false;
+  if (selector.startsWith("#")) return node.id === selector.slice(1);
   if (selector.startsWith("[") && selector.endsWith("]")) {
     const body = selector.slice(1, -1);
     if (body.startsWith("data-")) {
@@ -194,10 +216,44 @@ const runner = new Function("document", "window", `${script}\nreturn window.wing
 const window = {};
 const screens = runner(document, window);
 ["step-hardware", "step-preset", "step-memory", "step-storage", "step-org", "step-branding", "step-auth", "step-groups", "step-m365", "step-addons", "step-security"].forEach((id) => window.wingmanPaneize(id));
+const org = document.getElementById("org-name");
+const email = document.getElementById("admin-email");
+const groups = document.getElementById("groups");
+const users = document.getElementById("users");
+const model = document.getElementById("model");
+if (org) org.value = "Library";
+if (email) email.value = "admin@example.edu";
+if (groups) groups.value = "staff";
+if (users) users.value = "4";
+if (model) model.value = model.value || "qwen2.5:0.5b";
+
 const list = screens();
-const blank = list.filter((node) => !node.querySelector("input, select, textarea"));
-if (!list.length || blank.length) {
-  console.error(JSON.stringify({ count: list.length, blank: blank.map((node) => node.id || node.dataset.setting || node.tagName) }));
+const welcome = list[0];
+const review = list[list.length - 1];
+const settings = list.slice(1, -1);
+const blank = settings.filter((node) => !node.querySelector("input, select, textarea"));
+const walked = [];
+if (welcome && review) {
+  window.wingmanGo(0);
+  for (let step = 0; step < list.length; step += 1) {
+    window.wingmanGo(step);
+    const current = list[window.wingmanIndex()];
+    walked.push(current && (current.id || current.dataset.setting || current.tagName));
+    if (window.wingmanIndex() !== step) break;
+  }
+  window.wingmanGo(list.length);
+}
+const install = review && review.querySelector("#install");
+if (!welcome || welcome.id !== "step-welcome" || !review || review.id !== "step-review" || !install || blank.length || walked.length !== list.length || window.wingmanIndex() !== list.length - 1) {
+  console.error(JSON.stringify({
+    count: list.length,
+    first: welcome && welcome.id,
+    last: review && review.id,
+    install: Boolean(install),
+    blank: blank.map((node) => node.id || node.dataset.setting || node.tagName),
+    walked,
+    index: window.wingmanIndex && window.wingmanIndex(),
+  }));
   process.exit(1);
 }
-console.log(JSON.stringify({ count: list.length }));
+console.log(JSON.stringify({ count: list.length, first: "step-welcome", last: "step-review" }));

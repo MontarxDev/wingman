@@ -257,7 +257,7 @@ class Installer:
         number = min(self.step, self.step_count() - 1) + 1
         lines = [
             _fit("Wingman setup", width),
-            *_wrap(hardware, width),
+            *_wrap_segments(hardware, width),
             _fit(f"Step {number} of {self.step_count()}", width),
             "─" * width,
         ]
@@ -647,6 +647,28 @@ def _model_choices(profile: dict) -> list[Choice]:
             )
         )
     return rows
+
+
+def _wrap_segments(text: str, width: int) -> list[str]:
+    """Break a hardware line on the dot between facts, not inside one fact."""
+    parts = [part.strip() for part in str(text).split("·")]
+    parts = [part for part in parts if part]
+    if len(parts) < 2:
+        return _wrap(text, width)
+    lines: list[str] = []
+    current = ""
+    limit = max(8, width)
+    for part in parts:
+        trial = part if not current else f"{current} · {part}"
+        if len(trial) <= limit:
+            current = trial
+            continue
+        if current:
+            lines.append(current)
+        current = part
+    if current:
+        lines.append(current)
+    return lines or [""]
 
 
 def _wrap(text: str, width: int) -> list[str]:

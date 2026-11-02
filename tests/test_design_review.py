@@ -1,5 +1,6 @@
 """Dashboard and installer fixes from the design review."""
 
+import json
 import os
 import stat
 import subprocess
@@ -45,6 +46,7 @@ class InstallerInputTests(unittest.TestCase):
             self.assertLessEqual(len(screen.splitlines()), 24, screen)
             self.assertIn("Up/Down choose", screen)
             self.assertIn(hardware, screen.replace("\r", ""))
+            self.assertFalse(any(line.startswith("·") for line in screen.splitlines()))
         text_step = next(i for i, section in enumerate(fitted.questions()) if section.kind == "text")
         fitted.step = text_step
         typed = fitted.render(width=80)
@@ -75,8 +77,10 @@ class InstallerInputTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr[-800:] or completed.stdout[-800:])
-        count = int(completed.stdout.strip().rsplit('"count":', 1)[-1].split("}", 1)[0])
-        self.assertGreaterEqual(count, 10)
+        report = json.loads(completed.stdout.strip().splitlines()[-1])
+        self.assertGreaterEqual(report["count"], 10)
+        self.assertEqual(report["first"], "step-welcome")
+        self.assertEqual(report["last"], "step-review")
 
 
 class AdminSurfaceTests(unittest.TestCase):

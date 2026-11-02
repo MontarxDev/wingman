@@ -12,37 +12,37 @@
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <section id="login">
-    <div class="login-banner">
+    <aside class="login-aside">
       <svg id="login-mark" class="login-mark" viewBox="0 0 48 48" role="img" aria-label="Wingman">
-        <rect width="48" height="48" rx="4" fill="#243028"></rect>
-        <path d="M10 34 L18 14 L24 26 L30 14 L38 34" fill="none" stroke="#f6f1e7" stroke-width="3"></path>
+        <rect width="48" height="48" rx="4" fill="#f6f1e7"></rect>
+        <path d="M10 34 L18 14 L24 26 L30 14 L38 34" fill="none" stroke="#243028" stroke-width="3"></path>
       </svg>
-      <div>
-        <p class="login-kicker">Office server</p>
-        <h1 id="login-title">Wingman admin</h1>
-      </div>
+      <p class="login-kicker">This office server</p>
+      <h1 id="login-title">Wingman admin</h1>
+      <p class="login-aside-copy">Health, model updates, and who can use each chat. Nothing on this page leaves the building.</p>
+    </aside>
+    <div class="login-panel">
+      <img id="login-logo" alt="" hidden>
+      <p id="login-message" class="lede" hidden></p>
+      <p class="lede">Sign in with your work email, password, and the authenticator code from your phone. Admins, auditors, and helpdesk only. The code is required every time.</p>
+      <ul class="login-points">
+        <li>If the directory is down, the break-glass admin on this server still signs in.</li>
+        <li>That emergency password stays in a root-only file and is not shown here.</li>
+      </ul>
+      <form id="login-form">
+        <label for="upn">Work email</label>
+        <input id="upn" name="upn" type="email" autocomplete="username" required>
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <label for="totp">Authenticator code</label>
+        <input id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" required>
+        <div class="actions">
+          <button type="submit">Sign in</button>
+        </div>
+      </form>
+      <p id="login-error" class="banner bad" role="alert" hidden></p>
+      <p id="login-footer" class="note"></p>
     </div>
-    <img id="login-logo" alt="" hidden>
-    <p id="login-message" class="lede" hidden></p>
-    <p class="lede">Sign in with your work email, password, and the authenticator code from your phone. This console is for admins, auditors, and helpdesk. The code is required every time.</p>
-    <ul class="login-points">
-      <li>Health, updates, and who can use each model.</li>
-      <li>If the directory is down, the break-glass admin on this server still signs in.</li>
-      <li>That emergency password stays in a root-only file and is not shown here.</li>
-    </ul>
-    <form id="login-form">
-      <label for="upn">Work email</label>
-      <input id="upn" name="upn" type="email" autocomplete="username" required>
-      <label for="password">Password</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required>
-      <label for="totp">Authenticator code</label>
-      <input id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" required>
-      <div class="actions">
-        <button type="submit">Sign in</button>
-      </div>
-    </form>
-    <p id="login-error" class="banner bad" role="alert" hidden></p>
-    <p id="login-footer" class="note"></p>
   </section>
 
   <div id="app" hidden>
