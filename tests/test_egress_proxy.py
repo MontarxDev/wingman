@@ -158,6 +158,52 @@ class SpliceTests(unittest.TestCase):
         self.assertEqual(reply, b"")
         self.assertEqual(dialed, [])
 
+    def test_connect_uses_the_allowlisted_registry_name(self):
+        from scripts.egress_proxy import handle_client
+
+        dialed = {}
+
+        def connect(host, port):
+            dialed["host"] = host
+            dialed["port"] = port
+            left, right = socket.socketpair()
+            right.close()
+            return left
+
+        client, proxy = socket.socketpair()
+        worker = threading.Thread(
+            target=handle_client,
+            args=(proxy, None, {"registry.ollama.ai", "huggingface.co", "cdn-lfs.huggingface.co"}, connect),
+            daemon=True,
+        )
+        worker.start()
+        client.sendall(b"CONNECT registry.ollama.ai:443 HTTP/1.1\r\nHost: registry.ollama.ai:443\r\n\r\n")
+        client.settimeout(3)
+        try:
+            reply = client.recv(120)
+        finally:
+            client.close()
+            worker.join(3)
+        self.assertIn(b"200", reply)
+        self.assertEqual(dialed, {"host": "registry.ollama.ai", "port": 443})
+        compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+        self.assertIn("HTTPS_PROXY: http://172.30.80.1:15080", compose)
+        self.assertIn("NO_PROXY: localhost,127.0.0.1", compose)
+        self.assertIn("subnet: 172.30.80.0/24", compose)
+        updates = (ROOT / "supply" / "egress-updates.txt").read_text()
+        for name in ("registry.ollama.ai", "huggingface.co", "cdn-lfs.huggingface.co", "hf.co"):
+            self.assertIn(name, updates)
+        proxy_source = (ROOT / "scripts" / "egress_proxy.py").read_text()
+        self.assertIn('172.30.80.1', proxy_source)
+        self.assertNotIn('server.bind(("0.0.0.0"', proxy_source)
+        from lib.render_env import render_caddy
+
+        named = render_caddy({"WINGMAN_DOMAIN": "assistant.example.edu", "WEBUI_ADMIN_EMAIL": "a@b.co"})
+        plain = render_caddy({})
+        self.assertIn("https://127.0.0.1, https://localhost", named)
+        self.assertIn("tls internal", named)
+        self.assertIn("https://127.0.0.1, https://localhost", plain)
+
 
 if __name__ == "__main__":
     unittest.main()

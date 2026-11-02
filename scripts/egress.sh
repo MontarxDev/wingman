@@ -13,6 +13,14 @@ promote_wingman_env
 # in place, or every later container connection dies before the proxy exists.
 rollback_wingman_egress() {
   local ipt="${WINGMAN_IPTABLES:-iptables}"
+  local subnet="${WINGMAN_EGRESS_SUBNET:-172.30.80.0/24}"
+  local proxy_port="${WINGMAN_EGRESS_PROXY_PORT:-15080}"
+  while "${ipt}" -D INPUT -s "${subnet}" -p tcp --dport "${proxy_port}" -j ACCEPT 2>/dev/null; do
+    :
+  done
+  if command -v ufw >/dev/null 2>&1; then
+    ufw --force delete allow from "${subnet}" to any port "${proxy_port}" proto tcp >/dev/null 2>&1 || true
+  fi
   while "${ipt}" -D DOCKER-USER -j WINGMAN-EGRESS 2>/dev/null; do
     :
   done
@@ -33,6 +41,16 @@ rollback_wingman_egress() {
 
 if [[ "${WINGMAN_EGRESS_LIB:-}" == "1" ]]; then
   return 0
+fi
+
+if [[ "${WINGMAN_EGRESS_ROLLBACK:-}" == "1" ]]; then
+  if [[ "$(id -u)" -ne 0 ]]; then
+    echo "Egress rollback must run as root." >&2
+    exit 1
+  fi
+  rollback_wingman_egress
+  echo "Container egress rules were removed."
+  exit 0
 fi
 
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -59,11 +77,16 @@ updates="${WINGMAN_EGRESS_UPDATES:-${ROOT}/supply/egress-updates.txt}"
 flag="${WINGMAN_EGRESS_UPDATES_FLAG:-/etc/wingman/egress-updates-open}"
 extra="${WINGMAN_EGRESS_EXTRA:-/etc/wingman/egress-extra.txt}"
 port="${WINGMAN_EGRESS_PROXY_PORT:-15080}"
+subnet="${WINGMAN_EGRESS_SUBNET:-172.30.80.0/24}"
+gateway="${WINGMAN_EGRESS_GATEWAY:-172.30.80.1}"
 export WINGMAN_EGRESS_ALLOWLIST="${allow}"
 export WINGMAN_EGRESS_UPDATES="${updates}"
 export WINGMAN_EGRESS_UPDATES_FLAG="${flag}"
 export WINGMAN_EGRESS_EXTRA="${extra}"
 export WINGMAN_EGRESS_PROXY_PORT="${port}"
+export WINGMAN_EGRESS_PROXY_BIND="${gateway}"
+export WINGMAN_EGRESS_SUBNET="${subnet}"
+export WINGMAN_EGRESS_GATEWAY="${gateway}"
 
 if ! command -v iptables >/dev/null 2>&1; then
   echo "iptables is not installed, so the egress allowlist was not applied." >&2
@@ -83,6 +106,9 @@ install -d -m 0750 /etc/wingman
     printf 'WINGMAN_EGRESS_UPDATES_FLAG=%s\n' "${flag}"
     printf 'WINGMAN_EGRESS_EXTRA=%s\n' "${extra}"
     printf 'WINGMAN_EGRESS_PROXY_PORT=%s\n' "${port}"
+    printf 'WINGMAN_EGRESS_PROXY_BIND=%s\n' "${gateway}"
+    printf 'WINGMAN_EGRESS_SUBNET=%s\n' "${subnet}"
+    printf 'WINGMAN_EGRESS_GATEWAY=%s\n' "${gateway}"
   } > /etc/wingman/egress-proxy.env
 )
 chmod 0600 /etc/wingman/egress-proxy.env
@@ -123,16 +149,16 @@ EOF
     echo "$!" > /run/wingman-egress-proxy.pid
   fi
   # A refused connection is expected until the process binds. Do not print that traceback.
-  if python3 - "${port}" <<'PY'
+  if python3 - "${gateway}" "${port}" <<'PY'
 import socket
 import sys
 import time
 
-port = int(sys.argv[1])
+gateway, port = sys.argv[1], int(sys.argv[2])
 deadline = time.monotonic() + 10
 while time.monotonic() < deadline:
     try:
-        sock = socket.create_connection(("127.0.0.1", port), 0.5)
+        sock = socket.create_connection((gateway, port), 0.5)
     except OSError:
         time.sleep(0.25)
         continue
@@ -188,6 +214,26 @@ install_redirect() {
     iptables -t nat -I PREROUTING 1 -p tcp -m addrtype ! --dst-type LOCAL -j WINGMAN-EGRESS
   fi
 }
+
+if command -v docker >/dev/null 2>&1; then
+  current="$(docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' localdesk_egress 2>/dev/null || true)"
+  if [[ -z "${current}" ]]; then
+    docker network create --driver bridge --subnet "${subnet}" --gateway "${gateway}" localdesk_egress
+  elif [[ "${current}" != "${subnet}" ]]; then
+    attached="$(docker network inspect -f '{{len .Containers}}' localdesk_egress 2>/dev/null || echo 1)"
+    if [[ "${attached}" == "0" ]]; then
+      docker network rm localdesk_egress
+      docker network create --driver bridge --subnet "${subnet}" --gateway "${gateway}" localdesk_egress
+    fi
+  fi
+fi
+
+# ufw's default deny incoming drops the container network before it can open the proxy.
+iptables -C INPUT -s "${subnet}" -p tcp --dport "${port}" -j ACCEPT 2>/dev/null \
+  || iptables -I INPUT 1 -s "${subnet}" -p tcp --dport "${port}" -j ACCEPT
+if command -v ufw >/dev/null 2>&1; then
+  ufw allow from "${subnet}" to any port "${port}" proto tcp comment wingman-egress-proxy >/dev/null 2>&1 || true
+fi
 
 start_proxy
 install_redirect

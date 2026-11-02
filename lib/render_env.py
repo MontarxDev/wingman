@@ -549,6 +549,16 @@ def render_caddy(env: dict[str, str]) -> str:
 		protocols tls1.2 tls1.3
 	}
 """
+    # https://127.0.0.1 does not match a site named for the office domain, so Caddy
+    # never answers. This site uses the local CA and the same routes.
+    local_tls = """
+	tls internal {
+		protocols tls1.2 tls1.3
+	}
+"""
+    local_site = f"""https://127.0.0.1, https://localhost {{
+{security}{local_tls}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
+"""
     if domain:
         email = env.get("WEBUI_ADMIN_EMAIL", "admin@localhost")
         return f"""{{
@@ -563,18 +573,21 @@ def render_caddy(env: dict[str, str]) -> str:
 {domain} {{
 {security}{tls}	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 {breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
-"""
+
+{local_site}"""
     return f"""{{
 	admin off
 	auto_https off
 	servers {{
 		max_header_size 16kb
+		protocols h1 h2
 	}}
 }}
 
 :80 {{
 {security}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
-"""
+
+{local_site}"""
 
 
 def main() -> None:

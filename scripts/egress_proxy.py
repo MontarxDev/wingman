@@ -278,9 +278,68 @@ def splice(left: socket.socket, right: socket.socket) -> None:
         thread.join()
 
 
+def connect_request(preface: bytes) -> tuple[str, int] | None:
+    """Host and port from `CONNECT name:443 HTTP/1.1`. None when this is not CONNECT."""
+    line = preface.split(b"\r\n", 1)[0].decode("ascii", "ignore").strip()
+    parts = line.split(" ")
+    if len(parts) < 2 or parts[0].upper() != "CONNECT":
+        return None
+    target = parts[1]
+    if target.startswith("["):
+        return None
+    host, separator, port_text = target.rpartition(":")
+    if not separator:
+        return None
+    try:
+        port = int(port_text)
+    except ValueError:
+        return None
+    return host, port
+
+
+def handle_explicit_proxy(client: socket.socket, preface: bytes, allow: set[str], connect) -> bool:
+    """Speak HTTP CONNECT for clients that use HTTPS_PROXY. Return False to try transparent mode."""
+    if not preface.startswith((b"CONNECT ", b"GET ", b"POST ", b"HEAD ")):
+        return False
+    requested = connect_request(preface)
+    if requested is None:
+        host = host_from_http(preface)
+        port = 80
+    else:
+        host, port = requested
+    if host is None or port not in WEB_PORTS or not hostname_allowed(host, allow):
+        try:
+            client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        except OSError:
+            pass
+        print(f"egress denied {host or '-'} via proxy", file=sys.stderr, flush=True)
+        return True
+    upstream = connect(host, port)
+    try:
+        upstream.settimeout(None)
+        if requested is not None:
+            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        else:
+            upstream.sendall(preface)
+        splice(client, upstream)
+    finally:
+        upstream.close()
+    return True
+
+
 def handle_client(client: socket.socket, original: tuple[str, int] | None, allow: set[str], connect) -> None:
     host = None
     try:
+        client.settimeout(5)
+        try:
+            peeked = client.recv(8, socket.MSG_PEEK)
+        except OSError:
+            peeked = b""
+        client.settimeout(None)
+        if peeked.startswith((b"CONNECT ", b"GET ", b"POST ", b"HEAD ")):
+            preface = read_preface(client, 80)
+            if handle_explicit_proxy(client, preface, allow, connect):
+                return
         if original is None or original[1] not in WEB_PORTS:
             return
         preface = read_preface(client, original[1])
@@ -309,6 +368,11 @@ def handle_client(client: socket.socket, original: tuple[str, int] | None, allow
             pass
 
 
+def listen_address() -> str:
+    """The egress bridge gateway. Not 0.0.0.0, so the office LAN cannot open the proxy."""
+    return os.environ.get("WINGMAN_EGRESS_PROXY_BIND", "172.30.80.1")
+
+
 def listen_port() -> int:
     try:
         port = int(os.environ.get("WINGMAN_EGRESS_PROXY_PORT", "15080"))
@@ -332,11 +396,12 @@ def safe_handle(client: socket.socket) -> None:
 
 def main() -> None:
     port = listen_port()
+    address = listen_address()
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind(("0.0.0.0", port))
+    server.bind((address, port))
     server.listen(128)
-    print(f"Wingman egress proxy is listening on 0.0.0.0:{port}", flush=True)
+    print(f"Wingman egress proxy is listening on {address}:{port}", flush=True)
     while True:
         client, _addr = server.accept()
         threading.Thread(target=safe_handle, args=(client,), daemon=True).start()

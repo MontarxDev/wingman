@@ -179,11 +179,14 @@ class RollbackTests(unittest.TestCase):
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         text = log.read_text()
+        self.assertIn("-D INPUT -s 172.30.80.0/24 -p tcp --dport 15080 -j ACCEPT", text)
         self.assertIn("-D DOCKER-USER -j WINGMAN-EGRESS", text)
         self.assertIn("-F WINGMAN-EGRESS", text)
         self.assertIn("-X WINGMAN-EGRESS", text)
         self.assertIn("-t nat -F WINGMAN-EGRESS", text)
         self.assertIn("-t nat -D PREROUTING -p tcp -m addrtype ! --dst-type LOCAL -j WINGMAN-EGRESS", text)
+        self.assertIn("WINGMAN_EGRESS_ROLLBACK", (ROOT / "lib" / "setup.py").read_text())
+        self.assertIn("WINGMAN_EGRESS_ROLLBACK", (ROOT / "lib" / "cli.py").read_text())
 
 
 if __name__ == "__main__":

@@ -862,6 +862,11 @@ def cmd_uninstall(args) -> None:
         raise SystemExit("Refusing to uninstall without --yes")
     from lib.units import stop_command
 
+    subprocess.run(
+        ["bash", str(setup.ROOT / "scripts" / "egress.sh")],
+        env={**os.environ, "WINGMAN_EGRESS_ROLLBACK": "1"},
+        check=False,
+    )
     subprocess.run(stop_command(), check=False)
     subprocess.run(["systemctl", "daemon-reload"], check=False)
     try:

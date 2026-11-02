@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lib.progress import InstallLog, failure_text, parse_transfer, plain_why
+from lib.progress import InstallLog, Step, failure_text, parse_transfer, plain_why
 from lib.setup import hide_progress_line, install_steps
 
 
@@ -94,6 +94,36 @@ class ProgressTests(unittest.TestCase):
             self.assertNotIn("required command stopped", detail.lower())
             self.assertIn("sudo wingman install --config /etc/wingman/answers.json", info["retry"])
             self.assertEqual(info["text"], failure_text(info["step"], info["steps"], info["step_name"], info["why"], info["retry"]))
+        finally:
+            log.close()
+
+    def test_time_left_keeps_counting_down(self):
+        class Clock:
+            def __init__(self):
+                self.now = 1000.0
+
+            def __call__(self):
+                return self.now
+
+        clock = Clock()
+        log = InstallLog(
+            [Step("chat", "Downloading the chat model", 15), Step("embed", "Embedding", 4), Step("ready", "Finishing", 15)],
+            clock=clock,
+            interval=60,
+        )
+        try:
+            log.begin("chat")
+            first = log.snapshot()["remaining_seconds"]
+            self.assertEqual(first, 34 * 60)
+            clock.now += 180
+            second = log.snapshot()["remaining_seconds"]
+            self.assertEqual(second, first - 180)
+            log.download = {"eta_seconds": 3600, "percent": 10}
+            stuck = log.snapshot()["remaining_seconds"]
+            self.assertLessEqual(stuck, second)
+            clock.now += 20 * 60
+            later = log.snapshot()["remaining_seconds"]
+            self.assertLess(later, second)
         finally:
             log.close()
 

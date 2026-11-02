@@ -18,6 +18,11 @@ networks:
   webui_origin:
     internal: true
   egress:
+    name: localdesk_egress
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24
+          gateway: 172.30.80.1
   sandbox:
     internal: true
   automation:
@@ -33,6 +38,16 @@ volumes:
   hf-cache:
   kuma:
   skillspector:
+
+# Model pulls leave through the hostname proxy on the egress gateway.
+# Internal names stay direct. The proxy is not on 0.0.0.0.
+x-model-proxy: &model-proxy
+  HTTP_PROXY: http://172.30.80.1:15080
+  HTTPS_PROXY: http://172.30.80.1:15080
+  http_proxy: http://172.30.80.1:15080
+  https_proxy: http://172.30.80.1:15080
+  NO_PROXY: localhost,127.0.0.1,::1,db,ollama,ollama-proxy,vllm,open-webui,chat-gate,webui-guard,docling,caddy,admin,ingest,ms365
+  no_proxy: localhost,127.0.0.1,::1,db,ollama,ollama-proxy,vllm,open-webui,chat-gate,webui-guard,docling,caddy,admin,ingest,ms365
 
 x-lockdown: &lockdown
   security_opt:
@@ -146,6 +161,7 @@ services:
     env_file:
       - ./telemetry.env
     environment:
+      <<: *model-proxy
       OLLAMA_NO_CLOUD: "1"
       OLLAMA_HOST: 0.0.0.0:11434
     volumes:
@@ -664,6 +680,7 @@ services:
     env_file:
       - ./telemetry.env
     environment:
+      <<: *model-proxy
       HF_HUB_DISABLE_TELEMETRY: "1"
       HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
       VLLM_NO_USAGE_STATS: "1"

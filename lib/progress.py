@@ -329,22 +329,28 @@ class InstallLog:
             elapsed = max(0.0, now - self.started)
             step_elapsed = max(0.0, now - self.step_started)
             download = dict(self.download) if self.download else None
-            fraction = min(0.9, step_elapsed / (usual * 60))
+            usual_seconds = usual * 60
+            if step_elapsed <= usual_seconds:
+                fraction = step_elapsed / usual_seconds
+            else:
+                # Keep moving after the usual time instead of freezing near 90%.
+                fraction = 1 - (0.15 * usual_seconds / (usual_seconds + (step_elapsed - usual_seconds)))
             if download and download.get("percent") is not None:
                 fraction = max(fraction, min(0.99, float(download["percent"]) / 100))
+            fraction = min(0.99, max(0.0, fraction))
             percent = int(round(100 * (done_weight + weights[index] * fraction) / weight_sum))
             percent = max(0, min(99, percent))
-            remaining = 0.0
+            planned = 0.0
             for position, item in enumerate(self.steps or [step]):
                 if position < index:
                     continue
-                if position == index:
-                    if download and download.get("eta_seconds"):
-                        remaining += float(download["eta_seconds"])
-                    else:
-                        remaining += max(0.0, item.usual_minutes * 60 - step_elapsed)
-                else:
-                    remaining += item.usual_minutes * 60
+                planned += item.usual_minutes * 60
+            # Count down from the plan. A stuck download ETA must not freeze the total.
+            remaining = max(0.0, planned - step_elapsed)
+            if download and download.get("eta_seconds") is not None:
+                later = planned - usual_seconds
+                via_download = max(0.0, later + float(download["eta_seconds"]))
+                remaining = min(remaining, via_download)
             if not self.steps:
                 remaining = 0.0
             note = f"Still working, this step usually takes ~{usual} min."

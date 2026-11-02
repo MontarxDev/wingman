@@ -732,6 +732,12 @@ def apply(raw: dict, log=log_print) -> dict:
     try:
         return _apply(raw, tracker)
     except Exception as exc:
+        # A failed install must not leave WINGMAN-EGRESS in default deny.
+        subprocess.run(
+            ["bash", str(ROOT / "scripts" / "egress.sh")],
+            env={**os.environ, "WINGMAN_EGRESS_ROLLBACK": "1"},
+            check=False,
+        )
         if tracker.failure is None:
             tracker.fail(exc)
         tracker.write_failure()
