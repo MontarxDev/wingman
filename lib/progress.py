@@ -32,6 +32,20 @@ class Step:
     usual_minutes: int
 
 
+# A stalled model pull can report a multi-day ETA (2617h). That number is not
+# useful, so the status line and the wizard leave it out.
+MAX_SHOWN_ETA_SECONDS = 24 * 3600
+
+
+def shown_eta(seconds: float | None) -> float | None:
+    if seconds is None:
+        return None
+    value = float(seconds)
+    if value <= 0 or value >= MAX_SHOWN_ETA_SECONDS:
+        return None
+    return value
+
+
 def format_duration(seconds: float | None) -> str:
     if seconds is None:
         return "unknown"
@@ -330,6 +344,8 @@ class InstallLog:
             elapsed = max(0.0, now - self.started)
             step_elapsed = max(0.0, now - self.step_started)
             download = dict(self.download) if self.download else None
+            if download is not None:
+                download["eta_seconds"] = shown_eta(download.get("eta_seconds"))
             usual_seconds = usual * 60
             if step_elapsed <= usual_seconds:
                 fraction = step_elapsed / usual_seconds
@@ -440,6 +456,7 @@ class InstallLog:
                 eta = max(0.0, (float(total) - float(done)) / float(speed))
             elif not known:
                 eta = item.get("eta_seconds")
+            eta = shown_eta(eta)
             self.download = {
                 "label": label,
                 "done_mb": None if done is None else round(float(done), 2),

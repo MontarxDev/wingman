@@ -80,6 +80,7 @@ wingman_package_plan() {
       "base docker-compose" \
       "base docker-buildx" \
       "base python" \
+      "base python-cryptography" \
       "base base-devel" \
       "base yara" \
       "base openldap" \
@@ -108,6 +109,7 @@ wingman_package_plan() {
     "base bzip2" \
     "base build-essential" \
     "base python3-dev" \
+    "base python3-cryptography" \
     "base libyara-dev" \
     "gpu nvidia-container-toolkit" \
     "supply clamav-daemon" \
@@ -224,16 +226,84 @@ wingman_apply_accounts() {
 # Replace the packaged /opt/wingman prefix with the tree that is actually running.
 # bin/wingman uses the checkout when /opt/wingman has no setup.py. The unit has
 # to start the proxy from that same tree or it never opens its port.
+# The .deb installs /usr/bin/wingman. install.sh installs /usr/local/bin/wingman.
+# A unit that hardcodes the deb path exits 203/EXEC on Arch.
+wingman_cli_path() {
+  local deb_bin="${WINGMAN_DEB_BIN:-/usr/bin/wingman}"
+  local local_bin="${WINGMAN_LOCAL_BIN:-/usr/local/bin/wingman}"
+  if [[ -n "${WINGMAN_CLI:-}" ]]; then
+    printf '%s\n' "${WINGMAN_CLI}"
+    return
+  fi
+  if [[ -x "${deb_bin}" ]] && command -v dpkg >/dev/null 2>&1 && dpkg -s wingman >/dev/null 2>&1; then
+    printf '%s\n' "${deb_bin}"
+    return
+  fi
+  if [[ -x "${local_bin}" ]]; then
+    printf '%s\n' "${local_bin}"
+    return
+  fi
+  if [[ -x "${deb_bin}" ]]; then
+    printf '%s\n' "${deb_bin}"
+    return
+  fi
+  printf '%s\n' "${local_bin}"
+}
+
 wingman_render_unit() {
   local src="$1"
   local root="$2"
-  python3 - "${src}" "${root}" <<'PY'
+  local cli="${3:-$(wingman_cli_path)}"
+  python3 - "${src}" "${root}" "${cli}" <<'PY'
 import pathlib
 import sys
 
-src, root = sys.argv[1:]
-sys.stdout.write(pathlib.Path(src).read_text().replace("/opt/wingman", root))
+src, root, cli = sys.argv[1:]
+text = pathlib.Path(src).read_text().replace("/opt/wingman", root)
+text = text.replace("/usr/bin/wingman", cli)
+sys.stdout.write(text)
 PY
+}
+
+wingman_unit_error() {
+  local unit="$1"
+  local why="$2"
+  echo "Wingman could not start ${unit} (${why})." >&2
+  echo "The install stops here so a dead host service cannot remove /run/wingman and break the containers that mount it." >&2
+  systemctl --no-pager --full status "${unit}" >&2 || true
+  journalctl -u "${unit}" -n 40 --no-pager >&2 || true
+}
+
+# Long-running services and timers. A crash loop is not "active".
+wingman_require_unit() {
+  local unit="$1"
+  local state="" attempt=0
+  if ! systemctl enable --now "${unit}"; then
+    wingman_unit_error "${unit}" "systemctl enable --now failed"
+    return 1
+  fi
+  while (( attempt < 8 )); do
+    attempt=$((attempt + 1))
+    state="$(systemctl is-active "${unit}" 2>/dev/null || true)"
+    if [[ "${state}" == "active" ]]; then
+      return 0
+    fi
+    if [[ "${state}" == "failed" || "${state}" == "inactive" ]]; then
+      break
+    fi
+    sleep 0.25
+  done
+  wingman_unit_error "${unit}" "state ${state:-unknown}"
+  return 1
+}
+
+# Oneshot jobs. systemctl start waits and returns the service's exit code.
+wingman_require_oneshot() {
+  local unit="$1"
+  if ! systemctl start "${unit}"; then
+    wingman_unit_error "${unit}" "systemctl start failed"
+    return 1
+  fi
 }
 
 wingman_install_unit() {
@@ -272,11 +342,28 @@ wingman_apply_units() {
     for timer in freshness identity retention restore advisory backup reboot; do
       wingman_install_unit "wingman-${timer}.timer" "${root}"
     done
+    install -D -m 0644 "${root}/supply/host/tmpfiles.d/wingman.conf" /etc/tmpfiles.d/wingman.conf
+    if command -v systemd-tmpfiles >/dev/null 2>&1; then
+      systemd-tmpfiles --create /etc/tmpfiles.d/wingman.conf || true
+    fi
+    # This boot, even if the admin agent never stays up.
+    install -d -m 0750 -o root -g wingman /run/wingman
     systemctl daemon-reload
-    systemctl enable --now wingman-security.timer wingman-egress.timer wingman-egress-proxy.service || true
-    systemctl enable --now wingman-admin-agent.service || true
-    systemctl enable --now wingman-sources.timer || true
-    systemctl enable --now wingman-freshness.timer wingman-identity.timer wingman-retention.timer wingman-restore.timer wingman-advisory.timer wingman-backup.timer wingman-reboot.timer || true
+    wingman_require_unit wingman-admin-agent.service
+    wingman_require_oneshot wingman-sources.service
+    wingman_require_unit wingman-sources.timer
+    wingman_require_unit wingman-security.timer
+    wingman_require_unit wingman-egress.timer
+    wingman_require_unit wingman-freshness.timer
+    wingman_require_unit wingman-identity.timer
+    wingman_require_unit wingman-retention.timer
+    wingman_require_unit wingman-restore.timer
+    wingman_require_unit wingman-advisory.timer
+    wingman_require_unit wingman-backup.timer
+    wingman_require_unit wingman-reboot.timer
+    # The proxy binds the egress gateway. That address does not exist until
+    # egress.sh creates the bridge, which retries this service.
+    systemctl enable --now wingman-egress-proxy.service || true
   fi
 }
 
@@ -525,7 +612,7 @@ modprobe nf_tables >/dev/null 2>&1 || true
 wingman_apply_accounts
 if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam iptables build-essential python3-dev libyara-dev
+  apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam iptables build-essential python3-dev python3-cryptography libyara-dev
   install -D -m 0644 "$(dirname "$0")/../supply/host/apt/52wingman-unattended" /etc/apt/apt.conf.d/52wingman-unattended
   printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
   wingman_apply_units

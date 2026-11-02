@@ -52,7 +52,7 @@ Version: ${VERSION}
 Section: admin
 Priority: optional
 Architecture: ${ARCH}
-Depends: python3 (>= 3.12), python3-venv, ca-certificates, curl, gnupg, build-essential, python3-dev, libyara-dev
+Depends: python3 (>= 3.12), python3-venv, python3-cryptography, ca-certificates, curl, gnupg, build-essential, python3-dev, libyara-dev
 Replaces: localdesk
 Conflicts: localdesk
 Provides: localdesk

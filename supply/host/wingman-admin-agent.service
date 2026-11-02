@@ -10,6 +10,8 @@ Restart=on-failure
 RestartSec=3
 RuntimeDirectory=wingman
 RuntimeDirectoryMode=0750
+# A crash used to delete /run/wingman and the admin container could not mount it.
+RuntimeDirectoryPreserve=yes
 WorkingDirectory=/opt/wingman
 
 [Install]

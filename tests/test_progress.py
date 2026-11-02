@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lib.progress import InstallLog, Step, failure_text, parse_transfer, plain_why
+from lib.progress import MAX_SHOWN_ETA_SECONDS, InstallLog, Step, failure_text, parse_transfer, plain_why
 from lib.setup import hide_progress_line, install_steps
 
 
@@ -152,6 +152,22 @@ class ProgressTests(unittest.TestCase):
             self.assertGreater(high, 20)
             log.download = {"percent": 5, "eta_seconds": 0}
             self.assertGreaterEqual(log.snapshot()["percent"], high)
+        finally:
+            log.close()
+
+    def test_absurd_model_eta_is_hidden(self):
+        parsed = parse_transfer("pulling abc 1% ▕▏ 12 MB/4.0 GB 0.4 KB/s 2617h16m4s")
+        self.assertGreater(parsed["eta_seconds"], MAX_SHOWN_ETA_SECONDS)
+        log = InstallLog([Step("chat", "Downloading the chat model", 15)], interval=60)
+        try:
+            log.begin("chat")
+            log.feed("pulling abc 1% ▕▏ 12 MB/4.0 GB 0.4 KB/s 2617h16m4s")
+            self.assertIsNone(log.snapshot()["download"]["eta_seconds"])
+            self.assertNotIn("2617h", log.status_line())
+            self.assertNotIn("ETA", log.status_line())
+            log.feed("pulling abc 45% ▕██▏ 120 MB/1.0 GB 8.2 MB/s 1m45s")
+            self.assertEqual(log.snapshot()["download"]["eta_seconds"], 105)
+            self.assertIn("ETA 1m 45s", log.status_line())
         finally:
             log.close()
 
