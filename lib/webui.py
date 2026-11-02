@@ -230,7 +230,7 @@ def admin_password_update(email: str, password: str) -> tuple[list[str], str]:
     return argv, script
 
 
-def push_user_password(client, email: str, password: str) -> str:
+def push_user_password(client, email: str, password: str, env: dict | None = None) -> str:
     """Set an existing chat password with the user update API. Add only a new account."""
     address = email.strip().lower()
     try:
@@ -260,7 +260,68 @@ def push_user_password(client, email: str, password: str) -> str:
             "/api/v1/auths/add",
             {"name": address.split("@", 1)[0], "email": address, "password": password, "role": "user"},
         )
+        group = join_default_chat_group(client, env or {}, address)
+        if group:
+            return (
+                "The chat service accepted a new local password. "
+                f"Placed in {group}, which can use the default chat model."
+            )
     return "The chat service accepted a new local password."
+
+
+def _group_rows(payload) -> list:
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict):
+        for key in ("groups", "items", "data"):
+            rows = payload.get(key)
+            if isinstance(rows, list):
+                return [item for item in rows if isinstance(item, dict)]
+    return []
+
+
+def join_default_chat_group(client, env: dict, email: str) -> str:
+    """Add a new person to the group that can use the default chat model.
+
+    Returns the group name, or "" when no such group is configured. Removing
+    the person from the group, or taking the group off the model, is how an
+    admin restricts them later.
+    """
+    from lib.access import default_chat_group
+
+    group_name = default_chat_group(env or {})
+    if not group_name:
+        return ""
+    address = email.strip().lower()
+    try:
+        payload = client.request("GET", "/api/v1/users/all")
+    except WebUIError:
+        payload = client.request("GET", "/api/v1/users/")
+    user_id = ""
+    for row in _user_rows(payload):
+        if str(row.get("email") or "").strip().lower() == address and row.get("id"):
+            user_id = str(row["id"])
+            break
+    if not user_id:
+        return ""
+    rows = _group_rows(client.request("GET", "/api/v1/groups/"))
+    group_id = ""
+    for row in rows:
+        if row.get("name") == group_name and row.get("id"):
+            group_id = str(row["id"])
+            break
+    if not group_id:
+        created = client.request(
+            "POST",
+            "/api/v1/groups/create",
+            {"name": group_name, "description": "New people start here so they can use the default chat model."},
+        )
+        if isinstance(created, dict) and created.get("id"):
+            group_id = str(created["id"])
+    if not group_id:
+        return ""
+    client.request("POST", f"/api/v1/groups/id/{group_id}/users/add", {"user_ids": [user_id]})
+    return group_name
 
 
 def encode_upload(path: Path, filename: str) -> tuple[bytes, str]:

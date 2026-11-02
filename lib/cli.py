@@ -19,7 +19,7 @@ from lib.guide import render_index, render_topic
 from lib.models import engine_status_lines, format_report, mapped_model_id, rank, try_refresh
 from lib.models import detect_hardware
 from lib.render_env import parse_env
-from lib.webui import WebUI
+from lib.webui import WebUI, join_default_chat_group
 
 
 class _SplitTty:
@@ -370,8 +370,13 @@ def cmd_add_user(args) -> None:
         "/api/v1/auths/add",
         {"name": args.name or args.email.split("@")[0], "email": args.email, "password": password, "role": "user"},
     )
+    group = join_default_chat_group(client, env, args.email)
     print(f"Created {args.email}")
     print(f"One-time password (shown once): {password}")
+    if group:
+        print(f"Placed in {group}, which can use the default chat model. An admin can remove them from that group.")
+    else:
+        print("No default chat group is configured, so this person will not see a model until an admin adds them to one.")
 
 
 def cmd_group(args) -> None:

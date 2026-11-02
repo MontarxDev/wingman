@@ -497,6 +497,13 @@ function loadModels() {
     const status = parts[0];
     const swap = status.swap || {};
     document.getElementById("engine-now").textContent = "Chat engine now: " + (status.engine || "ollama") + (status.model ? ". Selected model: " + status.model + "." : ".") + (status.quant ? " vLLM quant: " + status.quant + "." : "");
+    const groupNote = document.getElementById("model-default-group");
+    const accessNote = document.getElementById("default-group-note");
+    const groupLine = status.default_group
+      ? "New people are placed in " + status.default_group + ", which can use the default chat model. Remove them from that group, or take the group off the model, to restrict them."
+      : "No group can use the chat model, so new people see no models until you allow a group.";
+    if (groupNote) groupNote.textContent = groupLine;
+    if (accessNote) accessNote.textContent = groupLine;
     const swapNode = document.getElementById("swap-state");
     if (swapNode) {
       swapNode.textContent = swap.phase === "draining"

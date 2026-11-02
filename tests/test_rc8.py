@@ -380,6 +380,143 @@ class IdleChatTests(unittest.TestCase):
             upstream.server_close()
 
 
+class DrainStreamTests(unittest.TestCase):
+    def test_the_inflight_stream_finishes_before_the_new_model_is_used(self) -> None:
+        from lib.engine_swap import SwapBoard
+
+        root = Path(tempfile.mkdtemp())
+        sessions = root / "chat-sessions.json"
+        email = "ada@example.edu"
+        (root / "membership.json").write_text(
+            json.dumps({email: {"succeeded_at": NOW.isoformat(), "groups": ["staff"], "directory_state": "ok"}})
+        )
+        SessionBook(sessions).record("drain-token", email, device="Browser", ip="127.0.0.1", now=NOW)
+        started = threading.Event()
+        release = threading.Event()
+        seen_models: list[str] = []
+        chunks = [b"data: alpha\n\n", b"data: beta\n\n", b"data: omega-end\n\n"]
+
+        class Upstream(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                body = json.loads(raw.decode() or "{}")
+                seen_models.append(str(body.get("model") or ""))
+                if len(seen_models) > 1:
+                    payload = json.dumps({"choices": [{"message": {"content": "next model"}}]}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                payload = b"".join(chunks)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(chunks[0])
+                self.wfile.flush()
+                started.set()
+                release.wait(8)
+                self.wfile.write(chunks[1] + chunks[2])
+                self.wfile.flush()
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        gate = Gate(
+            upstream=f"http://127.0.0.1:{upstream.server_address[1]}",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "catalog.json",
+            membership_path=root / "membership.json",
+            secrets_dir=root / "secrets",
+            sessions_path=sessions,
+            clock=lambda: NOW,
+        )
+        front = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler())
+        threading.Thread(target=front.serve_forever, daemon=True).start()
+        port = front.server_address[1]
+        board = SwapBoard(root / "engine-swap.json")
+        board.request(model="qwen2.5:0.5b", engine="ollama")
+        box: dict = {}
+
+        def post() -> None:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/chat/completions",
+                data=json.dumps({"model": "ignored", "messages": [{"role": "user", "content": "hi"}]}).encode(),
+                headers={"Authorization": "Bearer drain-token", "Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=15) as response:
+                    box["status"] = response.status
+                    box["body"] = response.read()
+            except urllib.error.HTTPError as exc:
+                box["status"] = exc.code
+                box["body"] = exc.read()
+            except Exception as exc:  # noqa: BLE001
+                box["error"] = exc
+
+        worker = threading.Thread(target=post)
+        worker.start()
+        try:
+            self.assertTrue(started.wait(5), "the in-flight stream did not start")
+            pending = board.request(model="qwen2.5:1.5b", engine="ollama")
+            self.assertEqual(pending["phase"], "draining")
+            self.assertEqual(pending["active_model"], "qwen2.5:0.5b")
+            self.assertGreaterEqual(pending["inflight"], 1)
+            held = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/chat/completions",
+                data=json.dumps({"model": "qwen2.5:1.5b", "messages": [{"role": "user", "content": "next"}]}).encode(),
+                headers={"Authorization": "Bearer drain-token", "Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(held, timeout=5)
+                self.fail("a new chat was forwarded during the drain")
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode()
+                self.assertEqual(exc.code, 503)
+                self.assertIn("finishing replies", detail)
+            self.assertTrue(worker.is_alive(), "the in-flight stream ended before its last chunk")
+            self.assertEqual(board.status()["phase"], "draining")
+            release.set()
+            worker.join(10)
+            self.assertFalse(worker.is_alive(), box.get("error"))
+            self.assertNotIn("error", box)
+            self.assertEqual(box["status"], 200)
+            text = box["body"].decode()
+            self.assertLess(text.index("data: alpha"), text.index("data: beta"))
+            self.assertLess(text.index("data: beta"), text.index("data: omega-end"))
+            done = board.status()
+            self.assertEqual(done["phase"], "steady")
+            self.assertEqual(done["active_model"], "qwen2.5:1.5b")
+            self.assertEqual(done["inflight"], 0)
+            self.assertEqual(seen_models, ["qwen2.5:0.5b"])
+            follow = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/chat/completions",
+                data=json.dumps({"model": "ignored", "messages": [{"role": "user", "content": "after"}]}).encode(),
+                headers={"Authorization": "Bearer drain-token", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(follow, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn(b"next model", response.read())
+            self.assertEqual(seen_models, ["qwen2.5:0.5b", "qwen2.5:1.5b"])
+        finally:
+            release.set()
+            worker.join(5)
+            front.shutdown()
+            front.server_close()
+            upstream.shutdown()
+            upstream.server_close()
+
+
 class RestoreChatTests(unittest.TestCase):
     def test_a_deleted_chat_returns_and_a_failed_load_restarts(self) -> None:
         conninfo = os.environ.get("WINGMAN_TEST_DATABASE", "")

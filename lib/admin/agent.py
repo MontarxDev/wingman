@@ -1333,7 +1333,7 @@ class AdminAgent:
             env = self._env()
             client = WebUI("http://127.0.0.1", env.get("WEBUI_ADMIN_EMAIL", ""), env.get("WEBUI_ADMIN_PASSWORD", ""))
             client.signin()
-            return push_user_password(client, email, password)
+            return push_user_password(client, email, password, env=self._env())
         except AgentError:
             raise
         except Exception as exc:
@@ -1567,12 +1567,15 @@ class AdminAgent:
     def models_status(self, args: dict, actor: str) -> dict:
         del args, actor
         env = self._env()
+        from lib.access import default_chat_group
+
         return {
             "engine": env.get("WINGMAN_ENGINE", "ollama"),
             "model": env.get("WINGMAN_MODEL", ""),
             "catalog": [item.id for item in CATALOG],
             "quant": env.get("VLLM_QUANTIZATION", "awq"),
             "swap": self._swap_status(),
+            "default_group": default_chat_group(env),
         }
 
     def models_library(self, args: dict, actor: str) -> dict:

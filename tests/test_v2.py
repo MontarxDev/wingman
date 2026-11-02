@@ -92,6 +92,52 @@ class SwapTests(unittest.TestCase):
         self.assertEqual(nxt["model"], "qwen2.5:7b")
         self.assertIn("stop vllm", " ".join(engine_steps("vllm", "ollama")))
 
+    def test_a_new_person_joins_the_group_that_can_use_the_default_model(self):
+        from lib.access import default_chat_group
+        from lib.webui import push_user_password
+
+        self.assertEqual(default_chat_group({"WINGMAN_MODEL_GROUPS": "staff,finance", "WINGMAN_GROUPS": "other"}), "staff")
+        self.assertEqual(default_chat_group({"WINGMAN_GROUPS": "faculty"}), "faculty")
+        self.assertEqual(default_chat_group({"WINGMAN_MODEL_GROUPS": "", "WINGMAN_GROUPS": "staff"}), "")
+        page = (ROOT / "share" / "admin" / "index.html").read_text()
+        script = (ROOT / "share" / "admin" / "app.js").read_text()
+        self.assertIn("can use the default chat model", page)
+        self.assertIn("take the group off the model", page)
+        self.assertIn('id="default-group-note"', page)
+        self.assertIn('id="model-default-group"', page)
+        self.assertIn("model-default-group", script)
+        self.assertIn("default_group", script)
+
+        class Client:
+            def __init__(self):
+                self.calls = []
+                self.users = []
+
+            def request(self, method, path, payload=None, **kwargs):
+                del method, kwargs
+                self.calls.append((path, payload))
+                if path == "/api/v1/users/all":
+                    return list(self.users)
+                if path == "/api/v1/auths/add":
+                    self.users.append({"id": "u9", "email": payload["email"], "role": "user"})
+                    return {"id": "u9"}
+                if path == "/api/v1/groups/":
+                    return []
+                if path == "/api/v1/groups/create":
+                    return {"id": "g-staff", "name": payload["name"]}
+                return {}
+
+        client = Client()
+        note = push_user_password(client, "New@example.edu", "pw", env={"WINGMAN_MODEL_GROUPS": "staff"})
+        self.assertIn("Placed in staff", note)
+        self.assertIn("default chat model", note)
+        added = [item for item in client.calls if item[0] == "/api/v1/groups/id/g-staff/users/add"]
+        self.assertEqual(added, [("/api/v1/groups/id/g-staff/users/add", {"user_ids": ["u9"]})])
+        closed = Client()
+        quiet = push_user_password(closed, "new@example.edu", "pw", env={"WINGMAN_MODEL_GROUPS": ""})
+        self.assertNotIn("Placed in", quiet)
+        self.assertFalse(any(path.endswith("/users/add") for path, _payload in closed.calls))
+
     def test_a_cpu_only_machine_stays_on_ollama(self):
         hardware = Hardware(ram_gb=8, cpu_cores=4, disk_free_gb=40, gpus=())
         profile = machine_profile(hardware, chassis="8")

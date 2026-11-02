@@ -43,6 +43,25 @@ def group_grants(group_id: str, *, write: bool = False) -> list[dict]:
     return grants
 
 
+def default_chat_group(env: dict) -> str:
+    """The group a new person joins so they can use the default chat model.
+
+    That is the first group the installer granted the model to. An empty
+    result means models were left admin-only, so a new person is not added
+    anywhere. An admin can still remove someone from the group, or take the
+    group off the model.
+    """
+    if "WINGMAN_MODEL_GROUPS" in env:
+        raw = env.get("WINGMAN_MODEL_GROUPS", "")
+    else:
+        raw = env.get("WINGMAN_GROUPS", "")
+    for name in str(raw or "").split(","):
+        text = name.strip()
+        if text and text != "*":
+            return text
+    return ""
+
+
 def access_model_ids(live_ids: list[str], preferred: str) -> list[str]:
     """Model ids that should receive the group grant.
 
