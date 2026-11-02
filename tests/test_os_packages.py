@@ -60,6 +60,9 @@ class PackagePlanTests(unittest.TestCase):
         self.assertIn("supply clamav-freshclam", debian_packages)
         self.assertIn("supply ufw", debian_packages)
         self.assertIn("supply unattended-upgrades", debian_packages)
+        self.assertIn("base build-essential", debian_packages)
+        self.assertIn("base python3-dev", debian_packages)
+        self.assertIn("base libyara-dev", debian_packages)
         self.assertIn("supply iptables", debian_packages)
 
         arch = _bash(PLAN, {"ID": "arch", "VERSION_ID": "", "ID_LIKE": "", "VERSION_CODENAME": ""})

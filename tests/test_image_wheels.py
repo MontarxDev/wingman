@@ -78,20 +78,34 @@ class WheelCommandTests(unittest.TestCase):
         def run(cmd, check=False):
             del check
             calls.append(list(cmd))
+            # A cp314 host has no yara-python wheel. The binary-only host
+            # download fails. The unrestricted download is allowed to fetch
+            # the sdist, and pip wheel builds it.
+            binary_only = "--only-binary=:all:" in cmd
+            cross = "--python-version" in cmd
 
             class Done:
-                returncode = 1 if "--only-binary=:all:" in cmd and "cp314" in cmd else 0
+                returncode = 1 if binary_only and not cross else 0
 
+            if "download" in cmd and not binary_only:
+                dest = Path(cmd[cmd.index("--dest") + 1])
+                (dest / "yara-python-4.5.4.tar.gz").write_bytes(b"sdist")
             return Done()
 
         folder = Path("/tmp") / f"wingman-host-wheels-{os.getpid()}"
         try:
-            ensure_wheels(folder, ["pyyaml>=6.0.1"], "stamp", run=run, python_tag="cp314", allow_sdist=True)
+            ensure_wheels(folder, ["yara-python>=4.5.0"], "stamp", run=run, python_tag="cp314", allow_sdist=True)
             self.assertIn("--only-binary=:all:", calls[0])
-            self.assertEqual(calls[0][calls[0].index("--python-version") + 1], "314")
+            self.assertNotIn("--python-version", calls[0])
+            self.assertNotIn("--platform", calls[0])
             self.assertNotIn("--only-binary=:all:", calls[1])
-            self.assertIn("cp314", calls[1])
-            self.assertIn("cython", calls[1])
+            self.assertNotIn("--python-version", calls[1])
+            self.assertNotIn("--platform", calls[1])
+            self.assertNotIn("--abi", calls[1])
+            self.assertIn("yara-python>=4.5.0", calls[1])
+            self.assertIn("wheel", calls[2])
+            self.assertIn("--no-deps", calls[2])
+            self.assertTrue(any(part.endswith("yara-python-4.5.4.tar.gz") for part in calls[2]))
             root = Path("/tmp") / f"wingman-stage-{os.getpid()}"
             supply = root / "supply"
             supply.mkdir(parents=True)
@@ -121,8 +135,10 @@ class WheelCommandTests(unittest.TestCase):
         self.assertTrue(image_cmds)
         self.assertTrue(host_cmds)
         self.assertIn("cp312", image_cmds[0])
+        self.assertIn("--python-version", image_cmds[0])
         self.assertNotIn("cp314", image_cmds[0])
-        self.assertIn("cp314", host_cmds[0])
+        self.assertNotIn("--python-version", host_cmds[0])
+        self.assertNotIn("--platform", host_cmds[0])
         self.assertNotIn("cp312", host_cmds[0])
 
 

@@ -82,10 +82,11 @@ def download_command(
     python_tag: str = "cp312",
     only_binary: bool = True,
 ) -> list[str]:
+    """Cross-download for the image. Requires --only-binary=:all:."""
     version = python_tag[2:]
-    command = [*pip, "download", "--disable-pip-version-check", "--dest", str(dest)]
-    if only_binary:
-        command.append("--only-binary=:all:")
+    command = [*pip, "download", "--disable-pip-version-check", "--dest", str(dest), "--only-binary=:all:"]
+    if not only_binary:
+        raise RuntimeError("An sdist download cannot set --python-version or --platform.")
     command.extend(
         [
             "--python-version",
@@ -100,6 +101,19 @@ def download_command(
     )
     for name in wheel_platforms():
         command.extend(["--platform", name])
+    command.extend(requirements)
+    return command
+
+
+def host_download_command(pip: list[str], dest: Path, requirements: list[str], only_binary: bool = True) -> list[str]:
+    """Download for the interpreter that is running pip. No --python-version or --platform.
+
+    Those flags require --only-binary=:all:, so they cannot be used to fetch an
+    sdist such as yara-python when the host is CPython 3.14 and no wheel exists.
+    """
+    command = [*pip, "download", "--disable-pip-version-check", "--dest", str(dest)]
+    if only_binary:
+        command.append("--only-binary=:all:")
     command.extend(requirements)
     return command
 
@@ -124,9 +138,10 @@ def ensure_wheels(
 ) -> None:
     """Download when the stamp is missing. A later install with the same stamp does nothing.
 
-    The image tag is cp312 and stays binary-only. A host venv passes its own
-    tag and allow_sdist so a missing wheel (pyyaml on 3.14, for example) is
-    fetched as an sdist and built into that venv.
+    The image tag is cp312 and stays binary-only. The host wheelhouse uses the
+    running interpreter, with no --python-version or --platform. A package with
+    no wheel (yara-python on CPython 3.14) is downloaded as an sdist and built
+    with pip wheel on the host.
     """
     dest.mkdir(parents=True, exist_ok=True)
     marker = dest / ".complete"
@@ -135,22 +150,26 @@ def ensure_wheels(
         return
     invoke = run or subprocess.run
     pip = [sys.executable, "-m", "pip"] if run is not None else _pip_argv()
-    command = download_command(pip, dest, requirements, python_tag=python_tag, only_binary=True)
+    if allow_sdist:
+        command = host_download_command(pip, dest, requirements, only_binary=True)
+    else:
+        command = download_command(pip, dest, requirements, python_tag=python_tag, only_binary=True)
     completed = invoke(command, check=False)
     code = getattr(completed, "returncode", 0)
     if code != 0 and allow_sdist:
-        # setuptools, wheel, and cython let the host venv build an sdist offline.
-        fallback = download_command(
-            pip,
-            dest,
-            [*requirements, "setuptools", "wheel", "cython"],
-            python_tag=python_tag,
-            only_binary=False,
-        )
+        fallback = host_download_command(pip, dest, [*requirements, "setuptools", "wheel", "cython"], only_binary=False)
         completed = invoke(fallback, check=False)
         code = getattr(completed, "returncode", 0)
     if code != 0:
         raise RuntimeError(f"Could not download wheels for {python_tag} ({code}).")
+    if allow_sdist:
+        for sdist in sorted(dest.glob("*.tar.gz")):
+            built = invoke(
+                [*pip, "wheel", "--no-deps", "--disable-pip-version-check", "--wheel-dir", str(dest), str(sdist)],
+                check=False,
+            )
+            if getattr(built, "returncode", 0) != 0:
+                raise RuntimeError(f"Could not build {sdist.name} for the host interpreter.")
     marker.write_text(full_stamp)
 
 

@@ -106,6 +106,9 @@ wingman_package_plan() {
     "base ca-certificates" \
     "base gnupg" \
     "base bzip2" \
+    "base build-essential" \
+    "base python3-dev" \
+    "base libyara-dev" \
     "gpu nvidia-container-toolkit" \
     "supply clamav-daemon" \
     "supply clamav-freshclam" \
@@ -522,7 +525,7 @@ modprobe nf_tables >/dev/null 2>&1 || true
 wingman_apply_accounts
 if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam iptables
+  apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam iptables build-essential python3-dev libyara-dev
   install -D -m 0644 "$(dirname "$0")/../supply/host/apt/52wingman-unattended" /etc/apt/apt.conf.d/52wingman-unattended
   printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
   wingman_apply_units
