@@ -164,8 +164,11 @@ class UnitPathTests(unittest.TestCase):
         egress = (ROOT / "scripts" / "egress.sh").read_text()
         self.assertIn("path.conf", egress)
         self.assertIn("ExecStart=/usr/bin/python3 ${proxy}", egress)
-        self.assertLess(egress.index("trap on_exit EXIT"), egress.index("iptables -A WINGMAN-EGRESS -j DROP"))
-        self.assertLess(egress.index("iptables -A WINGMAN-EGRESS -j DROP"), egress.index("egress_ok=1"))
+        self.assertNotIn("iptables -A WINGMAN-EGRESS -j DROP\n", egress)
+        self.assertIn("-i 'br-+' -j DROP", egress)
+        self.assertLess(egress.index("trap on_exit EXIT"), egress.index("-i 'br-+' -j DROP"))
+        self.assertLess(egress.index("-i 'br-+' -j DROP"), egress.index("egress_ok=1"))
+        self.assertLess(egress.index("-j WINGMAN-EGRESS"), egress.index("-j WINGMAN-PUBLISH"))
 
 
 class RollbackTests(unittest.TestCase):

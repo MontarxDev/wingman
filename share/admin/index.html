@@ -19,7 +19,7 @@
     <img id="login-logo" alt="" hidden>
     <h1 id="login-title">Wingman admin</h1>
     <p id="login-message" class="lede" hidden></p>
-    <p class="lede">Sign in with your work email, password, and the code from your authenticator. This console is for Wingman admins, auditors, and helpdesk. The code is required every time. If the directory is down, the break-glass admin from this server still works. That password stays in a root-only file and is never shown here.</p>
+    <p class="lede">Work email, password, and the authenticator code. Admins, auditors, and helpdesk only. The code is required every time. If the directory is down, the break-glass admin on this server still works. That password stays in a root-only file.</p>
     <form id="login-form">
       <label for="upn">Work email</label>
       <input id="upn" name="upn" type="email" autocomplete="username" required>
@@ -537,7 +537,7 @@
         <p id="product-line" class="product-line">Wingman version loads with this page.</p>
         <p class="note" data-help="components-revert">Nothing updates by itself except ClamAV signatures. Update writes a sealed snapshot, takes a backup, checks the digest, then runs health checks. A failed check restores the previous pin. A snapshot whose seal was edited is refused.</p>
         <div class="actions">
-          <button type="button" id="components-check" class="secondary" data-help="components-check">Check for updates</button>
+          <button type="button" id="components-check" class="secondary" data-help="components-check">Check all</button>
           <button type="button" id="components-update-all" data-help="components-update-all">Update all</button>
         </div>
         <div id="component-list"></div>

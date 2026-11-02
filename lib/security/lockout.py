@@ -32,13 +32,15 @@ def _read(path: Path) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _write(path: Path, payload: dict) -> None:
+def _write(path: Path, payload: dict, now: datetime | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # Drop stale rows and cap the file so a flood of names cannot grow it forever.
-    now = datetime.now(timezone.utc)
+    # The caller passes the same clock used to record the failure. Pruning with
+    # the wall clock drops a test stamp that is older than the window.
+    moment = _now(now) if now is not None else datetime.now(timezone.utc)
     pruned = {}
     for key, stamps in payload.items():
-        recent = _recent(stamps if isinstance(stamps, list) else [], now)
+        recent = _recent(stamps if isinstance(stamps, list) else [], moment)
         if recent:
             pruned[key] = recent
     if len(pruned) > 256:
@@ -78,13 +80,13 @@ def note_failure(path: Path, key: str, now: datetime) -> int:
     stamps = _recent(data.get(address, []), now)
     stamps.append(now.isoformat())
     data[address] = stamps
-    _write(path, data)
+    _write(path, data, now)
     return len(stamps)
 
 
-def note_success(path: Path, key: str) -> None:
+def note_success(path: Path, key: str, now: datetime | None = None) -> None:
     data = _read(path)
     address = key.strip().lower()
     if address in data:
         del data[address]
-        _write(path, data)
+        _write(path, data, now)

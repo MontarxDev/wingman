@@ -108,9 +108,17 @@ function finishConfirm(accepted) {
 function failedResult(result) {
   if (!result || typeof result !== "object") return "";
   const inner = result.result && typeof result.result === "object" ? result.result : result;
-  if (inner.ok === false || inner.ran === false || inner.state === "rolled-back" || inner.state === "backup-failed" || inner.error) {
+  const outcome = typeof inner.result === "string" ? inner.result : "";
+  if (inner.ok === false || inner.ran === false || inner.state === "rolled-back" || inner.state === "backup-failed" || outcome === "rolled-back" || outcome === "backup-failed" || inner.error) {
     return inner.note || inner.error || inner.message || "That did not finish.";
   }
+  return "";
+}
+
+function jobIdOf(row) {
+  if (!row || typeof row !== "object") return "";
+  if (row.job_id) return row.job_id;
+  if (row.command && row.id && (row.state === "running" || row.state === "done" || row.state === "error")) return row.id;
   return "";
 }
 
@@ -118,7 +126,8 @@ function settle(result) {
   let current = result;
   let waits = 0;
   function step() {
-    if (!current || !current.job_id || current.state !== "running" || waits >= 450) {
+    const id = jobIdOf(current);
+    if (!current || !id || current.state !== "running" || waits >= 450) {
       if (current && current.state === "running") {
         return Promise.resolve({ ok: false, error: "That is still running. Check again in a minute." });
       }
@@ -133,7 +142,7 @@ function settle(result) {
     waits += 1;
     showStatus("Working on the server.", "ok");
     return new Promise(function (resolve) { setTimeout(resolve, 2000); }).then(function () {
-      return call("jobs.get", { id: current.job_id });
+      return call("jobs.get", { id: id });
     }).then(function (next) {
       current = next;
       return step();
@@ -805,19 +814,14 @@ function componentCard(row) {
   if (links.childNodes.length) card.appendChild(links);
   if (!isAdmin()) return card;
   const actions = el("div", null, "actions");
-  const check = el("button", "Check for updates");
-  check.type = "button";
-  check.className = "secondary";
-  check.addEventListener("click", function () {
-    call("components.check", { id: row.id }).then(loadUpdates).catch(function (error) { showStatus(error.message, "bad"); });
-  });
-  actions.appendChild(check);
   if (row.updatable && (row.status === "available" || row.kind === "signatures")) {
     const update = el("button", row.kind === "signatures" ? "Update signatures" : "Update");
     update.type = "button";
     update.addEventListener("click", function () {
       confirmed("UPDATE", "Back up and update " + row.name + " to the recorded pin. Type UPDATE.", function () {
-        return call("components.update", { id: row.id, confirm: "UPDATE" }).then(loadUpdates);
+        return call("components.update", { id: row.id, confirm: "UPDATE" });
+      }).then(function (result) {
+        if (result) return loadUpdates();
       }).catch(function (error) { showStatus(error.message, "bad"); });
     });
     actions.appendChild(update);
@@ -828,7 +832,9 @@ function componentCard(row) {
     revert.className = "secondary";
     revert.addEventListener("click", function () {
       confirmed("REVERT", "Restore the previous pin for " + row.name + ". Type REVERT.", function () {
-        return call("components.revert", { id: row.id, confirm: "REVERT" }).then(loadUpdates);
+        return call("components.revert", { id: row.id, confirm: "REVERT" });
+      }).then(function (result) {
+        if (result) return loadUpdates();
       }).catch(function (error) { showStatus(error.message, "bad"); });
     });
     actions.appendChild(revert);
@@ -841,7 +847,6 @@ function renderComponents(rows, history) {
   const list = document.getElementById("component-list");
   clear(list);
   componentGroups(rows || []).forEach(function (group) {
-    list.appendChild(el("h3", group.title));
     const table = el("table");
     const head = el("tr");
     ["Component", "Installed", "Latest", "Status", ""].forEach(function (name) { head.appendChild(el("th", name)); });
@@ -865,7 +870,16 @@ function renderComponents(rows, history) {
       body.appendChild(line);
     });
     table.appendChild(body);
-    list.appendChild(table);
+    if (group.title === "Libraries") {
+      const details = el("details");
+      const summary = el("summary", "Libraries (" + group.rows.length + ")");
+      details.appendChild(summary);
+      details.appendChild(table);
+      list.appendChild(details);
+    } else {
+      list.appendChild(el("h3", group.title));
+      list.appendChild(table);
+    }
   });
   const log = document.getElementById("component-history");
   clear(log);
@@ -1353,8 +1367,9 @@ document.getElementById("model-recommend").addEventListener("click", function ()
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("model-test").addEventListener("click", function () {
-  call("models.test").then(function (result) {
-    showStatus(result.note || (result.ok ? "The model answered." : "The model did not answer."), result.ok ? "ok" : "bad");
+  settle(call("models.test")).then(function (result) {
+    const problem = failedResult(result);
+    showStatus(problem || result.note || (result.ok ? "The model answered." : "The model did not answer."), problem || result.ok === false ? "bad" : "ok");
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("model-install").addEventListener("click", function () {
@@ -1406,7 +1421,9 @@ document.getElementById("components-check").addEventListener("click", function (
 });
 document.getElementById("components-update-all").addEventListener("click", function () {
   confirmed("UPDATE ALL", "Back up once, then apply every recorded digest. A failed check restores the set. Type UPDATE ALL.", function () {
-    return call("components.update_all", { confirm: "UPDATE ALL" }).then(loadUpdates);
+    return call("components.update_all", { confirm: "UPDATE ALL" });
+  }).then(function (result) {
+    if (result) return loadUpdates();
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("updates-apply").addEventListener("click", function () {

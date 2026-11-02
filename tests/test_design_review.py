@@ -34,6 +34,18 @@ class InstallerInputTests(unittest.TestCase):
         ids = [section.id for section in installer.questions()]
         self.assertNotIn("four_bit", ids)
         self.assertNotIn("quant", ids)
+        installer.play(["space"])
+        self.assertIn(" ", str(installer.values.get("org_name") or ""))
+        fitted = build_installer(Hardware(ram_gb=8, cpu_cores=4, disk_free_gb=40, gpus=()), chassis="8")
+        hardware = fitted.profile.get("hardware_line") or ""
+        for step in (0, 1):
+            fitted.step = step
+            screen = fitted.render(width=80)
+            self.assertLessEqual(len(screen.splitlines()), 24, screen)
+            self.assertIn(hardware, screen.replace("\r", ""))
+        self.assertIn("step-preset", (ROOT / "share" / "wizard" / "index.html").read_text())
+        self.assertIn("step-memory", (ROOT / "share" / "wizard" / "index.html").read_text())
+        self.assertIn("step-storage", (ROOT / "share" / "wizard" / "index.html").read_text())
 
     def test_the_browser_wizard_is_one_setting_at_a_time(self):
         page = (ROOT / "share" / "wizard" / "index.html").read_text()
@@ -53,6 +65,20 @@ class AdminSurfaceTests(unittest.TestCase):
         note = agent.models_test({}, "admin")
         self.assertFalse(note["ok"])
         self.assertIn("did not run", note["note"])
+        calls = []
+
+        def runner(argv, **kwargs):
+            calls.append(kwargs)
+            return type("Done", (), {"stdout": "ok", "stderr": "", "returncode": 0})()
+
+        live = AdminAgent(root / "state", root / "data", root / "install", runner=runner, execute=True)
+        self.assertEqual(live._run(["echo"], capture_output=True, text=True, check=False), "ok")
+        from lib.components import ComponentBook
+
+        book = ComponentBook(root / "state", root / "install", runner=live._run, execute=True)
+        ok, text = book._effect(["echo", "ok"])
+        self.assertTrue(ok)
+        self.assertIn("capture_output", calls[-1])
 
     def test_pages_ask_for_the_code_in_the_dialog_and_group_updates(self):
         html = (ROOT / "share" / "admin" / "index.html").read_text()
@@ -71,6 +97,10 @@ class AdminSurfaceTests(unittest.TestCase):
         self.assertIn("function settle", script)
         self.assertIn('call("jobs.get"', script)
         self.assertIn("Run a capability test", html)
+        self.assertIn("Check all", html)
+        self.assertIn("function jobIdOf", script)
+        self.assertIn('outcome === "rolled-back"', script)
+        self.assertIn('outcome === "backup-failed"', script)
         self.assertNotIn("Record a capability test", html)
         self.assertNotIn("top bar", html)
         from lib.render_env import render_caddy

@@ -303,16 +303,26 @@ class InstallerLockoutTests(unittest.TestCase):
             sessions_path=sessions,
             clock=lambda: when,
         )
+        from lib.chatgate import _lock_key
+
         email = "admin@example.edu"
+        remote = _lock_key(email, "203.0.113.8")
         for _ in range(6):
-            note_failure(gate.lockouts, email, when)
+            note_failure(gate.lockouts, remote, when)
         body = json.dumps({"email": email, "password": "secret", "totp": "000000"}).encode()
         status, _headers, _raw = gate.serve("POST", "/api/v1/auths/signin", {}, body, "203.0.113.8")
         self.assertEqual(status, 429)
-        status, _headers, raw = gate.serve("POST", "/api/v1/auths/signin", {}, body, "127.0.0.1")
+        status, _headers, raw = gate.serve(
+            "POST",
+            "/api/v1/auths/signin",
+            {"X-Wingman-Setup": "1"},
+            body,
+            "127.0.0.1",
+        )
         self.assertEqual(status, 401)
         self.assertNotIn(b"locked", raw.lower())
         saved = json.loads(gate.lockouts.read_text())
-        self.assertEqual(len(saved[email]), 6)
+        self.assertEqual(len(saved[remote]), 6)
+        self.assertNotIn(_lock_key(email, "127.0.0.1"), saved)
         text = (ROOT / "scripts" / "apply_access.py").read_text()
         self.assertLess(text.find("note_success"), text.find("client.signin"))

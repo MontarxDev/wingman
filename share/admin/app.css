@@ -273,13 +273,15 @@ dialog::backdrop { background: rgba(28, 22, 16, 0.55); }
 .who { text-align: right; min-width: 16rem; }
 #login {
   width: min(34rem, calc(100% - 1.5rem));
-  margin: 8vh auto;
+  margin: 2.5rem auto;
   background: var(--card);
   border: 1px solid var(--line);
   border-top: 8px solid #243028;
-  padding: 1.4rem 1.4rem 1.2rem;
+  padding: 1rem 1.1rem 0.9rem;
 }
-#login h1 { font-size: 2.1rem; }
+#login h1 { font-size: 1.7rem; margin: 0 0 0.35rem; }
+#login .lede { margin: 0.2rem 0 0.7rem; }
+#login .login-mark { margin-bottom: 0.45rem; }
 @media (max-width: 860px) {
   #nav-toggle { display: inline-block; }
   .frame { flex-direction: column; }

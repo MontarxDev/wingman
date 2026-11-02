@@ -124,6 +124,9 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self) -> None:
+        if not self._host_ok():
+            self._json(403, {"error": "Open this setup page on localhost."})
+            return
         path = urlparse(self.path).path
         if path in {"/", "/setup", "/settings"}:
             page = PAGE.read_bytes()
@@ -177,7 +180,28 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(404, {"error": "not found"})
 
+    def _client(self) -> str:
+        return self.client_address[0] if isinstance(self.client_address, tuple) else "unknown"
+
+    def _host_ok(self) -> bool:
+        host = (self.headers.get("Host") or "").split(",")[0].strip()
+        if host.startswith("["):
+            name = host[1:].split("]", 1)[0]
+        else:
+            name = host.rsplit(":", 1)[0]
+        return name.lower() in {"localhost", "127.0.0.1", "::1"}
+
+    def _too_many(self) -> bool:
+        peer = self._client()
+        with self.server.state.lock:
+            count = int(self.server.state.attempts.get(peer, 0)) + 1
+            self.server.state.attempts[peer] = count
+        return count > 8
+
     def do_POST(self) -> None:
+        if not self._host_ok():
+            self._json(403, {"error": "Open this setup page on localhost."})
+            return
         path = urlparse(self.path).path
         try:
             data = self._read_json()
@@ -227,11 +251,7 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urlparse(origin).netloc != host:
             self._json(403, {"error": "That request did not come from this setup page."})
             return
-        peer = self.client_address[0] if isinstance(self.client_address, tuple) else "unknown"
-        with state.lock:
-            count = int(state.attempts.get(peer, 0)) + 1
-            state.attempts[peer] = count
-        if count > 8:
+        if self._too_many():
             self._json(429, {"error": "Too many attempts from this address. Read the code again from the server console."})
             return
         presented = data.get("code") or data.get("password") or ""

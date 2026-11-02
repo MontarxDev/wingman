@@ -15,9 +15,7 @@ from urllib.parse import urlparse
 from lib.admin.helptext import help_catalog
 from lib.security.controls import client_allowed
 from lib.security.ratelimit import RateWindow
-
-# Localhost and the Caddy container by name. A whole Docker range is not trusted.
-DEFAULT_TRUSTED_PROXIES = "127.0.0.1,::1"
+from lib.sessions import client_ip
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARE = ROOT / "share" / "admin"
@@ -39,7 +37,7 @@ FILES = {
 }
 
 
-def exchange(path: Path, payload: dict, timeout: float = 120) -> dict:
+def exchange(path: Path, payload: dict, timeout: float = 30) -> dict:
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(timeout)
     try:
@@ -90,8 +88,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._json(403, {"ok": False, "error": "That request did not come from this console."})
             return
         if path == "/admin/api/login":
-            peer = self.client_address[0] if isinstance(self.client_address, tuple) else ""
-            if not _login_rates.allow(peer or "unknown", datetime.now(timezone.utc)):
+            if not _login_rates.allow(self._client(), datetime.now(timezone.utc)):
                 self._json(429, {"ok": False, "error": "Too many sign-in attempts from this address. Wait and try again."})
                 return
             body = self._body()
@@ -157,10 +154,19 @@ class AdminHandler(BaseHTTPRequestHandler):
         self._bytes(200, raw, content_type)
         return True
 
+    def _peer(self) -> str:
+        return self.client_address[0] if isinstance(self.client_address, tuple) else ""
+
+    def _client(self) -> str:
+        # trusted_proxy_ips() resolves the caddy container. The TCP peer is then
+        # 172.x, and the real client is the forwarded address, not the bridge.
+        return client_ip(dict(self.headers.items()), self._peer())
+
     def _allowed(self) -> bool:
-        peer = self.client_address[0] if isinstance(self.client_address, tuple) else ""
-        trusted = env_get("WINGMAN_TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES)
-        return client_allowed(peer, self.headers.get("X-Forwarded-For", ""), env_get("WINGMAN_ADMIN_ALLOWLIST", ""), trusted)
+        # The address is already the forwarded client when the peer is trusted.
+        # Passing it as the peer, with no second header, stops the Docker
+        # bridge range in the allowlist from accepting every connection.
+        return client_allowed(self._client(), "", env_get("WINGMAN_ADMIN_ALLOWLIST", ""), "")
 
     def log_message(self, fmt: str, *args) -> None:
         # Paths only. Bodies, including passwords, stay out of this log.

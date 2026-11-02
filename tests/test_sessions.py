@@ -558,6 +558,7 @@ class GateRevokeTests(unittest.TestCase):
                 "POST",
                 "/api/v1/auths/signin",
                 {"email": "staff.user@example.edu", "password": "wrong-password-here", "totp": bad},
+                headers={"X-Forwarded-For": "10.1.2.3"},
             )
             self.assertEqual(status, 401, raw)
             self.assertNotIn("locked", raw.lower())

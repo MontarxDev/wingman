@@ -168,6 +168,8 @@ class Installer:
         if key == "backspace":
             self.values[section.id] = str(self.values.get(section.id) or "")[:-1]
             return
+        if key == "space":
+            key = " "
         if len(key) == 1 and key.isprintable() and key not in {"\x1b"}:
             current = str(self.values.get(section.id) or "")
             if len(current) < 80:
@@ -255,7 +257,7 @@ class Installer:
         number = min(self.step, self.step_count() - 1) + 1
         lines = [
             _fit("Wingman setup", width),
-            _fit(hardware, width),
+            *_wrap(hardware, width),
             _fit(f"Step {number} of {self.step_count()}", width),
             "─" * width,
         ]
@@ -273,12 +275,12 @@ class Installer:
         if self.on_review():
             lines.extend(_wrap("Left back. Right or Enter installs. Esc quits.", width))
         else:
-            lines.extend(_wrap("Up or Down chooses. Left goes back. Right or Enter goes on. Esc quits.", width))
+            lines.extend(_wrap("Up/Down choose. Left back. Right or Enter next. Esc quits.", width))
         return "\r\n".join(lines) + "\r\n"
 
     def _render_choice(self, section: Section, width: int) -> list[str]:
         self.cursor = max(0, min(self.cursor, max(0, len(section.choices) - 1)))
-        lines = [_fit(section.title, width), ""]
+        lines = [_fit(section.title, width)]
         if section.help_text:
             lines.extend(_wrap(section.help_text, width))
             lines.append("")
@@ -286,7 +288,10 @@ class Installer:
             mark = ">" if index == self.cursor else " "
             badge = "   Recommended for most" if choice.recommended else ""
             lines.extend(_wrap(f"{mark} {choice.label}{badge}", width))
-        lines.append("")
+        if section.id == "engine":
+            note = self.profile.get("docling_note") or ""
+            if note:
+                lines.extend(_wrap(note, width))
         lines.extend(self._explain(section.choices[self.cursor], width))
         return lines
 
@@ -298,9 +303,6 @@ class Installer:
             *_wrap(section.help_text, width),
             "",
             _fit(f"> {shown}_", width),
-            "",
-            *_wrap("If on: you type it here and it is saved with the install.", width),
-            *_wrap("If off: leave it blank and the usual value is used.", width),
         ]
         return lines
 

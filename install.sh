@@ -107,14 +107,15 @@ if [[ -n "${REF}" || ! -f "${SOURCE}/lib/setup.py" ]]; then
   repo="${WINGMAN_REPO:-https://github.com/MontarxDev/wingman.git}"
   if [[ -n "${REF}" ]]; then
     git clone --depth 1 --branch "${REF}" "${repo}" "${SOURCE}"
-    if ! git -C "${SOURCE}" rev-parse "refs/tags/${REF}^{commit}" >/dev/null 2>&1; then
-      echo "Refusing --version ${REF}: it is not a tag." >&2
-      exit 1
-    fi
-    if git -C "${SOURCE}" verify-tag "${REF}" >/dev/null 2>&1; then
+    # A branch is how this pull request is installed. A tag must be signed.
+    if git -C "${SOURCE}" rev-parse "refs/tags/${REF}^{commit}" >/dev/null 2>&1; then
+      if ! git -C "${SOURCE}" verify-tag "${REF}" >/dev/null 2>&1; then
+        echo "Refusing unsigned tag ${REF}." >&2
+        exit 1
+      fi
       echo "Verified the signature on ${REF}."
     else
-      echo "Tag ${REF} has no signature. The cloned commit is the tag itself." >&2
+      echo "Using branch ${REF}. Branches are not signed."
     fi
   else
     git clone --depth 1 "${repo}" "${SOURCE}"

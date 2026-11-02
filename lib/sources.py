@@ -362,7 +362,7 @@ def _local_path_ok(path: str) -> bool:
 
 
 def _nfs_ok(host: str, export: str) -> bool:
-    if not host or not export.startswith("/"):
+    if not host or host.startswith("-") or not export.startswith("/"):
         return False
     if any(char in host for char in " ,;|`$()\\"):
         return False

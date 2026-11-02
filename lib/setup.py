@@ -329,6 +329,8 @@ def ensure_postgres_tls(folder: Path) -> None:
     cert = folder / "server.crt"
     key = folder / "server.key"
     if cert.is_file() and key.is_file() and cert.stat().st_size > 0 and key.stat().st_size > 0:
+        os.chmod(cert, 0o644)
+        os.chmod(key, 0o600)
         return
     if shutil.which("openssl") is None:
         raise RuntimeError("openssl is required to create the database certificate.")
@@ -355,7 +357,7 @@ def ensure_postgres_tls(folder: Path) -> None:
         capture_output=True,
     )
     os.chmod(cert, 0o644)
-    os.chmod(key, 0o640)
+    os.chmod(key, 0o600)
 
 
 def profiles_for(env: dict) -> list[str]:

@@ -97,8 +97,17 @@ def main() -> None:
     env_path = Path(env_get("WINGMAN_ENV", "/etc/wingman/env"))
     env = parse_env(env_path.read_text())
     base = env_get("WINGMAN_WEBUI", "http://127.0.0.1")
-    client = WebUI(base, env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    client = WebUI(
+        base,
+        env["WEBUI_ADMIN_EMAIL"],
+        env["WEBUI_ADMIN_PASSWORD"],
+        headers={"X-Wingman-Setup": "1"},
+    )
     sign_in(client)
+    token_path = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman")) / "ingest" / "webui-token"
+    token_path.parent.mkdir(parents=True, exist_ok=True)
+    token_path.write_text(client.token + "\n")
+    token_path.chmod(0o600)
     if "WINGMAN_MODEL_GROUPS" in env:
         raw_groups = env.get("WINGMAN_MODEL_GROUPS", "")
     else:

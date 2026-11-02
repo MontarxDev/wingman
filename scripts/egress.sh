@@ -50,6 +50,94 @@ rollback_wingman_egress() {
   "${ipt}" -t nat -X WINGMAN-EGRESS 2>/dev/null || true
 }
 
+# Remember the chains that are already installed. A failed reinstall must put
+# them back. Deleting them leaves the previous install with no egress rules.
+snapshot_wingman_egress() {
+  local dir="${WINGMAN_EGRESS_SNAPSHOT_DIR:-/run/wingman-egress-snapshot}"
+  local ipt="${WINGMAN_IPTABLES:-iptables}"
+  rm -rf "${dir}"
+  mkdir -p "${dir}"
+  if ! "${ipt}" -S WINGMAN-EGRESS >"${dir}/filter.rules" 2>/dev/null; then
+    : > "${dir}/filter.rules"
+  fi
+  if ! "${ipt}" -t nat -S WINGMAN-EGRESS >"${dir}/nat.rules" 2>/dev/null; then
+    : > "${dir}/nat.rules"
+  fi
+  "${ipt}" -S DOCKER-USER 2>/dev/null | grep -F -- '-j WINGMAN-EGRESS' >"${dir}/jump.rules" || : > "${dir}/jump.rules"
+  "${ipt}" -t nat -S PREROUTING 2>/dev/null | grep -F -- '-j WINGMAN-EGRESS' >"${dir}/prerouting.rules" || : > "${dir}/prerouting.rules"
+}
+
+_restore_chain_file() {
+  local ipt="$1"
+  local table="$2"
+  local file="$3"
+  local rule
+  [[ -s "${file}" ]] || return 0
+  set -f
+  while IFS= read -r rule || [[ -n "${rule}" ]]; do
+    case "${rule}" in
+      ""|-N\ *) continue ;;
+    esac
+    if [[ "${table}" == "filter" ]]; then
+      # shellcheck disable=SC2086
+      "${ipt}" ${rule} || true
+    else
+      # shellcheck disable=SC2086
+      "${ipt}" -t "${table}" ${rule} || true
+    fi
+  done < "${file}"
+  set +f
+}
+
+restore_saved_egress() {
+  local dir="${WINGMAN_EGRESS_SNAPSHOT_DIR:-/run/wingman-egress-snapshot}"
+  local ipt="${WINGMAN_IPTABLES:-iptables}"
+  [[ -d "${dir}" ]] || return 0
+  if [[ -s "${dir}/filter.rules" ]]; then
+    "${ipt}" -N WINGMAN-EGRESS 2>/dev/null || "${ipt}" -F WINGMAN-EGRESS || true
+    _restore_chain_file "${ipt}" filter "${dir}/filter.rules"
+  fi
+  if [[ -s "${dir}/nat.rules" ]]; then
+    "${ipt}" -t nat -N WINGMAN-EGRESS 2>/dev/null || "${ipt}" -t nat -F WINGMAN-EGRESS || true
+    _restore_chain_file "${ipt}" nat "${dir}/nat.rules"
+  fi
+  if [[ -s "${dir}/jump.rules" ]]; then
+    if ! "${ipt}" -C DOCKER-USER -j WINGMAN-EGRESS 2>/dev/null; then
+      "${ipt}" -I DOCKER-USER 1 -j WINGMAN-EGRESS || true
+    fi
+  fi
+  if [[ -s "${dir}/prerouting.rules" ]]; then
+    if ! "${ipt}" -t nat -C PREROUTING -p tcp -m addrtype ! --dst-type LOCAL -j WINGMAN-EGRESS 2>/dev/null; then
+      "${ipt}" -t nat -I PREROUTING 1 -p tcp -m addrtype ! --dst-type LOCAL -j WINGMAN-EGRESS || true
+    fi
+  fi
+}
+
+# Filter rules for container egress. Inbound DNAT to a published port arrives
+# on the host NIC, so it must not hit an unscoped DROP. Only packets that
+# entered on a container bridge, or from the egress subnet, are dropped.
+wingman_install_egress_filter() {
+  local ipt="${WINGMAN_IPTABLES:-iptables}"
+  local subnet="${WINGMAN_EGRESS_SUBNET:-172.30.80.0/24}"
+  "${ipt}" -N WINGMAN-EGRESS 2>/dev/null || "${ipt}" -F WINGMAN-EGRESS
+  if ! "${ipt}" -C DOCKER-USER -j WINGMAN-EGRESS 2>/dev/null; then
+    "${ipt}" -I DOCKER-USER 1 -j WINGMAN-EGRESS
+  fi
+  "${ipt}" -A WINGMAN-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+  "${ipt}" -A WINGMAN-EGRESS -p udp --dport 53 -j RETURN
+  "${ipt}" -A WINGMAN-EGRESS -p tcp --dport 53 -j RETURN
+  "${ipt}" -A WINGMAN-EGRESS -i docker0 -j DROP
+  "${ipt}" -A WINGMAN-EGRESS -i 'br-+' -j DROP
+  "${ipt}" -A WINGMAN-EGRESS -s "${subnet}" -j DROP
+  # Published-port policy has to run before the egress drop.
+  if "${ipt}" -S WINGMAN-PUBLISH >/dev/null 2>&1; then
+    while "${ipt}" -D DOCKER-USER -j WINGMAN-PUBLISH 2>/dev/null; do
+      :
+    done
+    "${ipt}" -I DOCKER-USER 1 -j WINGMAN-PUBLISH || true
+  fi
+}
+
 if [[ "${WINGMAN_EGRESS_LIB:-}" == "1" ]]; then
   return 0
 fi
@@ -76,8 +164,9 @@ fi
 egress_ok=0
 on_exit() {
   if [[ "${egress_ok}" -ne 1 ]]; then
-    echo "Egress setup failed. Removing the container drop rules." >&2
+    echo "Egress setup failed. Restoring the previous container rules." >&2
     rollback_wingman_egress || true
+    restore_saved_egress || true
   fi
 }
 trap on_exit EXIT
@@ -192,16 +281,8 @@ fi
 iptables -F LOCALDESK-EGRESS 2>/dev/null || true
 iptables -X LOCALDESK-EGRESS 2>/dev/null || true
 
-iptables -N WINGMAN-EGRESS 2>/dev/null || iptables -F WINGMAN-EGRESS
-if ! iptables -C DOCKER-USER -j WINGMAN-EGRESS 2>/dev/null; then
-  iptables -I DOCKER-USER 1 -j WINGMAN-EGRESS
-fi
-iptables -A WINGMAN-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-iptables -A WINGMAN-EGRESS -p udp --dport 53 -j RETURN
-iptables -A WINGMAN-EGRESS -p tcp --dport 53 -j RETURN
-# Port 80 and 443 are redirected to the proxy before they reach this chain.
-# Anything else from a container is dropped. Names are checked by the proxy.
-iptables -A WINGMAN-EGRESS -j DROP
+snapshot_wingman_egress
+wingman_install_egress_filter
 
 install_redirect() {
   iptables -t nat -N WINGMAN-EGRESS 2>/dev/null || iptables -t nat -F WINGMAN-EGRESS

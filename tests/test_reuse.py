@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -94,6 +95,19 @@ class ReuseGlueTests(unittest.TestCase):
         self.assertFalse(client_allowed("8.8.8.8", "", _rules("")))
         self.assertFalse(client_allowed("8.8.8.8", "", ""))
         self.assertFalse(client_allowed("8.8.8.8", "", str(Path(tempfile.mkdtemp()) / "missing")))
+        from lib.sessions import client_ip
+
+        allow = Path(tempfile.mkdtemp()) / "admin-allowlist.txt"
+        allow.write_text("127.0.0.1\n::1\n10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n")
+        with patch.dict(os.environ, {"WINGMAN_TRUSTED_PROXY": "172.18.0.5"}):
+            self.assertEqual(client_ip({"X-Forwarded-For": "8.8.8.8"}, "172.18.0.5"), "8.8.8.8")
+            self.assertFalse(client_allowed(client_ip({"X-Forwarded-For": "8.8.8.8"}, "172.18.0.5"), "", str(allow), ""))
+            first = client_ip({"X-Forwarded-For": "8.8.8.8"}, "172.18.0.5")
+            second = client_ip({"X-Forwarded-For": "10.1.2.3"}, "172.18.0.5")
+        limited = RateWindow(limit=1, window_seconds=60)
+        self.assertTrue(limited.allow(first, NOW))
+        self.assertFalse(limited.allow(first, NOW))
+        self.assertTrue(limited.allow(second, NOW))
 
     def test_cert_expiry_is_an_alert_label_and_the_outbox_does_not_send_mail(self) -> None:
         self.assertLess(cert_days_left("notAfter=Oct  1 00:00:00 2026 GMT", NOW), 30)

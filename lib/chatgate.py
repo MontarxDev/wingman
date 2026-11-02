@@ -152,6 +152,37 @@ def _oauth_callback(target: str) -> bool:
     return len(parts) == 4 and parts[0] == "" and parts[1] == "oauth" and parts[2] and parts[3] == "callback"
 
 
+def _websocket_path(path: str) -> bool:
+    """Only the chat socket. Dot segments, encoded or not, are refused."""
+    from urllib.parse import unquote
+
+    raw = (path or "").split("?", 1)[0]
+    decoded = raw
+    for _ in range(3):
+        if ".." in decoded or "%2e" in decoded.lower():
+            return False
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if ".." in decoded:
+        return False
+    return decoded.startswith("/ws/socket.io")
+
+
+def _lock_key(email: str, client: str) -> str:
+    return f"{email.strip().lower()}|{client.strip() or 'unknown'}"
+
+
+def _setup_retry(headers: dict, client: str) -> bool:
+    if not internal_client(client):
+        return False
+    for key, value in headers.items():
+        if str(key).lower() == "x-wingman-setup" and str(value).strip() == "1":
+            return True
+    return False
+
+
 class _LiveStream:
     """Upstream event stream. The caller writes each chunk as it arrives."""
 
@@ -249,7 +280,7 @@ class Gate:
                 if upgrade:
                     # Exact token only. "websocketx" and a knowledge URL must not
                     # skip the access checks by looking a bit like a socket.
-                    if upgrade.lower() != "websocket" or not target.startswith("/ws/"):
+                    if upgrade.lower() != "websocket" or not _websocket_path(target):
                         message = b'{"detail":"This upgrade is not accepted."}'
                         self.send_response(400)
                         self.send_header("Content-Type", "application/json")
@@ -711,11 +742,15 @@ class Gate:
         code = str(payload.get("totp") or "").strip()
         # The installer signs in from this host, often several times while a step
         # is retried. Those attempts must not lock the break-glass admin.
-        internal = internal_client(client)
-        if client and not internal and not self.signin_rates.allow(client, self.clock()):
+        # A lock on the email alone lets anyone who can guess the address
+        # freeze that person out. Count this address together with the email.
+        # The installer sends X-Wingman-Setup from localhost and is not counted.
+        setup_retry = _setup_retry(headers, client)
+        lock = _lock_key(email, client)
+        if client and not setup_retry and not self.signin_rates.allow(client, self.clock()):
             self._note("refused sign-in: too many attempts from this address")
             return self._json(429, {"detail": "Too many sign-in attempts from this address. Wait and try again."})
-        if email and not internal and locked(self.lockouts, email, self.clock()):
+        if email and not setup_retry and locked(self.lockouts, lock, self.clock()):
             self._note("refused sign-in: account locked")
             return self._json(429, {"detail": LOCKED_ACCOUNT})
         if email and self._locked_down() and not self._break_glass(email):
@@ -726,8 +761,8 @@ class Gate:
             return self._json(401, {"detail": BAD_CODE})
         secret = totp_secret(self.secrets_dir, email, self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", ""))
         if not secret or not self._code_ok(secret, email, code):
-            if email and not internal:
-                note_failure(self.lockouts, email, self.clock())
+            if email and not setup_retry:
+                note_failure(self.lockouts, lock, self.clock())
             self._note("refused sign-in: authenticator code rejected")
             return self._json(401, {"detail": BAD_CODE})
         if self.book.disabled(email):
@@ -736,8 +771,8 @@ class Gate:
         forward = {key: value for key, value in payload.items() if key != "totp"}
         status, _headers, raw = self._proxy("POST", "/api/v1/auths/signin", {}, json.dumps(forward).encode())
         if status != 200:
-            if not internal:
-                note_failure(self.lockouts, email, self.clock())
+            if not setup_retry:
+                note_failure(self.lockouts, lock, self.clock())
             self._note("refused sign-in: directory rejected the password")
             return self._json(401, {"detail": BAD_CODE})
         try:
@@ -747,7 +782,7 @@ class Gate:
         token = str(parsed.get("token") or "")
         if not token:
             return self._json(502, {"detail": "Sign-in did not finish."})
-        note_success(self.lockouts, email)
+        note_success(self.lockouts, lock, self.clock())
         try:
             self._remember(token, email, headers, client)
         except Exception as exc:

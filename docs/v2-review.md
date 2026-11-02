@@ -51,7 +51,7 @@ Tried against the admin API, the chat gate, ingest, sources, and component rollb
 
 | Id | What an attacker could do | Fix |
 | --- | --- | --- |
-| Allowlist spoof | Send `X-Forwarded-For` with an allowlisted address from any IP | The header counts only when the TCP peer is in `WINGMAN_TRUSTED_PROXIES` (default localhost and the Docker bridge) |
+| Allowlist spoof | Send `X-Forwarded-For` with an allowlisted address from any IP | The header counts only when the TCP peer is exactly localhost or the resolved `caddy` address (`WINGMAN_TRUSTED_PROXY`). A Docker bridge range is not trusted. |
 | Stale groups | A membership older than 15 minutes still passed retrieval, because the gate set `checked_at` to now | Retrieval uses the last successful directory time. A grace window still extends the last known groups on purpose. A recent failed attempt does not refresh that clock |
 | Knowledge writes | POST/PUT/PATCH/DELETE to another group's knowledge id or file id was proxied | The same allow check as GET. Creating a knowledge base from chat is refused |
 | Symlink | A file in the drop folder that points at `/etc/passwd` could be indexed | Regular files only, and the resolved path must stay inside the folder |

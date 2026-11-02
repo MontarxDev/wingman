@@ -1275,6 +1275,7 @@ def suggest_defaults(hardware: Hardware, profile: dict | None = None) -> dict:
         "choices": choices,
         "hardware_line": profile.get("hardware_line") or "",
         "engine_line": profile.get("engine_line") or "",
+        "docling_note": report.get("docling_note") or "",
         "vendor": profile.get("vendor") or "none",
     }
 

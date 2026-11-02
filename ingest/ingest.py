@@ -311,11 +311,18 @@ def scan_once(client: WebUI, state: dict) -> None:
     scan_sources(client, state)
 
 
+def _no_admin_secret(totp: str | None = None, *, force: bool = False) -> dict:
+    del totp, force
+    raise WebUIError(401, "Ingest does not keep the admin password. Refresh the token on the host.", "/api/v1/auths/signin")
+
+
 def main() -> None:
-    email = os.environ["WEBUI_ADMIN_EMAIL"]
-    password = os.environ["WEBUI_ADMIN_PASSWORD"]
+    email = os.environ.get("WEBUI_ADMIN_EMAIL", "")
     token_path = Path(env_get("WINGMAN_WEBUI_TOKEN", "/state/webui-token"))
-    client = WebUI(BASE, email, password, token_path=token_path)
+    client = WebUI(BASE, email, "", token_path=token_path)
+    client.reauth = _no_admin_secret
+    if token_path.is_file():
+        client.token = token_path.read_text().strip()
     state = load_state()
     while True:
         try:

@@ -43,13 +43,15 @@ class WebUIError(RuntimeError):
 
 
 class WebUI:
-    def __init__(self, base_url: str, email: str, password: str, token_path: Path | None = None):
+    def __init__(self, base_url: str, email: str, password: str, token_path: Path | None = None, headers: dict | None = None):
         self.base_url = base_url.rstrip("/")
         self.email = email
         self.password = password
         self.token_path = token_path
+        self.extra_headers = dict(headers or {})
         self.token = ""
         self._signed_in_at = 0.0
+        self.reauth = self._password_signin
         if token_path is not None and token_path.is_file():
             self.token = token_path.read_text().strip()
 
@@ -70,6 +72,9 @@ class WebUI:
             self.token_path.unlink(missing_ok=True)
 
     def signin(self, totp: str | None = None, *, force: bool = False) -> dict:
+        return self.reauth(totp, force=force)
+
+    def _password_signin(self, totp: str | None = None, *, force: bool = False) -> dict:
         now = time.time()
         if self.token and not force:
             return {"token": self.token}
@@ -86,12 +91,12 @@ class WebUI:
 
     def request(self, method: str, path: str, payload=None, *, auth: bool = True, ok=(200, 201), timeout: int = 120, _retry: bool = False):
         body = None if payload is None else json.dumps(payload).encode()
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/json", **self.extra_headers}
         if payload is not None:
             headers["Content-Type"] = "application/json"
         if auth:
             if not self.token:
-                self.signin()
+                self.reauth()
             headers["Authorization"] = f"Bearer {self.token}"
         request = urllib.request.Request(self.base_url + path, data=body, headers=headers, method=method)
         try:
@@ -106,7 +111,7 @@ class WebUI:
             status = exc.code
         if status == 401 and auth and not _retry:
             self._forget_token()
-            self.signin(force=True)
+            self.reauth(force=True)
             return self.request(method, path, payload, auth=auth, ok=ok, timeout=timeout, _retry=True)
         if status not in ok:
             raise WebUIError(status, raw, path)

@@ -201,6 +201,7 @@ def _name(value: str) -> str:
 
 LONG_JOBS = {
     "models.install",
+    "models.test",
     "components.update",
     "components.update_all",
     "components.revert",
@@ -366,6 +367,9 @@ class AdminAgent:
         if command == "auth.logout":
             args = dict(args)
             args["id"] = session or ""
+        if command == "sessions.list":
+            args = dict(args)
+            args["session"] = session or ""
         actor = self._actor(session)
         self._allow(session, command)
         if command in REAUTH:
@@ -396,23 +400,26 @@ class AdminAgent:
                     conn, _ = server.accept()
                 except socket.timeout:
                     continue
-                with conn:
-                    raw = b""
-                    while b"\n" not in raw and len(raw) < 2_000_000:
-                        block = conn.recv(65536)
-                        if not block:
-                            break
-                        raw += block
-                    try:
-                        payload = json.loads(raw.decode() or "{}")
-                    except json.JSONDecodeError:
-                        payload = {}
-                    reply = self.handle(payload if isinstance(payload, dict) else {})
-                    conn.sendall(json.dumps(reply).encode() + b"\n")
+                threading.Thread(target=self._speak, args=(conn,), daemon=True).start()
         finally:
             server.close()
             if path.exists():
                 path.unlink()
+
+    def _speak(self, conn: socket.socket) -> None:
+        with conn:
+            raw = b""
+            while b"\n" not in raw and len(raw) < 2_000_000:
+                block = conn.recv(65536)
+                if not block:
+                    break
+                raw += block
+            try:
+                payload = json.loads(raw.decode() or "{}")
+            except json.JSONDecodeError:
+                payload = {}
+            reply = self.handle(payload if isinstance(payload, dict) else {})
+            conn.sendall(json.dumps(reply).encode() + b"\n")
 
     def _audit(self, event: str, fields: dict, actor: str) -> None:
         body = dict(fields)
@@ -525,9 +532,10 @@ class AdminAgent:
             raise AgentError(f"That model is not in the Wingman catalog. Examples: {known}")
         return found.id
 
-    def _run(self, argv: list[str]) -> str:
+    def _run(self, argv: list[str], **_kwargs) -> str:
         if any(not isinstance(part, str) for part in argv):
             raise AgentError("The command was refused.")
+        # ComponentBook passes capture_output= to whatever runner it was given.
         completed = self.runner(argv, capture_output=True, text=True, check=False)
         if isinstance(completed, str):
             return completed
@@ -1064,13 +1072,14 @@ class AdminAgent:
         return payload if isinstance(payload, dict) else {"id": job_id, "state": "error", "error": "That job record is unreadable."}
 
     def sessions_list(self, args: dict, actor: str) -> dict:
-        del args
+        del actor
         rows = []
         for key, row in self._sessions().items():
             handle = str(row.get("handle") or "")
             if not handle or handle == key:
                 continue
-            rows.append({"id": handle, "upn": row.get("upn"), "expires": row.get("expires"), "current": row.get("upn") == actor})
+            current_id = str(args.get("session") or "")
+            rows.append({"id": handle, "upn": row.get("upn"), "expires": row.get("expires"), "current": key == current_id})
         return {"sessions": rows}
 
     def _session_key(self, handle: str) -> str:

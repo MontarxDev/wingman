@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.render_env import build_env, load_versions, render_caddy
 from lib.security.auditlog import append_event, redact_text, seal_day, verify_chain, verify_seal
+from lib.chatgate import _websocket_path
 from lib.security.controls import (
     access_policy_text,
     alerts_for,
@@ -73,6 +74,9 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(answers["auto_reboot"], "sun-03")
         self.assertEqual(answers["tls_source"], "company")
         self.assertEqual(answers["chat_retention_days"], "90")
+        self.assertEqual(apply_security_defaults({"chat_retention_days": "2555"})["chat_retention_days"], "2555")
+        self.assertEqual(apply_security_defaults({"chat_retention_days": "2190"})["chat_retention_days"], "2190")
+        self.assertEqual(apply_security_defaults({"chat_retention_days": "nope"})["chat_retention_days"], "365")
         self.assertEqual(answers["luks_unlock"], "tpm2")
 
     def test_deny_wins_and_a_missing_base_is_closed(self):
@@ -227,6 +231,11 @@ class AuditAndPackTests(unittest.TestCase):
 
 
 class InstallerWireTests(unittest.TestCase):
+    def test_the_socket_path_is_only_socket_io(self) -> None:
+        self.assertTrue(_websocket_path("/ws/socket.io/?EIO=4"))
+        self.assertFalse(_websocket_path("/ws/../socket.io/"))
+        self.assertFalse(_websocket_path("/ws/socket.io/%2e%2e/secret"))
+        self.assertFalse(_websocket_path("/api/v1/knowledge/staff"))
     def test_host_files_and_caddy(self):
         self.assertEqual((ROOT / "versions.lock").read_bytes(), (ROOT / "supply" / "images.lock.json").read_bytes())
         allow = (ROOT / "supply" / "egress-allowlist.txt").read_text()

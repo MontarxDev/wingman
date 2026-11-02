@@ -1,7 +1,9 @@
 """Hostname egress proxy. CDN addresses are not frozen when the rules are written."""
 
+import os
 import socket
 import struct
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -259,6 +261,125 @@ class SpliceTests(unittest.TestCase):
         self.assertEqual(access_model_ids(live, "qwen2.5:0.5b"), ["qwen2.5:0.5b:latest"])
         self.assertEqual(access_model_ids(["qwen2.5:0.5b"], "qwen2.5:0.5b"), ["qwen2.5:0.5b"])
         self.assertNotIn("qwen2.5:0.5b", access_model_ids(live, "qwen2.5:0.5b"))
+
+
+class ForwardTests(unittest.TestCase):
+    def test_a_lan_client_is_forwarded_and_a_container_is_dropped(self) -> None:
+        script = r"""
+set -euo pipefail
+id=$$
+router=wm-r-$id
+client=wm-c-$id
+box=wm-b-$id
+cleanup() {
+  ip netns del "$client" 2>/dev/null || true
+  ip netns del "$box" 2>/dev/null || true
+  ip netns del "$router" 2>/dev/null || true
+}
+trap cleanup EXIT
+ip netns add "$router"
+ip netns add "$client"
+ip netns add "$box"
+ip link add lan-r type veth peer name lan-c
+ip link set lan-r netns "$router"
+ip link set lan-c netns "$client"
+ip link add br-wing type veth peer name box-c
+ip link set br-wing netns "$router"
+ip link set box-c netns "$box"
+ip netns exec "$router" ip addr add 10.66.1.1/24 dev lan-r
+ip netns exec "$router" ip link set lan-r up
+ip netns exec "$router" ip link set lo up
+ip netns exec "$router" ip addr add 10.66.2.1/24 dev br-wing
+ip netns exec "$router" ip link set br-wing up
+ip netns exec "$router" sysctl -w net.ipv4.ip_forward=1 >/dev/null
+ip netns exec "$client" ip addr add 10.66.1.2/24 dev lan-c
+ip netns exec "$client" ip link set lan-c up
+ip netns exec "$client" ip link set lo up
+ip netns exec "$client" ip route add default via 10.66.1.1
+ip netns exec "$box" ip addr add 10.66.2.2/24 dev box-c
+ip netns exec "$box" ip link set box-c up
+ip netns exec "$box" ip link set lo up
+ip netns exec "$box" ip route add default via 10.66.2.1
+ip netns exec "$router" iptables -P FORWARD DROP
+ip netns exec "$router" iptables -N DOCKER-USER
+ip netns exec "$router" iptables -A FORWARD -j DOCKER-USER
+ip netns exec "$router" iptables -A FORWARD -j ACCEPT
+ip netns exec "$router" env WINGMAN_EGRESS_LIB=1 bash -c 'source /workspace/scripts/egress.sh && wingman_install_egress_filter'
+ip netns exec "$box" python3 - <<'PY' &
+import socket
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.settimeout(5)
+s.bind(("10.66.2.2", 80))
+s.listen(1)
+conn, _ = s.accept()
+conn.sendall(b"ok")
+conn.close()
+PY
+sleep 0.3
+ip netns exec "$client" python3 - <<'PY'
+import socket
+s = socket.create_connection(("10.66.2.2", 80), 2)
+data = s.recv(8)
+raise SystemExit(0 if data == b"ok" else 2)
+PY
+set +e
+ip netns exec "$box" python3 - <<'PY'
+import socket
+try:
+    socket.create_connection(("10.66.1.2", 9), 2)
+except socket.timeout:
+    raise SystemExit(0)
+except OSError as exc:
+    # A refusal means the SYN was forwarded. The drop must time out.
+    raise SystemExit(3)
+PY
+status=$?
+set -e
+test "$status" -eq 0
+"""
+        completed = subprocess.run(["sudo", "-n", "timeout", "20", "bash", "-c", script], text=True, capture_output=True, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    def test_a_failed_reinstall_puts_the_previous_chain_back(self) -> None:
+        folder = Path(tempfile.mkdtemp())
+        state = folder / "state"
+        log = folder / "log"
+        iptables = folder / "iptables"
+        iptables.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "log = Path(os.environ['LOG'])\n"
+            "state = Path(os.environ['IPT_STATE'])\n"
+            "args = sys.argv[1:]\n"
+            "with log.open('a') as handle:\n"
+            "    handle.write(' '.join(args) + '\\n')\n"
+            "text = state.read_text() if state.exists() else ''\n"
+            "if args[-2:] == ['-S', 'WINGMAN-EGRESS']:\n"
+            "    print('-N WINGMAN-EGRESS')\n"
+            "    print('-A WINGMAN-EGRESS -p tcp --dport 53 -j RETURN')\n"
+            "    print('-A WINGMAN-EGRESS -s 172.30.80.0/24 -j DROP')\n"
+            "    raise SystemExit(0)\n"
+            "if any(flag in args for flag in ('-D', '-C', '-X', '-F', '-S')):\n"
+            "    raise SystemExit(1)\n"
+            "raise SystemExit(0)\n"
+        )
+        iptables.chmod(0o755)
+        env = os.environ.copy()
+        env.update({"LOG": str(log), "IPT_STATE": str(state), "WINGMAN_EGRESS_LIB": "1", "WINGMAN_IPTABLES": str(iptables), "WINGMAN_EGRESS_SNAPSHOT_DIR": str(folder / "snap")})
+        completed = subprocess.run(
+            ["bash", "-c", "source scripts/egress.sh; snapshot_wingman_egress; rollback_wingman_egress; restore_saved_egress"],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        text = log.read_text()
+        self.assertIn("-A WINGMAN-EGRESS -p tcp --dport 53 -j RETURN", text)
+        self.assertIn("-A WINGMAN-EGRESS -s 172.30.80.0/24 -j DROP", text)
 
 
 if __name__ == "__main__":

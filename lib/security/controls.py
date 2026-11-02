@@ -26,15 +26,27 @@ DEFAULTS = {
 }
 
 
+def _retention_days(value: object) -> str:
+    """Keep a preset such as 2555 or 2190. Unknown text falls back to a year."""
+    text = str(value).strip().lower()
+    if text == "never":
+        return "never"
+    try:
+        days = int(text)
+    except (TypeError, ValueError):
+        return "365"
+    if 1 <= days <= 3650:
+        return str(days)
+    return "365"
+
+
 def apply_security_defaults(answers: dict) -> dict:
     for key, value in DEFAULTS.items():
         answers.setdefault(key, value)
     answers["luks_unlock"] = answers["luks_unlock"] if answers["luks_unlock"] in {"tpm2", "passphrase"} else "tpm2"
     answers["offbox"] = answers["offbox"] if answers["offbox"] in {"local", "syslog", "sftp"} else "local"
     answers["content_logging"] = "on" if str(answers["content_logging"]).lower() in {"on", "true", "1"} else "off"
-    days = str(answers["chat_retention_days"])
-    if days not in {"30", "90", "365", "never"}:
-        answers["chat_retention_days"] = "365"
+    answers["chat_retention_days"] = _retention_days(answers["chat_retention_days"])
     try:
         years = int(answers["audit_retention_years"])
     except (TypeError, ValueError):

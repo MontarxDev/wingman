@@ -57,7 +57,7 @@ def scoped_env(env: dict, service: str) -> dict:
     if service == "chat-gate":
         return {key: env[key] for key in _CHAT_GATE_KEYS if key in env}
     if service == "ingest":
-        keys = ("WEBUI_ADMIN_EMAIL", "WEBUI_ADMIN_PASSWORD", "WINGMAN_PUBLIC_GROUPS", "WINGMAN_INGEST_INTERVAL")
+        keys = ("WEBUI_ADMIN_EMAIL", "WINGMAN_PUBLIC_GROUPS", "WINGMAN_INGEST_INTERVAL")
         return {key: env[key] for key in keys if key in env}
     if service == "open-webui":
         kept = {}

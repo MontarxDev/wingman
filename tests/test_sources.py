@@ -18,6 +18,7 @@ from lib.security.controls import totp_code
 from lib.sources import (
     SourceError,
     Store,
+    nfs_argv,
     assert_read_only,
     gdrive_assertion,
     graph_requests,
@@ -212,3 +213,7 @@ class SourcesTests(unittest.TestCase):
         argv = smb_argv({"location": {"host": "files", "share": "Payroll"}}, "/mnt", "/etc/wingman/secrets/sources/payroll.cifs")
         self.assertIn("ro,nosuid,nodev", " ".join(argv))
         self.assertEqual(graph_requests({"type": "onedrive", "location": {"user": "files@contoso.com"}}, {"tenant_id": "tenant"})[1]["method"], "GET")
+
+    def test_an_nfs_host_that_looks_like_a_flag_is_refused(self) -> None:
+        with self.assertRaises(SourceError):
+            nfs_argv({"location": {"host": "-o", "export": "/data"}}, "/mnt")

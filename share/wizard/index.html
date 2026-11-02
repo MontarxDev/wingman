@@ -148,6 +148,7 @@
         <label class="check"><input type="radio" name="engine" value="ollama" checked> Ollama — GGUF 4-bit (Q4_K_M and similar). Fits a few people at a time.</label>
         <label class="check"><input type="radio" name="engine" value="vllm"> vLLM — AWQ or GPTQ 4-bit. Better when many people send messages at the same time.</label>
         <label class="check"><input type="radio" name="engine" value="both"> Both — keep Ollama and vLLM. Switch later without reinstalling or losing chats.</label>
+        <p id="docling-note" class="note" hidden></p>
       </fieldset>
       <div class="guide" data-guide="engine"></div>
       <div class="guide" data-guide="quantization"></div>
@@ -769,9 +770,14 @@
       if (hardware.concurrency_note) $("concurrency-note").textContent = hardware.concurrency_note;
       const cpuNote = $("cpu-note");
       if (cpuNote) {
-        const parts = [hardware.vllm_warning, hardware.speed_note, hardware.docling_note].filter(Boolean);
+        const parts = [hardware.vllm_warning, hardware.speed_note].filter(Boolean);
         cpuNote.hidden = parts.length === 0;
         cpuNote.textContent = parts.join(" ");
+      }
+      const docling = $("docling-note");
+      if (docling) {
+        docling.hidden = !hardware.docling_note;
+        docling.textContent = hardware.docling_note || "";
       }
       const engine = hardware.engine || "ollama";
       const radio = document.querySelector('input[name="engine"][value="' + engine + '"]');
@@ -1189,7 +1195,7 @@
         if (state.answers.org_name) $("org-name").value = state.answers.org_name;
         if (state.answers.admin_email) $("admin-email").value = state.answers.admin_email;
         if (state.answers.groups) $("groups").value = state.answers.groups.join("\n");
-        ["step-hardware", "step-org", "step-branding", "step-auth", "step-groups", "step-m365", "step-addons", "step-security"].forEach(paneize);
+        ["step-hardware", "step-preset", "step-memory", "step-storage", "step-org", "step-branding", "step-auth", "step-groups", "step-m365", "step-addons", "step-security"].forEach(paneize);
         index = 0;
         go(0);
         paintSteps();
