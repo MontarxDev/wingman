@@ -1082,6 +1082,58 @@ class CredentialPreflightTests(unittest.TestCase):
         self.assertIn("root-without-caps-list-denied:13", completed.stdout)
         self.assertIn("UNTESTED: setgroups", completed.stdout)
 
+    def test_migrated_directory_is_created_without_namespace_root_chown(self) -> None:
+        """The setup that failed on the unprivileged guest, using the real namespace.
+
+        Namespace root chown of the migrated directory returns EPERM when
+        CAP_CHOWN is absent and when the directory group is not mapped. uid
+        65532 creates that directory. setgroups connect stays untested.
+        """
+        missing = [name for name in ("newuidmap", "newgidmap") if shutil.which(name) is None]
+        if missing:
+            verb = "is" if len(missing) == 1 else "are"
+            self._stop_for_missing_helper(
+                f"external prerequisite: {' and '.join(missing)} {verb} not available; kernel credential assertions were not run"
+            )
+        import tests.scanner_priv_harness as harness
+
+        parent = Path(tempfile.mkdtemp(prefix="wm-migrated-"))
+        extra = next((gid for gid in os.getgroups() if gid not in (os.getgid(), 100000)), None)
+        if extra is not None:
+            os.chown(parent, os.getuid(), extra)
+            os.chmod(parent, 0o3777)
+        else:
+            os.chmod(parent, 0o1777)
+
+        def body() -> int:
+            harness.set_capabilities((1 << 6) | (1 << 7))
+            target = parent / "migrated0700"
+            harness._migrated_directory(target, 0o700)
+            report_read, report_write = os.pipe()
+            checker = os.fork()
+            if checker == 0:
+                os.close(report_read)
+                os.setgid(harness.SCANNER_GID)
+                os.setuid(harness.SCANNER_UID)
+                info = target.stat()
+                sock = (target / "skillspector.sock").stat()
+                os.write(
+                    report_write,
+                    f"{info.st_uid} {info.st_gid} {stat.S_IMODE(info.st_mode):04o} {sock.st_uid} {sock.st_gid} {stat.S_IMODE(sock.st_mode):04o}\n".encode(),
+                )
+                os._exit(0)
+            os.close(report_write)
+            os.waitpid(checker, 0)
+            recorded = os.read(report_read, 200)
+            os.close(report_read)
+            (parent / "proof").write_text(recorded.decode())
+            return 0
+
+        code, _ = harness._spawn(body)
+        proof = parent / "proof"
+        self.assertEqual(code, 0, proof.read_text() if proof.exists() else "setup failed")
+        self.assertEqual(proof.read_text().strip(), "65532 65532 0700 65532 65532 0660")
+
 
 class SidecarBoundTests(unittest.TestCase):
     def test_a_stalled_or_oversize_socket_is_closed_without_a_scan(self) -> None:

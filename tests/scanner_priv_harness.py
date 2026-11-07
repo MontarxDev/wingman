@@ -59,15 +59,13 @@ def load_entry():
 
 
 def _migrated_directory(directory: Path, mode: int) -> None:
-    """A 65532-owned directory with a stale socket, without chown of the socket.
+    """A 65532-owned directory with a stale socket.
 
-    The socket inode is created by uid 65532. Namespace root only chowns the
-    directory it just created, then tightens the mode while it still has
-    CAP_FOWNER. A socket chown in this namespace is EPERM on some kernels.
+    Namespace root must not chown this directory. That chown returns EPERM
+    when CAP_CHOWN is absent and when the directory group is not mapped
+    into the user namespace. uid 65532 creates the directory and the socket,
+    corrects an inherited group, and sets the mode.
     """
-    directory.mkdir()
-    os.chmod(directory, 0o755)
-    os.chown(directory, SCANNER_UID, SCANNER_GID)
     report_read, report_write = os.pipe()
     child = os.fork()
     if child == 0:
@@ -75,11 +73,25 @@ def _migrated_directory(directory: Path, mode: int) -> None:
         try:
             os.setgid(SCANNER_GID)
             os.setuid(SCANNER_UID)
+            directory.mkdir()
+            if directory.stat().st_gid != SCANNER_GID:
+                os.chown(directory, -1, SCANNER_GID)
+            os.chmod(directory, mode)
             held = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             held.bind(str(directory / "skillspector.sock"))
             held.close()
             os.chmod(directory / "skillspector.sock", 0o660)
-            os.write(report_write, b"1")
+            info = directory.stat()
+            sock = (directory / "skillspector.sock").stat()
+            ready = (
+                info.st_uid == SCANNER_UID
+                and info.st_gid == SCANNER_GID
+                and stat.S_IMODE(info.st_mode) == mode
+                and sock.st_uid == SCANNER_UID
+                and sock.st_gid == SCANNER_GID
+                and stat.S_IMODE(sock.st_mode) == 0o660
+            )
+            os.write(report_write, b"1" if ready else b"0")
         except Exception:
             os.write(report_write, b"0")
         os._exit(0)
@@ -89,7 +101,6 @@ def _migrated_directory(directory: Path, mode: int) -> None:
     os.close(report_read)
     if not created:
         raise RuntimeError("the scanner uid could not create the stale socket")
-    os.chmod(directory, mode)
 
 
 def kernel_child() -> int:
@@ -108,8 +119,12 @@ def kernel_child() -> int:
     os.chmod(fresh, 0o755)
     narrow = root / "migrated0700"
     groupish = root / "migrated0750"
+    # The scanner uid creates these. Its supplementary groups still include
+    # the namespace root group, so group write is required, not only other.
+    os.chmod(root, 0o1777)
     _migrated_directory(narrow, 0o700)
     _migrated_directory(groupish, 0o750)
+    os.chmod(root, 0o755)
     # Production root has CHOWN, SETGID, and SETUID only. Claim runs after that.
     set_capabilities(PRODUCTION_CAPS)
     for directory, label in ((narrow, "0700"), (groupish, "0750")):
