@@ -257,6 +257,7 @@ class Gate:
         self.lockouts = self.sessions_path.parent / "lockouts.json"
         self.lockdown_path = self.sessions_path.parent / "lockdown"
         self.rates = RateWindow()
+        self.upstream_attempts = 0
         self.signin_rates = RateWindow(limit=10, window_seconds=900)
         self._used_totp: set[str] = set()
         self.book = SessionBook(self.sessions_path)
@@ -1254,6 +1255,7 @@ class Gate:
             self._write_handler(handler, *self._pause())
             return
         parts = urlsplit(self.upstream)
+        self.upstream_attempts += 1
         try:
             upstream = socket.create_connection((parts.hostname, parts.port or 80), timeout=30)
         except OSError:
@@ -1339,6 +1341,7 @@ class Gate:
         handler.wfile.write(raw)
 
     def _proxy(self, method: str, path: str, headers: dict, body: bytes, token: str = ""):
+        self.upstream_attempts += 1
         parts = urlsplit(self.upstream)
         outbound = {}
         for key, value in headers.items():

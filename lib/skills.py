@@ -261,6 +261,10 @@ def use(path: Path, skill_id: str, email: str, groups: list[str], now: datetime 
 
     def change(data: dict) -> dict:
         skill = _find(data, skill_id)
+        # Stop before any usage, grant, or saved-state change. A later blocked
+        # scan wins over an older approval, including a still-present published copy.
+        if skill.get("scan_blocked") or skill.get("status") == "blocked" or skill.get("share_suspended"):
+            raise SkillError("This skill is blocked and cannot be used.")
         owner_copy = skill["owner"] == address and skill["status"] != "revoked"
         if owner_copy:
             shown = skill["body"]
