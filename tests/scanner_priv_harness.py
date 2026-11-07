@@ -22,7 +22,8 @@ SCANNER_UID = 65532
 SCANNER_GID = 65532
 
 
-def drop_all_capabilities() -> None:
+def set_capabilities(mask: int) -> None:
+    """Install one capability mask. Production keeps only CHOWN, SETGID, and SETUID."""
     libc = ctypes.CDLL(None, use_errno=True)
 
     class Header(ctypes.Structure):
@@ -37,8 +38,14 @@ def drop_all_capabilities() -> None:
 
     header = Header(0x20080522, 0)
     data = (Data * 2)()
+    data[0].effective = mask
+    data[0].permitted = mask
     if libc.syscall(126, ctypes.byref(header), data) != 0:
         raise OSError(ctypes.get_errno(), "capset")
+
+
+# CAP_CHOWN=0, CAP_SETGID=6, CAP_SETUID=7. No DAC override, no DAC read, no FOWNER.
+PRODUCTION_CAPS = (1 << 0) | (1 << 6) | (1 << 7)
 
 
 def load_entry():
@@ -49,6 +56,14 @@ def load_entry():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _stale_socket(directory: Path) -> None:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(str(directory / "skillspector.sock"))
+    sock.close()
+    os.chown(directory / "skillspector.sock", SCANNER_UID, SCANNER_GID)
+    os.chmod(directory / "skillspector.sock", 0o660)
 
 
 def kernel_child() -> int:
@@ -65,26 +80,52 @@ def kernel_child() -> int:
     fresh = root / "fresh"
     fresh.mkdir()
     os.chmod(fresh, 0o755)
-    migrated = root / "migrated"
-    migrated.mkdir()
-    os.chmod(migrated, 0o700)
-    os.chown(migrated, SCANNER_UID, SCANNER_GID)
+    narrow = root / "migrated0700"
+    groupish = root / "migrated0750"
+    for directory, mode in ((narrow, 0o700), (groupish, 0o750)):
+        directory.mkdir()
+        _stale_socket(directory)
+        os.chmod(directory, mode)
+        os.chown(directory, SCANNER_UID, SCANNER_GID)
+    # Production root has CHOWN, SETGID, and SETUID only. Claim runs after that.
+    set_capabilities(PRODUCTION_CAPS)
+    for directory, label in ((narrow, "0700"), (groupish, "0750")):
+        try:
+            os.listdir(directory)
+            notes.append(f"FAIL restricted-root-listed-{label}")
+        except OSError as exc:
+            notes.append(f"restricted-root-list-{label}-denied:{exc.errno}")
     entry.claim_socket_volume(str(fresh), SCANNER_UID, SCANNER_GID)
-    entry.claim_socket_volume(str(migrated), SCANNER_UID, SCANNER_GID)
-    owner = os.fork()
-    if owner == 0:
-        os.setgid(SCANNER_GID)
-        os.setuid(SCANNER_UID)
-        entry.ensure_socket_mode(str(migrated))
-        os._exit(0 if stat.S_IMODE(migrated.stat().st_mode) == 0o750 else 1)
-    _, owner_status = os.waitpid(owner, 0)
-    notes.append(f"migrated-after-drop={os.waitstatus_to_exitcode(owner_status)}")
-    drop_all_capabilities()
+    entry.claim_socket_volume(str(narrow), SCANNER_UID, SCANNER_GID)
+    entry.claim_socket_volume(str(groupish), SCANNER_UID, SCANNER_GID)
     try:
-        os.chmod(fresh, 0o750)
+        os.chmod(fresh, 0o755)
         notes.append("FAIL chmod-after-chown-still-works")
     except OSError as exc:
         notes.append(f"chmod-after-chown-denied:{exc.errno}")
+    report_read, report_write = os.pipe()
+    owner = os.fork()
+    if owner == 0:
+        os.close(report_read)
+        os.setgid(SCANNER_GID)
+        os.setuid(SCANNER_UID)
+        deferred = (narrow / "skillspector.sock").is_socket() and (groupish / "skillspector.sock").is_socket()
+        entry.ensure_socket_mode(str(narrow))
+        entry.ensure_socket_mode(str(groupish))
+        ready = (
+            deferred
+            and stat.S_IMODE(narrow.stat().st_mode) == 0o750
+            and stat.S_IMODE(groupish.stat().st_mode) == 0o750
+            and not (narrow / "skillspector.sock").exists()
+            and not (groupish / "skillspector.sock").exists()
+        )
+        os.write(report_write, b"1" if ready else b"0")
+        os._exit(0 if ready else 1)
+    os.close(report_write)
+    _, owner_status = os.waitpid(owner, 0)
+    notes.append(f"stale-deferred-then-removed={os.read(report_read, 1).decode()}")
+    os.close(report_read)
+    notes.append(f"migrated-after-drop={os.waitstatus_to_exitcode(owner_status)}")
     notes.append(f"fresh-mode={stat.S_IMODE(fresh.stat().st_mode):04o}")
     notes.append(f"fresh-uid={fresh.stat().st_uid}")
     notes.append(f"install-unchanged={int(install.stat().st_mode == before)}")
@@ -99,6 +140,9 @@ def kernel_child() -> int:
     ok = (
         stat.S_IMODE(fresh.stat().st_mode) == 0o750
         and fresh.stat().st_uid == SCANNER_UID
+        and "restricted-root-list-0700-denied:13" in notes
+        and "restricted-root-list-0750-denied:13" in notes
+        and "stale-deferred-then-removed=1" in notes
         and any(line.startswith("chmod-after-chown-denied:") for line in notes)
         and any(line.startswith("root-without-caps-list-denied:") for line in notes)
         and "migrated-after-drop=0" in notes
@@ -121,8 +165,9 @@ def _spawn(fn) -> tuple[int, str]:
                 os._exit(9)
             code = fn()
             os._exit(code)
-        except Exception as exc:
-            sys.stdout.write(f"EXC {type(exc).__name__}: {exc}\n")
+        except Exception:
+            import traceback
+            sys.stdout.write(traceback.format_exc())
             sys.stdout.flush()
             os._exit(1)
     os.close(child_write)

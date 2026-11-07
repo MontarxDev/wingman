@@ -595,6 +595,9 @@ class CredentialPreflightTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn("restricted-root-list-0700-denied:13", completed.stdout)
+        self.assertIn("restricted-root-list-0750-denied:13", completed.stdout)
+        self.assertIn("stale-deferred-then-removed=1", completed.stdout)
         self.assertIn("chmod-after-chown-denied:1", completed.stdout)
         self.assertIn("fresh-mode=0750", completed.stdout)
         self.assertIn("fresh-uid=65532", completed.stdout)
