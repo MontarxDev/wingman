@@ -12,6 +12,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,8 +69,9 @@ def handle(request: dict) -> dict:
     return report
 
 
-def _io_timeout() -> float:
-    return float(os.environ.get("WINGMAN_SKILLSPECTOR_IO_TIMEOUT", "15"))
+def _total_timeout() -> float:
+    """One deadline for the whole request, not a fresh timer on every recv."""
+    return float(os.environ.get("WINGMAN_SKILLSPECTOR_TOTAL_TIMEOUT", "15"))
 
 
 def _request_limit() -> int:
@@ -95,22 +97,25 @@ def own_socket(path: Path) -> None:
     os.chmod(path, 0o660)
 
 
-def read_request(conn: socket.socket) -> bytes | None:
-    """Read one JSON line. A stall or an oversized body is rejected."""
+def read_request(conn: socket.socket, deadline: float | None = None) -> bytes | None:
+    """Read one JSON line. Slow drips and stalls share one monotonic deadline."""
     limit = _request_limit()
-    conn.settimeout(_io_timeout())
+    if deadline is None:
+        deadline = time.monotonic() + _total_timeout()
     data = b""
     while b"\n" not in data:
-        if len(data) >= limit:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or len(data) >= limit:
             return None
+        conn.settimeout(remaining)
         try:
-            chunk = conn.recv(min(65536, limit - len(data) + 1))
+            chunk = conn.recv(min(4096, limit - len(data) + 1))
         except socket.timeout:
             return None
         if not chunk:
             return None
         data += chunk
-        if len(data) > limit or (b"\n" not in data and len(data) >= limit):
+        if len(data) > limit:
             return None
     line, _, _rest = data.partition(b"\n")
     if len(line) > limit:
@@ -118,20 +123,25 @@ def read_request(conn: socket.socket) -> bytes | None:
     return line
 
 
-def send_report(conn: socket.socket, payload: bytes) -> None:
-    conn.settimeout(_io_timeout())
+def send_report(conn: socket.socket, payload: bytes, deadline: float | None = None) -> None:
+    limit = _request_limit()
+    if len(payload) > limit:
+        payload = _unscanned_bytes()
+    if deadline is None:
+        deadline = time.monotonic() + _total_timeout()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return
+    conn.settimeout(remaining)
     conn.sendall(payload)
 
 
 def serve(path: str, once: bool = False) -> None:
     sock_path = Path(path)
     sock_path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(sock_path.parent, 0o750)
     if sock_path.exists() or sock_path.is_symlink():
         sock_path.unlink()
-    try:
-        os.chmod(sock_path.parent, 0o750)
-    except OSError:
-        pass
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         server.bind(str(sock_path))
@@ -139,11 +149,12 @@ def serve(path: str, once: bool = False) -> None:
         server.listen(4)
         while True:
             conn, _addr = server.accept()
+            deadline = time.monotonic() + _total_timeout()
             with conn:
                 try:
-                    line = read_request(conn)
+                    line = read_request(conn, deadline)
                     if not line or not line.strip():
-                        send_report(conn, _unscanned_bytes())
+                        send_report(conn, _unscanned_bytes(), deadline)
                     else:
                         try:
                             request = json.loads(line.decode())
@@ -158,7 +169,7 @@ def serve(path: str, once: bool = False) -> None:
                                 "blocked": True,
                                 "findings": [],
                             }
-                        send_report(conn, (json.dumps(report) + "\n").encode())
+                        send_report(conn, (json.dumps(report) + "\n").encode(), deadline)
                 except (socket.timeout, OSError):
                     pass
             if once:

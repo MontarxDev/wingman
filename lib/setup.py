@@ -715,11 +715,11 @@ def install_skillspector(answers: dict, log, run=None) -> bool:
         return False
     script = ROOT / "scripts" / "install_skillspector.sh"
     if run is None:
-        from lib.skillspector import stage_skillspector_wheel
+        from lib.skillspector import stage_locked_wheelhouse
 
-        wheel = stage_skillspector_wheel()
+        house = stage_locked_wheelhouse()
         env = os.environ.copy()
-        env["WINGMAN_SKILLSPECTOR_WHEEL"] = str(wheel)
+        env["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(house)
         _run(["bash", str(script)], log, env=env)
     else:
         run(["bash", str(script)], log)
@@ -928,11 +928,11 @@ def _apply(raw: dict, log=log_print) -> dict:
             built.insert(0, "code-runner")
         log("Building the code runner and SkillSpector before replacing the copies that are running.")
         if not answers.get("e2e") and not answers.get("skip_supply"):
-            from lib.image_wheels import CODE_RUNNER_REQUIREMENTS, ensure_wheels, python_tag, wheel_platforms
-            from lib.skillspector import stage_skillspector_wheel
+            from lib.image_wheels import CODE_RUNNER_REQUIREMENTS, ensure_wheels, wheel_platforms
+            from lib.skillspector import stage_locked_wheelhouse
 
-            staged = stage_skillspector_wheel()
-            log(f"SkillSpector wheels are staged for the image (cp312) and this host ({python_tag()}).")
+            stage_locked_wheelhouse()
+            log("SkillSpector wheelhouse matches the locked hashes. Dependencies were not resolved.")
             if "code-runner" in built:
                 runner_wheels = ROOT / "sandbox" / "wheels"
                 stamp = " ".join(CODE_RUNNER_REQUIREMENTS) + " " + ",".join(wheel_platforms())

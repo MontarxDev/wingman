@@ -346,9 +346,17 @@ services:
         PYTHON_IMAGE: ${PYTHON_IMAGE}
     network_mode: "none"
     restart: unless-stopped
-    user: "65532:65532"
+    # Root only for the entrypoint, which chowns the socket volume and then
+    # setuid(65532). cap_drop ALL plus these three lets that handoff happen;
+    # the unprivileged process keeps none of them. The install tree is not mounted.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
     environment:
-      PYTHONPATH: /opt/wingman
+      PYTHONPATH: /opt/scanner
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
       WINGMAN_SKILLSPECTOR_ISOLATED: "1"
@@ -356,12 +364,12 @@ services:
       WINGMAN_SKILLSPECTOR_LISTEN: /skillspector/skillspector.sock
       WINGMAN_SKILLSPECTOR_UID: "65532"
       WINGMAN_SKILLSPECTOR_GID: "65532"
+      WINGMAN_SKILLSPECTOR_SIDECAR: /opt/scanner/compose/skillspector_sidecar.py
     volumes:
-      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
       - skillspector:/skillspector
     tmpfs:
       - /tmp:uid=65532,gid=65532,mode=0700
-    command: ["python", "-u", "/opt/wingman/compose/skillspector_sidecar.py"]
+    entrypoint: ["python", "-u", "/opt/scanner/skillspector-entrypoint.py"]
     mem_limit: 512m
     pids_limit: 64
 

@@ -449,30 +449,39 @@ class HostScanRouteTests(unittest.TestCase):
         self.assertNotIn("urlopen", (ROOT / "scripts" / "install_skillspector.sh").read_text())
         self.assertFalse(venv.exists())
         prepare = (ROOT / "scripts" / "prepare_skillspector_wheelhouse.sh").read_text()
-        self.assertIn("urlopen", prepare)
-        self.assertNotIn("prepare_skillspector_wheelhouse.sh", (ROOT / "compose" / "skillspector.Dockerfile").read_text())
+        self.assertIn("stage_locked_wheelhouse", prepare)
+        dockerfile = (ROOT / "compose" / "skillspector.Dockerfile").read_text()
+        self.assertNotRegex(dockerfile, r"RUN .*(prepare_skillspector|pip download|urlopen)")
+        setup = (ROOT / "lib" / "setup.py").read_text()
+        self.assertIn("stage_locked_wheelhouse()", setup)
+        self.assertNotIn("ensure_wheels(folder", setup)
 
     def test_runtime_is_nonroot_and_the_socket_volume_is_narrow(self) -> None:
         dockerfile = (ROOT / "compose" / "skillspector.Dockerfile").read_text()
-        self.assertIn("USER 65532:65532", dockerfile)
         self.assertIn("useradd --system --uid 65532 --gid 65532", dockerfile)
-        self.assertIn("chown 65532:65532 /skillspector", dockerfile)
+        self.assertIn("/opt/scanner/compose/skillspector_sidecar.py", dockerfile)
+        self.assertNotIn("/opt/wingman:ro", (ROOT / "compose" / "docker-compose.yml").read_text().split("  skillspector:\n", 2)[2].split("\n  ingest:\n", 1)[0])
         for line in dockerfile.splitlines():
             if "chmod" in line:
-                self.assertIn("/skillspector", line)
                 self.assertNotIn("/opt/wingman", line)
         self.assertIn("apt-get", dockerfile)
         self.assertIn("online bootstrap", dockerfile)
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
         service = compose.split("  skillspector:\n", 2)[2].split("\n  ingest:\n", 1)[0]
+        gate = compose.split("  chat-gate:\n", 1)[1].split("\n  webui-guard:\n", 1)[0]
         self.assertIn("<<: *lockdown", service)
-        self.assertIn('user: "65532:65532"', service)
+        self.assertNotIn("\n    user:", service)
+        self.assertNotIn("\n    user:", gate)
+        self.assertIn("WINGMAN_SKILLSPECTOR_SOCKET", gate)
+        self.assertIn("- CHOWN", service)
+        self.assertIn("- SETUID", service)
+        self.assertIn("- SETGID", service)
         self.assertIn("network_mode: \"none\"", service)
         self.assertIn("cap_drop:", compose.split("x-lockdown:", 1)[1].split("services:", 1)[0])
         self.assertIn("- ALL", compose.split("x-lockdown:", 1)[1].split("services:", 1)[0])
         self.assertIn("no-new-privileges:true", compose.split("x-lockdown:", 1)[1].split("services:", 1)[0])
         self.assertIn("read_only: true", compose.split("x-lockdown:", 1)[1].split("services:", 1)[0])
-        self.assertIn("/opt/wingman:ro", service)
+        self.assertNotIn("/opt/wingman", service)
         self.assertIn("/tmp:uid=65532,gid=65532,mode=0700", service)
         self.assertNotIn("docker.sock", service)
         self.assertNotIn("seccomp:unconfined", service)
@@ -494,6 +503,75 @@ class HostScanRouteTests(unittest.TestCase):
         self.assertNotIn("unshare", isolated)
         self.assertIn("--no-llm", isolated)
 
+    def test_locked_staging_keeps_cached_bytes_and_rejects_a_different_download(self) -> None:
+        from lib.skillspector import WheelhouseError, require_locked_wheelhouse, stage_locked_wheelhouse
+
+        one = b"alpha-bytes"
+        two = b"beta-bytes"
+        lock = {
+            "wheels": [
+                {"name": "alpha", "version": "1", "filename": "alpha-1-py3-none-any.whl", "sha256": hashlib.sha256(one).hexdigest()},
+                {"name": "beta", "version": "1", "filename": "beta-1-py3-none-any.whl", "sha256": hashlib.sha256(two).hexdigest()},
+            ]
+        }
+        root = Path(tempfile.mkdtemp())
+        supply = root / "supply"
+        supply.mkdir()
+        (supply / "skillspector.pin").write_text(json.dumps({"wheel": "alpha-1-py3-none-any.whl", "sha256": hashlib.sha256(one).hexdigest(), "url": "https://example.invalid/alpha"}))
+        lock_path = supply / "skillspector.lock.json"
+        lock_path.write_text(json.dumps(lock))
+        original = lock_path.read_bytes()
+        house = supply / "wheels"
+        house.mkdir()
+        (house / "alpha-1-py3-none-any.whl").write_bytes(one)
+        (house / "beta-1-py3-none-any.whl").write_bytes(two)
+        calls = []
+
+        def fetch(item):
+            calls.append(item["filename"])
+            return b"other"
+
+        staged = stage_locked_wheelhouse(root, fetch=fetch)
+        self.assertEqual(calls, [])
+        self.assertEqual(staged, house)
+        require_locked_wheelhouse(staged, lock)
+        (house / "beta-1-py3-none-any.whl").unlink()
+        with self.assertRaises(WheelhouseError) as caught:
+            stage_locked_wheelhouse(root, fetch=fetch)
+        self.assertIn("do not match the lock", str(caught.exception))
+        self.assertEqual(lock_path.read_bytes(), original)
+        self.assertFalse((house / "beta-1-py3-none-any.whl").exists())
+
+    def test_socket_volume_claim_does_not_touch_the_install_tree(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("skillspector_entrypoint", ROOT / "compose" / "skillspector-entrypoint.py")
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        root = Path(tempfile.mkdtemp())
+        install = root / "install"
+        install.mkdir()
+        (install / "lib").mkdir()
+        (install / "lib" / "code.py").write_text("secret-state")
+        os.chmod(install, 0o750)
+        before = install.stat().st_mode
+        socket_dir = root / "skillspector"
+        socket_dir.mkdir()
+        os.chmod(socket_dir, 0o755)
+        (socket_dir / "skillspector.sock").write_bytes(b"")
+        entry.claim_socket_volume(str(socket_dir), os.getuid(), os.getgid())
+        self.assertEqual(install.stat().st_mode, before)
+        self.assertEqual(socket_dir.stat().st_uid, os.getuid())
+        self.assertEqual(stat.S_IMODE(socket_dir.stat().st_mode), 0o750)
+        self.assertEqual((socket_dir / "skillspector.sock").stat().st_uid, os.getuid())
+        # Chat gate runs as root and can traverse and connect. The scanner user
+        # can use its own socket directory. Neither can be given the install mode.
+        self.assertTrue(entry.unix_allows(0o750, 65532, 65532, 0, set(), 1))
+        self.assertTrue(entry.unix_allows(0o660, 65532, 65532, 0, set(), 2))
+        self.assertTrue(entry.unix_allows(0o750, 65532, 65532, 65532, {65532}, 1))
+        self.assertFalse(entry.unix_allows(0o750, 0, 0, 65532, {65532}, 1))
+        self.assertTrue(entry.unix_allows(0o644, 0, 0, 65532, {65532}, 4))
+
 
 class SidecarBoundTests(unittest.TestCase):
     def test_a_stalled_or_oversize_socket_is_closed_without_a_scan(self) -> None:
@@ -511,7 +589,7 @@ class SidecarBoundTests(unittest.TestCase):
             raise AssertionError("scan")
 
         folder = Path(tempfile.mkdtemp())
-        os.environ["WINGMAN_SKILLSPECTOR_IO_TIMEOUT"] = "0.3"
+        os.environ["WINGMAN_SKILLSPECTOR_TOTAL_TIMEOUT"] = "0.3"
         os.environ["WINGMAN_SKILLSPECTOR_REQUEST_LIMIT"] = "64"
         os.environ["WINGMAN_SKILLSPECTOR_UID"] = str(os.getuid())
         os.environ["WINGMAN_SKILLSPECTOR_GID"] = str(os.getgid())
@@ -551,6 +629,29 @@ class SidecarBoundTests(unittest.TestCase):
                 self.assertFalse(thread.is_alive())
                 self.assertEqual(calls, [])
                 self.assertIn(b"UNSCANNED", reply)
+
+                left, right = socket.socketpair()
+                os.environ["WINGMAN_SKILLSPECTOR_TOTAL_TIMEOUT"] = "0.4"
+
+                def drip() -> None:
+                    for _ in range(30):
+                        try:
+                            left.send(b"{")
+                        except OSError:
+                            return
+                        time.sleep(0.1)
+
+                dripped = threading.Thread(target=drip, daemon=True)
+                dripped.start()
+                started = time.monotonic()
+                line = sidecar.read_request(right)
+                elapsed = time.monotonic() - started
+                left.close()
+                right.close()
+                dripped.join(1)
+                self.assertIsNone(line)
+                self.assertLess(elapsed, 1.0)
+                self.assertEqual(calls, [])
         finally:
             os.environ.clear()
             os.environ.update(previous)
@@ -812,11 +913,11 @@ class WheelStageTests(unittest.TestCase):
             stage_skillspector_wheel(folder, opener=bad)
         self.assertIn("hash does not match", str(caught.exception))
         dockerfile = (ROOT / "compose" / "skillspector.Dockerfile").read_text()
-        self.assertIn("COPY supply/wheels/ /opt/wingman/wheelhouse/", dockerfile)
-        self.assertIn("USER 65532:65532", dockerfile)
+        self.assertIn("COPY supply/wheels/ /opt/scanner/wheelhouse/", dockerfile)
         self.assertIn("skillspector.lock.json", dockerfile)
+        self.assertIn("skillspector-entrypoint.py", dockerfile)
         setup = (ROOT / "lib" / "setup.py").read_text()
-        self.assertIn("stage_skillspector_wheel", setup)
+        self.assertIn("stage_locked_wheelhouse", setup)
         self.assertIn('progress="plain"', setup)
         self.assertNotIn("network: host", (ROOT / "compose" / "docker-compose.yml").read_text())
         script = (ROOT / "scripts" / "install_skillspector.sh").read_text()

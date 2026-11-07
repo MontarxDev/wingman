@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -186,22 +187,72 @@ def stage_skillspector_wheel(root: Path | None = None, opener=None, host_tag: st
             partial.write_bytes(payload)
             os.chmod(partial, 0o644)
             partial.replace(dest)
-    # Tests that only check the pin pass opener and stop here. A real install
-    # also fetches dependency wheels: cp312 for the image, and the host
-    # interpreter's tag for the venv on this machine.
-    if opener is not None and host_tag is None:
+    # Tests that only check the pin pass opener and stop here.
+    if opener is not None and host_tag is None and wheel_run is None:
         return dest
-    from lib.image_wheels import ensure_wheels, python_tag
+    return stage_locked_wheelhouse(base)
 
-    tag = host_tag or python_tag()
-    ensure_wheels(folder, [str(dest)], digest, run=wheel_run)
-    host_dir = base / "supply" / "host-wheels"
-    host_dir.mkdir(parents=True, exist_ok=True)
-    host_wheel = host_dir / name
-    shutil.copyfile(dest, host_wheel)
-    os.chmod(host_wheel, 0o644)
-    ensure_wheels(host_dir, [str(host_wheel)], f"{digest} {tag}", run=wheel_run, python_tag=tag, allow_sdist=True)
-    return host_wheel
+
+def stage_locked_wheelhouse(root: Path | None = None, fetch=None) -> Path:
+    """Stage every locked wheel. Cached files are kept only when the hash matches.
+
+    A missing file is fetched and accepted only when its bytes match the lock.
+    The lock file is not rewritten. pip is not asked to solve dependencies.
+    """
+    base = install_tree(root)
+    lock_path = base / "supply" / "skillspector.lock.json"
+    pin_path = base / "supply" / "skillspector.pin"
+    original = lock_path.read_bytes()
+    lock = json.loads(original)
+    pin = json.loads(pin_path.read_text())
+    folder = base / "supply" / "wheels"
+    folder.mkdir(parents=True, exist_ok=True)
+    getter = fetch or (lambda item: _fetch_locked_wheel(item, pin))
+    for item in lock["wheels"]:
+        filename = str(item["filename"])
+        digest = str(item["sha256"])
+        dest = folder / filename
+        if dest.is_file() and _sha256(dest) == digest:
+            continue
+        payload = getter(item)
+        if hashlib.sha256(payload).hexdigest() != digest:
+            if dest.exists():
+                dest.unlink()
+            raise WheelhouseError("Downloaded bytes do not match the lock: " + filename)
+        partial = folder / (filename + ".part")
+        partial.write_bytes(payload)
+        os.chmod(partial, 0o644)
+        partial.replace(dest)
+    if lock_path.read_bytes() != original:
+        raise WheelhouseError("The SkillSpector lock was modified during staging.")
+    require_locked_wheelhouse(folder, lock)
+    return folder
+
+
+def _fetch_locked_wheel(item: dict, pin: dict) -> bytes:
+    """Fetch one locked filename. A version solve is not used."""
+    filename = str(item["filename"])
+    if filename == pin.get("wheel"):
+        return _fetch_bytes(str(pin["url"]))
+    requirement = f"{item['name']}=={item['version']}"
+    with tempfile.TemporaryDirectory() as tmp:
+        command = [
+            sys.executable,
+            "-m",
+            "pip",
+            "download",
+            "--no-deps",
+            "--only-binary=:all:",
+            "--disable-pip-version-check",
+            "--dest",
+            tmp,
+            requirement,
+        ]
+        subprocess.run(command, check=True)
+        found = [path for path in Path(tmp).iterdir() if path.is_file() and path.suffix == ".whl"]
+        if len(found) != 1 or found[0].name != filename:
+            raise WheelhouseError("The index did not return the locked wheel: " + filename)
+        return found[0].read_bytes()
 
 
 def _fetch_bytes(url: str) -> bytes:
