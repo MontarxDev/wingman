@@ -491,8 +491,10 @@ class HostScanRouteTests(unittest.TestCase):
     def test_an_unset_wheelhouse_uses_supply_wheels_and_stops_before_pip(self) -> None:
         """The installer default matches the preflight when the variable is unset.
 
-        The positive and negative closures use a temporary tree. The real script
-        is run with the variable unset and stops before venv, pip, or the scanner.
+        A complete temporary set is accepted by the helper, and a set variable
+        selects that directory. The real installer is copied into two temporary
+        trees, one empty and one short a required wheel, and run with the
+        variable unset. The checkout lock and staged wheels are not modified.
         """
         one = b"wheel-one"
         two = b"wheel-two"
@@ -550,52 +552,69 @@ class HostScanRouteTests(unittest.TestCase):
         self.assertIn("missing=1", negative.stderr)
         self.assertIn("extra=0", negative.stderr)
         self.assertNotIn("/tmp/wheelhouse", negative.stderr)
-        script_env = os.environ.copy()
-        script_env.pop("WINGMAN_SKILLSPECTOR_WHEELHOUSE", None)
-        probe = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "import os\n"
-                "from pathlib import Path\n"
-                "from lib.skillspector import WheelhouseError, child_wheelhouse, require_locked_wheelhouse\n"
-                "import json\n"
-                "assert 'WINGMAN_SKILLSPECTOR_WHEELHOUSE' not in os.environ\n"
-                "root = Path(%r)\n"
-                "house = child_wheelhouse(root)\n"
-                "lock = json.loads((root / 'supply' / 'skillspector.lock.json').read_text())\n"
-                "print(house)\n"
-                "try:\n"
-                "    require_locked_wheelhouse(house, lock)\n"
-                "except WheelhouseError as exc:\n"
-                "    raise SystemExit(str(house) + ': ' + str(exc))\n" % str(ROOT),
-            ],
+        override = Path(tempfile.mkdtemp())
+        override_env = os.environ.copy()
+        override_env["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(override)
+        chosen = subprocess.run(
+            [sys.executable, "-c", "import os\nfrom lib.skillspector import child_wheelhouse\nprint(child_wheelhouse())"],
             capture_output=True,
             text=True,
             timeout=20,
-            env=script_env,
+            env=override_env,
             check=False,
         )
-        self.assertIn(str(ROOT / "supply" / "wheels"), probe.stdout + probe.stderr)
-        self.assertNotIn("/tmp/wheelhouse", probe.stdout + probe.stderr)
-        if probe.returncode == 0:
-            return
-        venv = Path(tempfile.mkdtemp()) / "venv"
-        script_env["WINGMAN_SKILLSPECTOR_VENV"] = str(venv)
-        installed = subprocess.run(
-            ["bash", str(ROOT / "scripts" / "install_skillspector.sh")],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            env=script_env,
-            check=False,
-        )
-        self.assertNotEqual(installed.returncode, 0)
-        self.assertIn(str(ROOT / "supply" / "wheels"), installed.stderr)
-        self.assertIn("missing=", installed.stderr)
-        self.assertNotIn("/tmp/wheelhouse", installed.stdout + installed.stderr)
-        self.assertFalse(venv.exists())
-        self.assertNotIn("--version", installed.stdout + installed.stderr)
+        self.assertEqual(chosen.returncode, 0, chosen.stderr)
+        self.assertEqual(chosen.stdout.strip(), str(override))
+        checkout_lock = (ROOT / "supply" / "skillspector.lock.json").read_bytes()
+        checkout_pin = (ROOT / "supply" / "skillspector.pin").read_bytes()
+        checkout_wheels = sorted(path.name for path in (ROOT / "supply" / "wheels").iterdir())
+        real_script = (ROOT / "scripts" / "install_skillspector.sh").read_bytes()
+        real_library = (ROOT / "lib" / "skillspector.py").read_bytes()
+
+        def reject_missing_default(present: list[tuple[str, bytes]], missing_count: int) -> None:
+            tree = Path(tempfile.mkdtemp())
+            (tree / "scripts").mkdir()
+            (tree / "lib").mkdir()
+            script_path = tree / "scripts" / "install_skillspector.sh"
+            library_path = tree / "lib" / "skillspector.py"
+            script_path.write_bytes(real_script)
+            script_path.chmod(0o755)
+            library_path.write_bytes(real_library)
+            (tree / "lib" / "__init__.py").write_bytes((ROOT / "lib" / "__init__.py").read_bytes())
+            supply = tree / "supply"
+            staged = supply / "wheels"
+            staged.mkdir(parents=True)
+            (supply / "skillspector.pin").write_text(json.dumps({"version": "0", "wheel": "alpha-1-py3-none-any.whl", "sha256": hashlib.sha256(one).hexdigest()}))
+            (supply / "skillspector.lock.json").write_text(json.dumps(lock))
+            for name, payload in present:
+                (staged / name).write_bytes(payload)
+            venv = Path(tempfile.mkdtemp()) / "venv"
+            script_env = os.environ.copy()
+            script_env.pop("WINGMAN_SKILLSPECTOR_WHEELHOUSE", None)
+            script_env["WINGMAN_SKILLSPECTOR_VENV"] = str(venv)
+            installed = subprocess.run(
+                ["bash", str(script_path)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                env=script_env,
+                check=False,
+            )
+            self.assertNotEqual(installed.returncode, 0, installed.stderr)
+            self.assertIn(str(staged), installed.stderr)
+            self.assertIn(f"missing={missing_count}", installed.stderr)
+            self.assertIn("extra=0", installed.stderr)
+            self.assertNotIn("/tmp/wheelhouse", installed.stdout + installed.stderr)
+            self.assertNotIn("--version", installed.stdout + installed.stderr)
+            self.assertFalse(venv.exists())
+            self.assertFalse(Path(str(venv) + ".new").exists())
+            self.assertEqual(script_path.read_bytes(), real_script)
+
+        reject_missing_default([], 2)
+        reject_missing_default([("alpha-1-py3-none-any.whl", one)], 1)
+        self.assertEqual((ROOT / "supply" / "skillspector.lock.json").read_bytes(), checkout_lock)
+        self.assertEqual((ROOT / "supply" / "skillspector.pin").read_bytes(), checkout_pin)
+        self.assertEqual(sorted(path.name for path in (ROOT / "supply" / "wheels").iterdir()), checkout_wheels)
 
     def test_offline_install_rejects_an_incomplete_wheelhouse_before_pip(self) -> None:
         venv = Path(tempfile.mkdtemp()) / "venv"
