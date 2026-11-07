@@ -71,12 +71,33 @@ command = [
     str(wheel),
 ]
 subprocess.run(command, check=True, env={**os.environ, "PIP_NO_INDEX": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1"})
-binary = staging / "bin" / "skillspector"
-version = subprocess.run([str(binary), "--version"], check=True, capture_output=True, text=True)
-if pin["version"] not in version.stdout:
-    discard(staging)
-    sys.stderr.write("SkillSpector version does not match the pin.\n")
+
+
+def distribution_version(tree: Path) -> str:
+    """Read the installed Version field. Do not execute the scanner CLI."""
+    libs = list((tree / "lib").glob("python*/site-packages"))
+    if len(libs) != 1:
+        sys.stderr.write("SkillSpector site-packages was not found.\n")
+        sys.exit(1)
+    metas = list(libs[0].glob("skillspector-*.dist-info/METADATA"))
+    if len(metas) != 1:
+        sys.stderr.write("SkillSpector distribution metadata was not found.\n")
+        sys.exit(1)
+    for line in metas[0].read_text(encoding="utf-8").splitlines():
+        if line.startswith("Version:"):
+            return line.split(":", 1)[1].strip()
+    sys.stderr.write("SkillSpector distribution metadata has no version.\n")
     sys.exit(1)
+
+
+def require_pinned_version(tree: Path) -> None:
+    if distribution_version(tree) != pin["version"]:
+        discard(tree)
+        sys.stderr.write("SkillSpector distribution version does not match the pin.\n")
+        sys.exit(1)
+
+
+require_pinned_version(staging)
 discard(previous)
 moved = False
 if venv_path.exists() or venv_path.is_symlink():
@@ -106,9 +127,8 @@ for path in targets:
     if script:
         path.write_bytes(data.replace(old, new))
 installed = venv_path / "bin" / "skillspector"
-version = subprocess.run([str(installed), "--version"], check=False, capture_output=True, text=True)
-if version.returncode != 0 or pin["version"] not in version.stdout:
-    # Put the previous venv back. The new tree is incomplete.
+shebang = installed.read_text(encoding="utf-8", errors="replace").splitlines()[:1]
+if not shebang or not shebang[0].startswith("#!") or str(venv_path) not in shebang[0]:
     broken = Path(str(venv_path) + ".broken")
     discard(broken)
     if venv_path.exists() or venv_path.is_symlink():
@@ -116,7 +136,17 @@ if version.returncode != 0 or pin["version"] not in version.stdout:
     if previous.exists() or previous.is_symlink():
         previous.rename(venv_path)
     discard(broken)
-    sys.stderr.write(version.stderr or "SkillSpector version does not match the pin.\n")
+    sys.stderr.write("SkillSpector launcher does not point at the installed venv.\n")
+    sys.exit(1)
+if distribution_version(venv_path) != pin["version"]:
+    broken = Path(str(venv_path) + ".broken")
+    discard(broken)
+    if venv_path.exists() or venv_path.is_symlink():
+        venv_path.rename(broken)
+    if previous.exists() or previous.is_symlink():
+        previous.rename(venv_path)
+    discard(broken)
+    sys.stderr.write("SkillSpector distribution version does not match the pin.\n")
     sys.exit(1)
 discard(previous)
 print(venv_path / "bin" / "skillspector")

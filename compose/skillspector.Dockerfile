@@ -32,9 +32,9 @@ COPY compose/skillspector-entrypoint.py /opt/scanner/skillspector-entrypoint.py
 # The install does not fetch missing or extra files.
 COPY supply/wheels/ /opt/scanner/wheelhouse/
 
+# The install script checks dist-info metadata. It does not run the scanner CLI.
 RUN bash /opt/scanner/scripts/install_skillspector.sh \
-    && chown -R 65532:65532 /opt/skillspector-venv \
-    && /opt/skillspector-venv/bin/skillspector --version
+    && chown -R 65532:65532 /opt/skillspector-venv
 
 # The entrypoint starts as root, claims only the socket volume, then setuid 65532.
 ENTRYPOINT ["python", "-u", "/opt/scanner/skillspector-entrypoint.py"]

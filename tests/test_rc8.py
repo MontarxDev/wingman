@@ -711,7 +711,7 @@ class SkillImageTests(unittest.TestCase):
         try:
             version = subprocess.run(
                 docker
-                + ["run", "--rm", "--network", "none", "--entrypoint", "/opt/skillspector-venv/bin/skillspector", tag, "--version"],
+                + ["run", "--rm", "--network", "none", "--user", "65532:65532", "--entrypoint", "/opt/skillspector-venv/bin/skillspector", tag, "--version"],
                 capture_output=True,
                 text=True,
                 check=False,
