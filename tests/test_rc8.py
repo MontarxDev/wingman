@@ -41,6 +41,78 @@ def persist_image_evidence(name: str, payload: dict) -> Path:
     return path
 
 
+class ImageRun:
+    """One image check. Success is written only after the body and cleanup both return."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.run_id = f"{os.getpid()}-{time.time_ns()}"
+        self.stage = "init"
+        self.payload = {"run_id": self.run_id, "name": name, "outcome": "in_progress", "stage": "init"}
+        self._write()
+
+    def mark(self, stage: str) -> None:
+        self.stage = stage
+        self.payload["stage"] = stage
+        self.payload["outcome"] = "in_progress"
+        self._write()
+
+    def keep(self, **fields) -> None:
+        self.payload.update(fields)
+        self.payload["outcome"] = "in_progress"
+        self.payload["run_id"] = self.run_id
+        self._write()
+
+    def fail(self, category: str) -> None:
+        self.payload["outcome"] = "failure"
+        self.payload["category"] = category
+        self.payload["stage"] = category
+        self._write()
+
+    def succeed(self) -> None:
+        self.payload.pop("category", None)
+        self.payload["outcome"] = "success"
+        self.payload["stage"] = "done"
+        self._write()
+
+    def _write(self) -> None:
+        persist_image_evidence(self.name, self.payload)
+
+    def read(self) -> dict:
+        directory = Path(os.environ.get("WINGMAN_EVIDENCE_DIR", "/opt/cursor/artifacts"))
+        return json.loads((directory / self.name).read_text(encoding="utf-8"))
+
+
+def drive_image_run(name: str, body, cleanup) -> ImageRun:
+    """Start an in-progress record, run the body, then cleanup, then success.
+
+    A failure keeps the stage name only. Cleanup still runs. Success is not
+    written if the body or the cleanup raised.
+    """
+    run = ImageRun(name)
+    error = None
+    try:
+        body(run)
+    except Exception as exc:
+        error = exc
+    cleanup_error = None
+    try:
+        cleanup()
+    except Exception as exc:
+        cleanup_error = exc
+    if error is not None:
+        run.fail(run.stage)
+        if cleanup_error is not None:
+            run.payload["cleanup"] = "failure"
+            run._write()
+        raise error
+    if cleanup_error is not None:
+        run.fail("cleanup")
+        raise cleanup_error
+    run.succeed()
+    return run
+
+
 class PolicyTests(unittest.TestCase):
     def test_chat_csp_is_scoped_and_admin_stays_strict(self) -> None:
         text = render_caddy({})
@@ -711,31 +783,36 @@ class SkillImageTests(unittest.TestCase):
         from lib.skillspector import WheelhouseError
         from tests.skillspector_ready import require_offline_wheelhouse
 
-        try:
-            require_offline_wheelhouse("docker-context")
-        except WheelhouseError as exc:
-            self.fail(str(exc))
         tag = f"wingman-skillspector:rc8shebang-{os.getpid()}"
-        built = subprocess.run(
-            docker + ["build", "-f", str(ROOT / "compose" / "skillspector.Dockerfile"), "-t", tag, str(ROOT)],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=600,
-        )
-        self.assertEqual(built.returncode, 0, built.stderr[-800:])
-        image = subprocess.run(
-            docker + ["image", "inspect", "--format", "{{.Id}}", tag],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        image_id = image.stdout.strip()
-        self.assertEqual(image.returncode, 0, image.stderr[-400:])
-        self.assertTrue(image_id.startswith("sha256:"), image_id)
         pin = json.loads((ROOT / "supply" / "skillspector.pin").read_text())
-        try:
-            # The directory scan is the CLI proof. This reads one METADATA file.
+
+        def body(run: ImageRun) -> None:
+            run.mark("preflight")
+            try:
+                require_offline_wheelhouse("docker-context")
+            except WheelhouseError as exc:
+                self.fail(str(exc))
+            run.mark("build")
+            built = subprocess.run(
+                docker + ["build", "-f", str(ROOT / "compose" / "skillspector.Dockerfile"), "-t", tag, str(ROOT)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=600,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr[-800:])
+            run.mark("inspect")
+            image = subprocess.run(
+                docker + ["image", "inspect", "--format", "{{.Id}}", tag],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            image_id = image.stdout.strip()
+            self.assertEqual(image.returncode, 0, image.stderr[-400:])
+            self.assertTrue(image_id.startswith("sha256:"), image_id)
+            run.keep(image_id=image_id)
+            run.mark("client")
             recorded = subprocess.run(
                 docker
                 + [
@@ -769,18 +846,10 @@ class SkillImageTests(unittest.TestCase):
             self.assertEqual(pin["version"], "2.13.0")
             self.assertNotIn("--version", recorded.args)
             self.assertNotIn("/opt/skillspector-venv/bin/skillspector", recorded.args)
-            persist_image_evidence(
-                "wingman-skillspector-metadata.json",
-                {"image_id": image_id, "distributions": 1, "metadata_version": recorded.stdout.strip(), "outcome": "success"},
-            )
-        except Exception as exc:
-            persist_image_evidence(
-                "wingman-skillspector-metadata.json",
-                {"image_id": image_id, "outcome": "failure", "error": type(exc).__name__},
-            )
-            raise
-        finally:
-            subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            run.mark("assertion")
+            run.keep(distributions=1, metadata_version=recorded.stdout.strip())
+
+        drive_image_run("wingman-skillspector-metadata.json", body, lambda: subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False))
 
     def test_the_image_scans_the_canonical_bad_directory_as_uid_65532(self) -> None:
         """Production image, offline, uid 65532, readonly canonical fixture.
@@ -793,35 +862,42 @@ class SkillImageTests(unittest.TestCase):
         from lib.skillspector import WheelhouseError
         from tests.skillspector_ready import require_offline_wheelhouse
 
-        try:
-            require_offline_wheelhouse("docker-context")
-        except WheelhouseError as exc:
-            self.fail(str(exc))
         tag = f"wingman-skillspector:dir-{os.getpid()}"
         volume = f"wingman-dir-sock-{os.getpid()}"
         sidecar = f"wingman-dir-scan-{os.getpid()}"
         client = f"wingman-dir-client-{os.getpid()}"
         fixture = ROOT / "tests" / "fixtures" / "skillspector-bad"
-        built = subprocess.run(
-            docker + ["build", "-f", str(ROOT / "compose" / "skillspector.Dockerfile"), "-t", tag, str(ROOT)],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=600,
-        )
-        self.assertEqual(built.returncode, 0, built.stderr[-800:])
-        image = subprocess.run(
-            docker + ["image", "inspect", "--format", "{{.Id}}", tag],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        image_id = image.stdout.strip()
-        self.assertEqual(image.returncode, 0, image.stderr[-400:])
-        self.assertTrue(image_id.startswith("sha256:"), image_id)
-        started = subprocess.run(
-            docker
-            + [
+
+        def body(run: ImageRun) -> None:
+            run.mark("preflight")
+            try:
+                require_offline_wheelhouse("docker-context")
+            except WheelhouseError as exc:
+                self.fail(str(exc))
+            run.mark("build")
+            built = subprocess.run(
+                docker + ["build", "-f", str(ROOT / "compose" / "skillspector.Dockerfile"), "-t", tag, str(ROOT)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=600,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr[-800:])
+            run.mark("inspect")
+            image = subprocess.run(
+                docker + ["image", "inspect", "--format", "{{.Id}}", tag],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            image_id = image.stdout.strip()
+            self.assertEqual(image.returncode, 0, image.stderr[-400:])
+            self.assertTrue(image_id.startswith("sha256:"), image_id)
+            run.keep(image_id=image_id)
+            run.mark("start")
+            started = subprocess.run(
+                docker
+                + [
                 "run",
                 "-d",
                 "--name",
@@ -859,10 +935,11 @@ class SkillImageTests(unittest.TestCase):
             text=True,
             check=False,
         )
-        self.assertEqual(started.returncode, 0, started.stderr[-400:])
-        self.assertIn(":ro", " ".join(started.args))
-        self.assertNotIn("steal.py", " ".join(str(part) for part in started.args))
-        script = r"""
+            self.assertEqual(started.returncode, 0, started.stderr[-400:])
+            self.assertIn(":ro", " ".join(started.args))
+            self.assertNotIn("steal.py", " ".join(str(part) for part in started.args))
+            run.mark("client")
+            script = r"""
 import json, os, socket, time
 deadline = time.time() + 60
 while time.time() < deadline and not os.path.exists("/skillspector/skillspector.sock"):
@@ -880,7 +957,6 @@ while b"\n" not in data:
     data += chunk
 print(data.decode())
 """
-        try:
             completed = subprocess.run(
                 docker
                 + [
@@ -915,48 +991,18 @@ print(data.decode())
             )
             logs = subprocess.run(docker + ["logs", sidecar], capture_output=True, text=True, check=False)
             evidence = "\n".join((image_id, completed.stdout, completed.stderr, logs.stdout, logs.stderr))
-            directory = {}
-            fields = {}
-            outcome = "failure"
-            try:
-                if completed.returncode == 0 and completed.stdout.strip():
-                    payload = json.loads(completed.stdout.strip().splitlines()[-1])
-                    directory = payload.get("directory") or {}
-                    creds = [
-                        line
-                        for line in evidence.splitlines()
-                        if line.startswith("scanner-cred ") and "/scan/skillspector-bad" in line and "unestablished" not in line
-                    ]
-                    if len(creds) == 1:
-                        fields = dict(part.split("=", 1) for part in creds[0].split() if "=" in part)
-                        outcome = "success"
-            except (json.JSONDecodeError, IndexError, ValueError):
-                outcome = "failure"
-            record = {
-                "image_id": image_id,
-                "outcome": outcome,
-                "pid": fields.get("pid", ""),
-                "start": fields.get("start", ""),
-                "interpreter": fields.get("interpreter", ""),
-                "argv": fields.get("argv", ""),
-                "uid": fields.get("Uid", ""),
-                "gid": fields.get("Gid", ""),
-                "groups": fields.get("Groups", ""),
-                "cap_inh": fields.get("CapInh", ""),
-                "cap_prm": fields.get("CapPrm", ""),
-                "cap_eff": fields.get("CapEff", ""),
-                "cap_amb": fields.get("CapAmb", ""),
-                "nnp": fields.get("NoNewPrivs", ""),
-                "score": directory.get("score"),
-                "severity": directory.get("severity", ""),
-                "recommendation": directory.get("recommendation", ""),
-                "version": directory.get("version", ""),
-                "llm": directory.get("llm"),
-            }
-            persist_image_evidence("wingman-skillspector-directory.json", record)
             if completed.returncode != 0:
                 self.fail(evidence)
-            self.assertEqual(outcome, "success", evidence)
+            payload = json.loads(completed.stdout.strip().splitlines()[-1])
+            directory = payload.get("directory") or {}
+            creds = [
+                line
+                for line in evidence.splitlines()
+                if line.startswith("scanner-cred ") and "/scan/skillspector-bad" in line and "unestablished" not in line
+            ]
+            self.assertEqual(len(creds), 1, evidence)
+            fields = dict(part.split("=", 1) for part in creds[0].split() if "=" in part)
+            run.mark("assertion")
             self.assertNotEqual(fields.get("interpreter"), "skillspector", evidence)
             self.assertIn("/opt/skillspector-venv/bin/skillspector", fields.get("argv", ""), evidence)
             self.assertIn("/scan/skillspector-bad", fields.get("argv", ""), evidence)
@@ -976,11 +1022,81 @@ print(data.decode())
             self.assertEqual(directory["recommendation"], "DO_NOT_INSTALL", evidence)
             self.assertFalse(directory["llm"], evidence)
             self.assertEqual(directory["version"], "2.13.0", evidence)
-            self.assertNotEqual(directory["recommendation"], "UNSCANNED", evidence)
-        finally:
+            run.keep(
+                pid=fields.get("pid", ""),
+                start=fields.get("start", ""),
+                interpreter=fields.get("interpreter", ""),
+                argv=fields.get("argv", ""),
+                uid=fields.get("Uid", ""),
+                gid=fields.get("Gid", ""),
+                groups=fields.get("Groups", ""),
+                cap_inh=fields.get("CapInh", ""),
+                cap_prm=fields.get("CapPrm", ""),
+                cap_eff=fields.get("CapEff", ""),
+                cap_amb=fields.get("CapAmb", ""),
+                nnp=fields.get("NoNewPrivs", ""),
+                score=directory.get("score"),
+                severity=directory.get("severity", ""),
+                recommendation=directory.get("recommendation", ""),
+                version=directory.get("version", ""),
+                llm=directory.get("llm"),
+            )
+
+        def cleanup() -> None:
             subprocess.run(docker + ["rm", "-f", sidecar, client], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run(docker + ["volume", "rm", "-f", volume], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+        drive_image_run("wingman-skillspector-directory.json", body, cleanup)
+
+    def test_image_evidence_stays_in_progress_until_every_check_passes(self) -> None:
+        folder = Path(tempfile.mkdtemp())
+        previous = os.environ.get("WINGMAN_EVIDENCE_DIR")
+        os.environ["WINGMAN_EVIDENCE_DIR"] = str(folder)
+        name = "wingman-skillspector-directory.json"
+        try:
+            persist_image_evidence(name, {"run_id": "stale", "outcome": "success", "image_id": "sha256:old"})
+            opened = ImageRun(name)
+            current = opened.read()
+            self.assertEqual(current["outcome"], "in_progress")
+            self.assertNotEqual(current["run_id"], "stale")
+
+            def boom(stage: str):
+                def body(run: ImageRun) -> None:
+                    run.mark(stage)
+                    run.keep(image_id="sha256:kept")
+                    raise RuntimeError(stage)
+
+                with self.assertRaises(RuntimeError):
+                    drive_image_run(name, body, lambda: None)
+                saved = json.loads((folder / name).read_text(encoding="utf-8"))
+                self.assertEqual(saved["outcome"], "failure")
+                self.assertEqual(saved["category"], stage)
+                self.assertEqual(saved["image_id"], "sha256:kept")
+                self.assertNotEqual(saved["run_id"], "stale")
+
+            for stage in ("build", "inspect", "start", "client", "assertion"):
+                boom(stage)
+
+            def ok(run: ImageRun) -> None:
+                run.mark("assertion")
+                run.keep(image_id="sha256:ready", score=81, recommendation="DO_NOT_INSTALL")
+
+            with self.assertRaises(RuntimeError):
+                drive_image_run(name, ok, lambda: (_ for _ in ()).throw(RuntimeError("cleanup")))
+            saved = json.loads((folder / name).read_text(encoding="utf-8"))
+            self.assertEqual(saved["outcome"], "failure")
+            self.assertEqual(saved["category"], "cleanup")
+            self.assertEqual(saved["image_id"], "sha256:ready")
+
+            finished = drive_image_run(name, ok, lambda: None)
+            self.assertEqual(finished.read()["outcome"], "success")
+            self.assertNotIn("category", finished.read())
+        finally:
+            if previous is None:
+                os.environ.pop("WINGMAN_EVIDENCE_DIR", None)
+            else:
+                os.environ["WINGMAN_EVIDENCE_DIR"] = previous
 
 
 if __name__ == "__main__":
