@@ -25,6 +25,8 @@
   --sans: "Liberation Sans", "Nimbus Sans", "Noto Sans", sans-serif;
   --mono: "Liberation Mono", "DejaVu Sans Mono", ui-monospace, monospace;
 }
+[hidden] { display: none !important; }
+#login[hidden] { display: none; }
 html[data-theme="dark"] {
   color-scheme: dark;
   --ink: #f3eadc;

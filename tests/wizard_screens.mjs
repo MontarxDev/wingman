@@ -244,7 +244,11 @@ if (welcome && review) {
   window.wingmanGo(list.length);
 }
 const install = review && review.querySelector("#install");
-if (!welcome || welcome.id !== "step-welcome" || !review || review.id !== "step-review" || !install || blank.length || walked.length !== list.length || window.wingmanIndex() !== list.length - 1) {
+const stepLabel = (document.getElementById("step-list").children[0] || {}).textContent || "";
+window.wingmanGo(1);
+const settingLabel = (document.getElementById("step-list").children[0] || {}).textContent || "";
+const settingCount = String(settings.length);
+if (!welcome || welcome.id !== "step-welcome" || !review || review.id !== "step-review" || !install || blank.length || walked.length !== list.length || window.wingmanIndex() !== 1 || stepLabel !== "Review" || settingLabel !== "Setting 1 of " + settingCount) {
   console.error(JSON.stringify({
     count: list.length,
     first: welcome && welcome.id,
@@ -253,6 +257,8 @@ if (!welcome || welcome.id !== "step-welcome" || !review || review.id !== "step-
     blank: blank.map((node) => node.id || node.dataset.setting || node.tagName),
     walked,
     index: window.wingmanIndex && window.wingmanIndex(),
+    stepLabel,
+    settingLabel,
   }));
   process.exit(1);
 }

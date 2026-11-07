@@ -50,7 +50,7 @@
       border: 1px solid #b7b0a4; border-radius: 8px; padding: 0.55rem 0.65rem;
     }
     label.check {
-      font-weight: 450; font-size: 1rem; line-height: 1.45;
+      font-weight: 400; font-size: 1rem; line-height: 1.45;
     }
     label.check input {
       width: 1.15rem; height: 1.15rem; min-width: 1.15rem; flex: 0 0 1.15rem;
@@ -704,9 +704,16 @@
     function paintSteps() {
       const list = $("step-list");
       list.replaceChildren();
-      const count = screens().length || labels.length;
+      const all = screens();
+      const current = all[index];
+      const settings = all.filter((node) => node.dataset && node.dataset.setting);
       const item = document.createElement("li");
-      item.textContent = "Setting " + (index + 1) + " of " + count;
+      let label = "Review";
+      if (current && current.id === "step-welcome") label = "Welcome";
+      else if (current && current.dataset && current.dataset.setting) {
+        label = "Setting " + (settings.indexOf(current) + 1) + " of " + settings.length;
+      }
+      item.textContent = label;
       item.setAttribute("aria-current", "step");
       list.append(item);
     }
