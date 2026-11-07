@@ -233,15 +233,21 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("--no-llm", command)
         self.assertIn("unshare", command)
         self.assertIn("--net", command)
+        from lib.skillspector import ScanError
+
         previous_euid = os.geteuid
         os.geteuid = lambda: 0  # type: ignore[method-assign]
         try:
-            rooted = scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
+            with self.assertRaises(ScanError) as rooted:
+                scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
+            with self.assertRaises(ScanError):
+                scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=True)
+            with self.assertRaises(ScanError):
+                _direct_scan("/opt/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
         finally:
             os.geteuid = previous_euid  # type: ignore[method-assign]
-        self.assertNotIn("--map-root-user", rooted)
-        self.assertIn("unshare", rooted)
-        self.assertIn("--net", rooted)
+        self.assertIn("does not run as root", str(rooted.exception))
+        self.assertIn("--map-root-user", command)
         self.assertFalse(any(part.startswith("http") for part in command))
         static = sample_runner(BAD)
         from lib.skillspector import gate
@@ -381,6 +387,96 @@ class HostScanRouteTests(unittest.TestCase):
         self.assertIn("--no-llm", calls[0])
         self.assertNotIn("unshare", calls[0])
         self.assertEqual(report["recommendation"], "UNSCANNED")
+
+    def test_root_does_not_launch_the_local_scanner_on_any_path(self) -> None:
+        """Root is refused before subprocess. The socket handoff still runs.
+
+        ``--map-root-user`` is not treated as proof of the scanner uid.
+        """
+        import socket
+        import threading
+
+        from lib import skillspector as scanner
+        from lib.skillspector import ScanError
+
+        folder = Path(tempfile.mkdtemp())
+        marker = folder / "ran"
+        binary = folder / "skillspector"
+        binary.write_text(f"#!/bin/sh\necho ran > {marker}\nexit 0\n")
+        binary.chmod(0o755)
+        previous_euid = os.geteuid
+        previous_binary = os.environ.get("WINGMAN_SKILLSPECTOR")
+        self._quiet()
+        os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)
+        os.geteuid = lambda: 0  # type: ignore[method-assign]
+        set_runner(None)
+        try:
+            for llm, isolated in ((False, False), (False, True), (True, False)):
+                if isolated:
+                    os.environ["WINGMAN_SKILLSPECTOR_ISOLATED"] = "1"
+                else:
+                    os.environ.pop("WINGMAN_SKILLSPECTOR_ISOLATED", None)
+                report = scanner.scan_text("notes", llm=llm, force=True)
+                self.assertFalse(marker.exists(), (llm, isolated))
+                self.assertEqual(report["recommendation"], "UNSCANNED")
+                self.assertTrue(report["blocked"])
+                self.assertIsNone(report["score"])
+                self.assertIn("does not run as root", report["findings"][0]["detail"])
+            import importlib.util
+
+            spec = importlib.util.spec_from_file_location("skillspector_sidecar_root", ROOT / "compose" / "skillspector_sidecar.py")
+            sidecar = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(sidecar)
+            os.environ["WINGMAN_SKILLSPECTOR_SCAN_ROOT"] = str(folder)
+            directory = sidecar.scan_directory(str(folder))
+            self.assertFalse(marker.exists())
+            self.assertEqual(directory["recommendation"], "UNSCANNED")
+            self.assertIsNone(directory["score"])
+            self.assertTrue(directory["blocked"])
+            os.environ.pop("WINGMAN_SKILLSPECTOR_SCAN_ROOT", None)
+            with self.assertRaises(ScanError):
+                scanner.scan_command(str(binary), folder, llm=True)
+            received = []
+            ready = threading.Event()
+            sock_path = folder / "gate.sock"
+
+            def serve() -> None:
+                server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                server.bind(str(sock_path))
+                server.listen(1)
+                ready.set()
+                conn, _addr = server.accept()
+                data = b""
+                while b"\n" not in data:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                received.append(data)
+                conn.sendall(
+                    b'{"score": 0, "severity": "LOW", "recommendation": "SAFE", "max_issue_severity": "NONE", "findings": [], "llm": false}\n'
+                )
+                conn.close()
+                server.close()
+
+            threading.Thread(target=serve, daemon=True).start()
+            self.assertTrue(ready.wait(2))
+            os.environ.pop("WINGMAN_SKILLSPECTOR_ISOLATED", None)
+            os.environ["WINGMAN_SKILLSPECTOR_SOCKET"] = str(sock_path)
+            report = scanner.scan_text("socket-notes", force=True)
+            self.assertFalse(marker.exists())
+            self.assertEqual(report["recommendation"], "SAFE")
+            self.assertEqual(report["score"], 0)
+            self.assertIn(b"socket-notes", received[0])
+        finally:
+            os.geteuid = previous_euid  # type: ignore[method-assign]
+            os.environ.pop("WINGMAN_SKILLSPECTOR_SOCKET", None)
+            os.environ.pop("WINGMAN_SKILLSPECTOR_ISOLATED", None)
+            if previous_binary is None:
+                os.environ.pop("WINGMAN_SKILLSPECTOR", None)
+            else:
+                os.environ["WINGMAN_SKILLSPECTOR"] = previous_binary
+            set_runner(None)
 
     def test_the_wheelhouse_lock_keeps_pip_out_of_the_wheels(self) -> None:
         lock = json.loads((ROOT / "supply" / "skillspector.lock.json").read_text())

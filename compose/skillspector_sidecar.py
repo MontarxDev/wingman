@@ -23,6 +23,7 @@ os.environ["WINGMAN_SKILLSPECTOR_ISOLATED"] = "1"
 os.environ.pop("WINGMAN_SKILLSPECTOR_SOCKET", None)
 
 from lib.skillspector import (  # noqa: E402
+    ScanError,
     _direct_scan,
     _finish_report,
     build_scan_env,
@@ -41,7 +42,10 @@ def scan_directory(path: str) -> dict:
     base = Path(allowed).resolve()
     if root != base and base not in root.parents:
         return {"blocked": True, "recommendation": "UNSCANNED", "score": None}
-    command = _direct_scan(binary, root, llm=False)
+    try:
+        command = _direct_scan(binary, root, llm=False)
+    except ScanError:
+        return {"blocked": True, "recommendation": "UNSCANNED", "score": None}
     if "unshare" in command:
         return {"blocked": True, "recommendation": "UNSCANNED", "score": None}
     completed = subprocess.run(

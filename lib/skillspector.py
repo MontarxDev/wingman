@@ -455,17 +455,24 @@ def audit_fields(report: dict | None) -> dict:
     }
 
 
+def _caller_is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
 def scan_command(binary: str, path: Path, *, llm: bool = False) -> list[str]:
+    """Argv for a non-root host caller. Root is refused before any launch.
+
+    ``--map-root-user`` is how an unprivileged user enters the network
+    namespace. It does not show the scanner process uid, gid, groups,
+    capabilities, or no-new-privs bit.
+    """
+    if _caller_is_root():
+        raise ScanError("The scanner does not run as root.")
     tool = [binary, "scan", str(path), "--format", "json"]
     if llm:
         return tool
     tool.append("--no-llm")
-    # The admin service runs as root. ``unshare --map-root-user`` is only valid
-    # for an unprivileged user; as root it fails and every skill is left unscanned.
-    prefix = ["unshare", "--net"]
-    if hasattr(os, "geteuid") and os.geteuid() != 0:
-        prefix.append("--map-root-user")
-    return [*prefix, "--", *tool]
+    return ["unshare", "--net", "--map-root-user", "--", *tool]
 
 
 def build_scan_env(*, llm: bool, home: str | None = None) -> dict:
@@ -492,6 +499,9 @@ def build_scan_env(*, llm: bool, home: str | None = None) -> dict:
 
 
 def _direct_scan(binary: str, path: Path, *, llm: bool) -> list[str]:
+    """Direct CLI argv. Root is refused; this does not drop privileges itself."""
+    if _caller_is_root():
+        raise ScanError("The scanner does not run as root.")
     command = [binary, "scan", str(path), "--format", "json"]
     if not llm:
         command.append("--no-llm")
@@ -550,6 +560,10 @@ def _scan_via_socket(text: str, *, kind: str, llm: bool) -> dict:
 def _run_cli(text: str, *, kind: str, llm: bool) -> dict:
     if os.environ.get("WINGMAN_SKILLSPECTOR_SOCKET", "").strip() and not _isolated():
         return _scan_via_socket(text, kind=kind, llm=llm)
+    # Every local launch is refused for root: the namespace command, the
+    # isolated direct CLI, and llm=True. There is no second attempt.
+    if _caller_is_root():
+        return _unscanned("The scanner does not run as root.")
     binary = _binary()
     if not binary:
         return _unscanned("SkillSpector is not installed, so this item stays blocked.")
