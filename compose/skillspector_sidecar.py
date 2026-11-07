@@ -67,16 +67,39 @@ def _status_allows(path: str) -> bool:
     return fields.get("NoNewPrivs") == "1"
 
 
-def _credentials_allow_scan(status_path: str = "/proc/self/status") -> bool:
-    """Nonzero uid and gid, no supplementary groups, zero caps, and NNP.
-
-    The process flag and the environment are not consulted.
-    """
+def _read_resids():
+    """Real, effective, and saved ids. Missing calls are a refusal."""
     try:
-        identity_ok = os.geteuid() != 0 and os.getegid() != 0 and not os.getgroups()
-    except OSError:
-        identity_ok = False
-    return identity_ok and _status_allows(status_path)
+        uids = tuple(os.getresuid())
+        gids = tuple(os.getresgid())
+        groups = list(os.getgroups())
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    if len(uids) != 3 or len(gids) != 3:
+        return None
+    return uids, gids, groups
+
+
+def _ids_allow(uids: tuple[int, ...], gids: tuple[int, ...], groups: list[int]) -> bool:
+    try:
+        if any(int(value) == 0 for value in (*uids, *gids)):
+            return False
+    except (TypeError, ValueError):
+        return False
+    return not groups
+
+
+def _credentials_allow_scan(status_path: str = "/proc/self/status") -> bool:
+    """Every real, effective, and saved uid and gid is nonzero.
+
+    Supplementary groups are empty, the four capability sets are 0, and
+    NoNewPrivs is 1. Unreadable ids or status are a refusal. The process
+    flag and the environment are not consulted.
+    """
+    ids = _read_resids()
+    if ids is None:
+        return False
+    return _ids_allow(*ids) and _status_allows(status_path)
 
 
 def _run_pinned(binary: str, root: Path) -> dict:

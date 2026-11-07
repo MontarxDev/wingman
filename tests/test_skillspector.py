@@ -479,6 +479,73 @@ class HostScanRouteTests(unittest.TestCase):
                 os.environ["WINGMAN_SKILLSPECTOR"] = previous_binary
             set_runner(None)
 
+    def test_retained_root_ids_do_not_launch_the_marker(self) -> None:
+        import importlib.util
+
+        folder = Path(tempfile.mkdtemp())
+        marker = folder / "ran"
+        binary = folder / "skillspector"
+        binary.write_text(f"#!/bin/sh\necho ran > {marker}\nexit 0\n")
+        binary.chmod(0o755)
+        spec = importlib.util.spec_from_file_location("skillspector_sidecar_ids", ROOT / "compose" / "skillspector_sidecar.py")
+        sidecar = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sidecar)
+        self.assertFalse(sidecar._ids_allow((1000, 1000, 0), (1000, 1000, 1000), []))
+        self.assertFalse(sidecar._ids_allow((0, 1000, 1000), (1000, 1000, 1000), []))
+        self.assertFalse(sidecar._ids_allow((1000, 0, 1000), (1000, 1000, 1000), []))
+        self.assertFalse(sidecar._ids_allow((1000, 1000, 1000), (1000, 1000, 0), []))
+        self.assertFalse(sidecar._ids_allow((1000, 1000, 1000), (0, 1000, 1000), []))
+        self.assertFalse(sidecar._ids_allow((1000, 1000, 1000), (1000, 0, 1000), []))
+        self.assertTrue(sidecar._ids_allow((65532, 65532, 65532), (65532, 65532, 65532), []))
+        os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)
+        os.environ["WINGMAN_SKILLSPECTOR_SCAN_ROOT"] = str(folder)
+        nested = folder / "skill"
+        nested.mkdir()
+        sidecar._activate()
+        saved = (sidecar.os.getresuid, sidecar.os.getresgid, sidecar.os.getgroups, sidecar._status_allows)
+
+        def refuse(uids, gids) -> None:
+            sidecar.os.getresuid = lambda: uids
+            sidecar.os.getresgid = lambda: gids
+            sidecar.os.getgroups = lambda: []
+            sidecar._status_allows = lambda _path: True
+            if marker.exists():
+                marker.unlink()
+            result = sidecar.scan_directory(str(nested))
+            self.assertFalse(marker.exists())
+            self.assertEqual(result["recommendation"], "UNSCANNED")
+            self.assertIsNone(result["score"])
+            self.assertTrue(result["blocked"])
+
+        try:
+            refuse((1000, 1000, 0), (1000, 1000, 1000))
+            refuse((1000, 1000, 1000), (1000, 0, 1000))
+
+            def missing():
+                raise AttributeError("getresuid")
+
+            sidecar.os.getresuid = missing
+            sidecar.os.getresgid = lambda: (1000, 1000, 1000)
+            if marker.exists():
+                marker.unlink()
+            self.assertFalse(sidecar._credentials_allow_scan())
+            result = sidecar.scan_directory(str(nested))
+            self.assertFalse(marker.exists())
+            self.assertIsNone(result["score"])
+
+            def unreadable():
+                raise OSError("getresgid")
+
+            sidecar.os.getresuid = lambda: (1000, 1000, 1000)
+            sidecar.os.getresgid = unreadable
+            result = sidecar.scan_directory(str(nested))
+            self.assertFalse(marker.exists())
+            self.assertEqual(result["recommendation"], "UNSCANNED")
+        finally:
+            sidecar.os.getresuid, sidecar.os.getresgid, sidecar.os.getgroups, sidecar._status_allows = saved
+            os.environ.pop("WINGMAN_SKILLSPECTOR", None)
+            os.environ.pop("WINGMAN_SKILLSPECTOR_SCAN_ROOT", None)
+
     def test_the_wheelhouse_lock_keeps_pip_out_of_the_wheels(self) -> None:
         lock = json.loads((ROOT / "supply" / "skillspector.lock.json").read_text())
         pin = json.loads((ROOT / "supply" / "skillspector.pin").read_text())
