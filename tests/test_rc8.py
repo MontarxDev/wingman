@@ -83,12 +83,45 @@ class ImageRun:
         return json.loads((directory / self.name).read_text(encoding="utf-8"))
 
 
-def raise_if_cleanup_failed(commands: list[list[str]]) -> None:
-    """Run every cleanup command. A nonzero status is a failure, not a success."""
+def _resource_is_absent(docker: list[str], kind: str, name: str) -> bool:
+    """True only when inspect itself reports that this resource is gone."""
+    spec = {
+        "container": ["container", "inspect", name],
+        "volume": ["volume", "inspect", name],
+        "image": ["image", "inspect", name],
+    }[kind]
+    phrase = {"container": "no such container", "volume": "no such volume", "image": "no such image"}[kind]
+    try:
+        completed = subprocess.run(docker + spec, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False)
+    except OSError:
+        return False
+    if completed.returncode == 0:
+        return False
+    return phrase in (completed.stderr or "").lower()
+
+
+def raise_if_cleanup_failed(docker: list[str], resources: list[tuple[str, str]]) -> None:
+    """Remove every tracked resource. Nonzero is success only when absence is verified.
+
+    A missing client after ``--rm``, or a resource that is already gone, is accepted
+    when inspect reports that it is gone. A resource that remains, or an inspect that
+    cannot be read, is a failure. Every resource is still attempted.
+    """
     failed = False
-    for command in commands:
-        completed = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        if completed.returncode != 0:
+    removal = {
+        "container": lambda name: docker + ["rm", "-f", name],
+        "volume": lambda name: docker + ["volume", "rm", "-f", name],
+        "image": lambda name: docker + ["rmi", "-f", name],
+    }
+    for kind, name in resources:
+        try:
+            completed = subprocess.run(removal[kind](name), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        except OSError:
+            failed = True
+            continue
+        if completed.returncode == 0:
+            continue
+        if not _resource_is_absent(docker, kind, name):
             failed = True
     if failed:
         raise RuntimeError("cleanup")
@@ -878,7 +911,7 @@ class SkillImageTests(unittest.TestCase):
         drive_image_run(
             "wingman-skillspector-metadata.json",
             body,
-            lambda: raise_if_cleanup_failed([holder["docker"] + ["rmi", "-f", tag]]),
+            lambda: raise_if_cleanup_failed(holder["docker"], [("image", tag)]),
         )
 
     def test_the_image_scans_the_canonical_bad_directory_as_uid_65532(self) -> None:
@@ -1077,13 +1110,9 @@ print(data.decode())
             self.assertEqual(directory["version"], "2.13.0", evidence)
 
         def cleanup() -> None:
-            docker = holder["docker"]
             raise_if_cleanup_failed(
-                [
-                    docker + ["rm", "-f", sidecar, client],
-                    docker + ["volume", "rm", "-f", volume],
-                    docker + ["rmi", "-f", tag],
-                ]
+                holder["docker"],
+                [("container", sidecar), ("container", client), ("volume", volume), ("image", tag)],
             )
 
         drive_image_run("wingman-skillspector-directory.json", body, cleanup)
@@ -1161,7 +1190,22 @@ class ImageWiringTests(unittest.TestCase):
     def test_actual_methods_record_cleanup_assertion_and_prereq_failures(self) -> None:
         from unittest.mock import patch
 
-        state = {"shebang_rc": 1, "score": 100, "cap_eff": "0000000000000000", "rm_rc": 0, "volume_rc": 0, "rmi_rc": 1, "pin": None}
+        state = {
+            "shebang_rc": 1,
+            "score": 100,
+            "cap_eff": "0000000000000000",
+            "rm_rc": 0,
+            "volume_rc": 0,
+            "rmi_rc": 1,
+            "pin": None,
+            "client_rm_rc": None,
+            "client_rm_err": "",
+            "client_absent": False,
+            "sidecar_absent": False,
+            "volume_absent": False,
+            "image_absent": False,
+            "verify_error": "",
+        }
         calls: list[list[str]] = []
 
         def cred_line() -> str:
@@ -1172,15 +1216,36 @@ class ImageWiringTests(unittest.TestCase):
                 f"CapInh=0000000000000000 CapPrm=0000000000000000 CapEff={state['cap_eff']} CapAmb=0000000000000000 NoNewPrivs=1"
             )
 
+        def verification(kind: str, name: str, argv: list[str]) -> subprocess.CompletedProcess:
+            if state["verify_error"]:
+                return subprocess.CompletedProcess(argv, 1, "", state["verify_error"])
+            absent = {
+                "container": state["client_absent"] if "dir-client" in name else state["sidecar_absent"],
+                "volume": state["volume_absent"],
+                "image": state["image_absent"],
+            }[kind]
+            if absent:
+                phrase = {"container": "No such container", "volume": "No such volume", "image": "No such image"}[kind]
+                return subprocess.CompletedProcess(argv, 1, "", f"Error: {phrase}: {name}\n")
+            return subprocess.CompletedProcess(argv, 0, "present\n", "")
+
         def docker_run(argv, **kwargs):
             del kwargs
             calls.append(list(argv))
             joined = " ".join(str(part) for part in argv)
+            if argv[1:3] == ["container", "inspect"]:
+                return verification("container", str(argv[-1]), list(argv))
+            if argv[1:3] == ["volume", "inspect"]:
+                return verification("volume", str(argv[-1]), list(argv))
+            if argv[1:3] == ["image", "inspect"] and "--format" not in argv:
+                return verification("image", str(argv[-1]), list(argv))
             if "rmi" in argv:
                 return subprocess.CompletedProcess(argv, state["rmi_rc"], "", "")
             if argv[1:3] == ["volume", "rm"]:
                 return subprocess.CompletedProcess(argv, state["volume_rc"], "", "")
             if argv[1:3] == ["rm", "-f"]:
+                if any("dir-client" in str(part) for part in argv) and state["client_rm_rc"] is not None:
+                    return subprocess.CompletedProcess(argv, state["client_rm_rc"], "", state["client_rm_err"])
                 return subprocess.CompletedProcess(argv, state["rm_rc"], "", "")
             if "inspect" in argv:
                 return subprocess.CompletedProcess(argv, 0, "sha256:abc\n", "")
@@ -1324,6 +1389,96 @@ class ImageWiringTests(unittest.TestCase):
                 self.assertEqual(saved["cap_eff"], "0000000000000001")
                 self.assertEqual(saved["score"], 100)
                 self.assertNotEqual(saved["outcome"], "success")
+
+            def ready() -> None:
+                state["score"] = 100
+                state["cap_eff"] = "0000000000000000"
+                state["rm_rc"] = 0
+                state["volume_rc"] = 0
+                state["rmi_rc"] = 0
+                state["client_rm_rc"] = None
+                state["client_rm_err"] = ""
+                state["client_absent"] = False
+                state["sidecar_absent"] = False
+                state["volume_absent"] = False
+                state["image_absent"] = False
+                state["verify_error"] = ""
+
+            with self.subTest("auto-removed client is a verified absence"):
+                ready()
+                state["client_rm_rc"] = 1
+                state["client_absent"] = True
+                state["client_rm_err"] = "Error: No such container: wingman-dir-client\n"
+                before = len(calls)
+                directory.test_the_image_scans_the_canonical_bad_directory_as_uid_65532()
+                saved = self._saved(self.directory)
+                self.assertEqual(saved["outcome"], "success")
+                self.assertNotIn("category", saved)
+                self.assertEqual(saved["score"], 100)
+                tail = calls[before:]
+                self.assertTrue(any(item[1:3] == ["rm", "-f"] and any("dir-client" in part for part in item) for item in tail))
+                self.assertTrue(any(item[1:3] == ["container", "inspect"] and any("dir-client" in part for part in item) for item in tail))
+                self.assertTrue(any(item[1:3] == ["volume", "rm"] for item in tail))
+                self.assertTrue(any("rmi" in item for item in tail))
+
+            with self.subTest("already absent resources stay a success"):
+                ready()
+                state["rm_rc"] = 1
+                state["client_rm_rc"] = 1
+                state["volume_rc"] = 1
+                state["rmi_rc"] = 1
+                state["sidecar_absent"] = True
+                state["client_absent"] = True
+                state["volume_absent"] = True
+                state["image_absent"] = True
+                before = len(calls)
+                directory.test_the_image_scans_the_canonical_bad_directory_as_uid_65532()
+                saved = self._saved(self.directory)
+                self.assertEqual(saved["outcome"], "success")
+                self.assertNotIn("category", saved)
+                tail = calls[before:]
+                self.assertTrue(any(item[1:3] == ["rm", "-f"] and any("dir-scan" in part for part in item) for item in tail))
+                self.assertTrue(any(item[1:3] == ["rm", "-f"] and any("dir-client" in part for part in item) for item in tail))
+                self.assertTrue(any(item[1:3] == ["volume", "rm"] for item in tail))
+                self.assertTrue(any("rmi" in item for item in tail))
+                metadata_before = len(calls)
+                metadata.test_a_host_shebang_is_missing_and_the_image_metadata_records_the_pin()
+                cleaned = self._saved(self.metadata)
+                self.assertEqual(cleaned["outcome"], "success")
+                self.assertTrue(any(item[1:3] == ["image", "inspect"] and "--format" not in item for item in calls[metadata_before:]))
+
+            with self.subTest("a removal error is a failure while the resource remains"):
+                ready()
+                state["client_rm_rc"] = 1
+                state["client_rm_err"] = "Error: No such container: wingman-dir-client\n"
+                before = len(calls)
+                with self.assertRaises(RuntimeError):
+                    directory.test_the_image_scans_the_canonical_bad_directory_as_uid_65532()
+                saved = self._saved(self.directory)
+                self.assertEqual(saved["outcome"], "failure")
+                self.assertEqual(saved["category"], "cleanup")
+                tail = calls[before:]
+                self.assertTrue(any(item[1:3] == ["container", "inspect"] for item in tail))
+                self.assertTrue(any(item[1:3] == ["volume", "rm"] for item in tail))
+                self.assertTrue(any("rmi" in item for item in tail))
+
+            with self.subTest("cleanup fails when absence cannot be verified"):
+                ready()
+                state["client_rm_rc"] = 1
+                state["client_rm_err"] = "Error: No such container: wingman-dir-client\n"
+                state["client_absent"] = True
+                for message in ("permission denied\n", "Cannot connect to the Docker daemon\n"):
+                    state["verify_error"] = message
+                    before = len(calls)
+                    with self.assertRaises(RuntimeError):
+                        directory.test_the_image_scans_the_canonical_bad_directory_as_uid_65532()
+                    saved = self._saved(self.directory)
+                    self.assertEqual(saved["outcome"], "failure")
+                    self.assertEqual(saved["category"], "cleanup")
+                    tail = calls[before:]
+                    self.assertTrue(any(item[1:3] == ["container", "inspect"] for item in tail))
+                    self.assertTrue(any(item[1:3] == ["volume", "rm"] for item in tail))
+                    self.assertTrue(any("rmi" in item for item in tail))
 
 
 if __name__ == "__main__":
