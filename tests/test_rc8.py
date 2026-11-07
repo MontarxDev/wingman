@@ -715,6 +715,15 @@ class SkillImageTests(unittest.TestCase):
             timeout=600,
         )
         self.assertEqual(built.returncode, 0, built.stderr[-800:])
+        image = subprocess.run(
+            docker + ["image", "inspect", "--format", "{{.Id}}", tag],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        image_id = image.stdout.strip()
+        self.assertEqual(image.returncode, 0, image.stderr[-400:])
+        self.assertTrue(image_id.startswith("sha256:"), image_id)
         try:
             # The directory scan is the CLI proof. This reads one METADATA file.
             pin = json.loads((ROOT / "supply" / "skillspector.pin").read_text())
@@ -746,8 +755,8 @@ class SkillImageTests(unittest.TestCase):
                 text=True,
                 check=False,
             )
-            self.assertEqual(recorded.returncode, 0, recorded.stderr[-800:])
-            self.assertEqual(recorded.stdout.strip(), pin["version"])
+            self.assertEqual(recorded.returncode, 0, image_id + "\n" + recorded.stderr[-800:])
+            self.assertEqual(recorded.stdout.strip(), pin["version"], image_id)
             self.assertEqual(pin["version"], "2.13.0")
             self.assertNotIn("--version", recorded.args)
             self.assertNotIn("/opt/skillspector-venv/bin/skillspector", recorded.args)
@@ -782,6 +791,15 @@ class SkillImageTests(unittest.TestCase):
             timeout=600,
         )
         self.assertEqual(built.returncode, 0, built.stderr[-800:])
+        image = subprocess.run(
+            docker + ["image", "inspect", "--format", "{{.Id}}", tag],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        image_id = image.stdout.strip()
+        self.assertEqual(image.returncode, 0, image.stderr[-400:])
+        self.assertTrue(image_id.startswith("sha256:"), image_id)
         started = subprocess.run(
             docker
             + [
@@ -876,17 +894,29 @@ print(data.decode())
                 check=False,
                 timeout=180,
             )
+            logs = subprocess.run(docker + ["logs", sidecar], capture_output=True, text=True, check=False)
+            evidence = "\n".join((image_id, completed.stdout, completed.stderr, logs.stdout, logs.stderr))
             if completed.returncode != 0:
-                logs = subprocess.run(docker + ["logs", sidecar], capture_output=True, text=True, check=False)
-                self.fail(completed.stderr[-800:] + "\n" + logs.stdout[-800:] + "\n" + logs.stderr[-800:])
+                self.fail(evidence)
             payload = json.loads(completed.stdout.strip().splitlines()[-1])
             directory = payload["directory"]
-            self.assertGreaterEqual(int(directory["score"]), 81)
-            self.assertEqual(directory["severity"], "CRITICAL")
-            self.assertEqual(directory["recommendation"], "DO_NOT_INSTALL")
-            self.assertFalse(directory["llm"])
-            self.assertEqual(directory["version"], "2.13.0")
-            self.assertNotEqual(directory["recommendation"], "UNSCANNED")
+            cred = next((line for line in evidence.splitlines() if line.startswith("scanner-cred ")), "")
+            self.assertTrue(cred.startswith("scanner-cred exe=skillspector "), evidence)
+            fields = dict(part.split("=", 1) for part in cred.split()[1:] if "=" in part)
+            for name in ("Uid", "Gid"):
+                numbers = [int(item) for item in fields[name].split(",") if item]
+                self.assertEqual(len(numbers), 4, evidence)
+                self.assertTrue(all(item != 0 for item in numbers), evidence)
+            self.assertEqual(fields.get("Groups", "missing"), "", evidence)
+            for name in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
+                self.assertEqual(int(fields[name], 16), 0, evidence)
+            self.assertEqual(fields.get("NoNewPrivs"), "1", evidence)
+            self.assertGreaterEqual(int(directory["score"]), 81, evidence)
+            self.assertEqual(directory["severity"], "CRITICAL", evidence)
+            self.assertEqual(directory["recommendation"], "DO_NOT_INSTALL", evidence)
+            self.assertFalse(directory["llm"], evidence)
+            self.assertEqual(directory["version"], "2.13.0", evidence)
+            self.assertNotEqual(directory["recommendation"], "UNSCANNED", evidence)
         finally:
             subprocess.run(docker + ["rm", "-f", sidecar, client], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run(docker + ["volume", "rm", "-f", volume], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)

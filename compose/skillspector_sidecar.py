@@ -102,18 +102,44 @@ def _credentials_allow_scan(status_path: str = "/proc/self/status") -> bool:
     return _ids_allow(*ids) and _status_allows(status_path)
 
 
+def _child_credential_line(pid: int) -> str:
+    """Non-secret ids of the scanner process itself, read from its proc entry."""
+    keys = ("Uid", "Gid", "Groups", "CapInh", "CapPrm", "CapEff", "CapAmb", "NoNewPrivs")
+    try:
+        text = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+        exe = Path(os.readlink(f"/proc/{pid}/exe")).name
+    except OSError:
+        return "scanner-cred unreadable"
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        name, sep, value = line.partition(":")
+        if sep and name.strip() in keys:
+            fields[name.strip()] = ",".join(value.split())
+    parts = [f"exe={exe}"]
+    for name in keys:
+        parts.append(f"{name}={fields.get(name, 'missing')}")
+    return "scanner-cred " + " ".join(parts)
+
+
 def _run_pinned(binary: str, root: Path) -> dict:
     if not _live or not _credentials_allow_scan():
         return _unscanned_directory()
     command = [binary, "scan", str(root), "--format", "json", "--no-llm"]
-    completed = subprocess.run(
+    proc = subprocess.Popen(
         command,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=120,
         env=build_scan_env(llm=False),
-        check=False,
     )
+    sys.stderr.write(_child_credential_line(proc.pid) + "\n")
+    sys.stderr.flush()
+    try:
+        stdout, stderr = proc.communicate(timeout=120)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        stdout, stderr = proc.communicate()
+    completed = subprocess.CompletedProcess(command, proc.returncode if proc.returncode is not None else 1, stdout, stderr)
     report = _finish_report(completed, read_pin(), llm=False)
     if report is None:
         return _unscanned_directory()

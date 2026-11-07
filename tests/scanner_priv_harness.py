@@ -58,12 +58,38 @@ def load_entry():
     return module
 
 
-def _stale_socket(directory: Path) -> None:
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.bind(str(directory / "skillspector.sock"))
-    sock.close()
-    os.chown(directory / "skillspector.sock", SCANNER_UID, SCANNER_GID)
-    os.chmod(directory / "skillspector.sock", 0o660)
+def _migrated_directory(directory: Path, mode: int) -> None:
+    """A 65532-owned directory with a stale socket, without chown of the socket.
+
+    The socket inode is created by uid 65532. Namespace root only chowns the
+    directory it just created, then tightens the mode while it still has
+    CAP_FOWNER. A socket chown in this namespace is EPERM on some kernels.
+    """
+    directory.mkdir()
+    os.chmod(directory, 0o755)
+    os.chown(directory, SCANNER_UID, SCANNER_GID)
+    report_read, report_write = os.pipe()
+    child = os.fork()
+    if child == 0:
+        os.close(report_read)
+        try:
+            os.setgid(SCANNER_GID)
+            os.setuid(SCANNER_UID)
+            held = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            held.bind(str(directory / "skillspector.sock"))
+            held.close()
+            os.chmod(directory / "skillspector.sock", 0o660)
+            os.write(report_write, b"1")
+        except Exception:
+            os.write(report_write, b"0")
+        os._exit(0)
+    os.close(report_write)
+    os.waitpid(child, 0)
+    created = os.read(report_read, 1) == b"1"
+    os.close(report_read)
+    if not created:
+        raise RuntimeError("the scanner uid could not create the stale socket")
+    os.chmod(directory, mode)
 
 
 def kernel_child() -> int:
@@ -82,11 +108,8 @@ def kernel_child() -> int:
     os.chmod(fresh, 0o755)
     narrow = root / "migrated0700"
     groupish = root / "migrated0750"
-    for directory, mode in ((narrow, 0o700), (groupish, 0o750)):
-        directory.mkdir()
-        _stale_socket(directory)
-        os.chmod(directory, mode)
-        os.chown(directory, SCANNER_UID, SCANNER_GID)
+    _migrated_directory(narrow, 0o700)
+    _migrated_directory(groupish, 0o750)
     # Production root has CHOWN, SETGID, and SETUID only. Claim runs after that.
     set_capabilities(PRODUCTION_CAPS)
     for directory, label in ((narrow, "0700"), (groupish, "0750")):
