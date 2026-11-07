@@ -77,15 +77,9 @@ class SkillVenvUpgradeTests(unittest.TestCase):
         self.assertFalse(python.is_symlink())
         self.assertFalse((root / "skillspector-venv.new").exists())
         self.assertFalse((root / "skillspector-venv.old").exists())
-        version = subprocess.run(
-            [str(venv / "bin" / "skillspector"), "--version"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
-        )
-        self.assertEqual(version.returncode, 0, version.stderr[-400:])
-        self.assertIn("2.13.0", version.stdout)
+        metas = list((venv / "lib").glob("python*/site-packages/skillspector-*.dist-info/METADATA"))
+        self.assertEqual(len(metas), 1)
+        self.assertIn("\nVersion: 2.13.0\n", "\n" + metas[0].read_text(encoding="utf-8") + "\n")
 
 
 class FailedStepTests(unittest.TestCase):

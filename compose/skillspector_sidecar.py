@@ -12,6 +12,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -19,35 +20,29 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-os.environ["WINGMAN_SKILLSPECTOR_ISOLATED"] = "1"
-os.environ.pop("WINGMAN_SKILLSPECTOR_SOCKET", None)
-
 from lib.skillspector import (  # noqa: E402
-    ScanError,
-    _direct_scan,
     _finish_report,
+    _markdown,
     build_scan_env,
+    gate,
     read_pin,
-    scan_text,
 )
 
+# Set only by main(). An environment variable cannot turn this on.
+_live = False
 
-def scan_directory(path: str) -> dict:
-    """Scan a skill directory with the binary. No unshare: this container has no network."""
-    allowed = os.environ.get("WINGMAN_SKILLSPECTOR_SCAN_ROOT", "").strip()
-    binary = os.environ.get("WINGMAN_SKILLSPECTOR", "").strip()
-    if not allowed or not binary:
-        return {"blocked": True, "recommendation": "UNSCANNED", "score": None}
-    root = Path(path).resolve()
-    base = Path(allowed).resolve()
-    if root != base and base not in root.parents:
-        return {"blocked": True, "recommendation": "UNSCANNED", "score": None}
-    try:
-        command = _direct_scan(binary, root, llm=False)
-    except ScanError:
-        return {"blocked": True, "recommendation": "UNSCANNED", "score": None}
-    if "unshare" in command:
-        return {"blocked": True, "recommendation": "UNSCANNED", "score": None}
+
+def _unscanned_directory() -> dict:
+    return {"blocked": True, "recommendation": "UNSCANNED", "score": None}
+
+
+def _activate() -> None:
+    global _live
+    _live = True
+
+
+def _run_pinned(binary: str, root: Path) -> dict:
+    command = [binary, "scan", str(root), "--format", "json", "--no-llm"]
     completed = subprocess.run(
         command,
         capture_output=True,
@@ -58,16 +53,42 @@ def scan_directory(path: str) -> dict:
     )
     report = _finish_report(completed, read_pin(), llm=False)
     if report is None:
-        return {"blocked": True, "recommendation": "UNSCANNED", "score": None}
-    return report
+        return _unscanned_directory()
+    return gate(report, "high")
+
+
+def scan_directory(path: str) -> dict:
+    """Scan a directory only after this process was started as the sidecar.
+
+    ``WINGMAN_SKILLSPECTOR_ISOLATED`` and the parent uid do not authorize it.
+    """
+    if not _live:
+        return _unscanned_directory()
+    allowed = os.environ.get("WINGMAN_SKILLSPECTOR_SCAN_ROOT", "").strip()
+    binary = os.environ.get("WINGMAN_SKILLSPECTOR", "").strip()
+    if not allowed or not binary:
+        return _unscanned_directory()
+    root = Path(path).resolve()
+    base = Path(allowed).resolve()
+    if root != base and base not in root.parents:
+        return _unscanned_directory()
+    return _run_pinned(binary, root)
 
 
 def handle(request: dict) -> dict:
-    report = scan_text(
-        str(request.get("text") or ""),
-        kind=str(request.get("kind") or "skill"),
-        llm=bool(request.get("llm")),
-    )
+    if not _live:
+        report = {"score": None, "severity": "CRITICAL", "recommendation": "UNSCANNED", "blocked": True, "findings": []}
+    else:
+        binary = os.environ.get("WINGMAN_SKILLSPECTOR", "").strip()
+        text = str(request.get("text") or "")
+        kind = str(request.get("kind") or "skill")
+        if not binary:
+            report = {"score": None, "severity": "CRITICAL", "recommendation": "UNSCANNED", "blocked": True, "findings": []}
+        else:
+            with tempfile.TemporaryDirectory(prefix="wingman-scan-") as tmp:
+                folder = Path(tmp)
+                (folder / "SKILL.md").write_text(_markdown(kind, text), encoding="utf-8")
+                report = _run_pinned(binary, folder)
     if request.get("directory"):
         report["directory"] = scan_directory(str(request.get("directory")))
     return report
@@ -186,6 +207,7 @@ def serve(path: str, once: bool = False) -> None:
 
 
 def main() -> None:
+    _activate()
     listen = os.environ.get("WINGMAN_SKILLSPECTOR_LISTEN", "/skillspector/skillspector.sock")
     serve(listen)
 

@@ -229,26 +229,15 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(env["SKILLSPECTOR_PROVIDER"], "ollama")
         self.assertEqual(env["OLLAMA_BASE_URL"], "http://127.0.0.1:11434/v1")
         self.assertIn("127.0.0.1:1", env["HTTPS_PROXY"])
-        command = scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
-        self.assertIn("--no-llm", command)
-        self.assertIn("unshare", command)
-        self.assertIn("--net", command)
         from lib.skillspector import ScanError
 
-        previous_euid = os.geteuid
-        os.geteuid = lambda: 0  # type: ignore[method-assign]
-        try:
-            with self.assertRaises(ScanError) as rooted:
-                scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
-            with self.assertRaises(ScanError):
-                scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=True)
-            with self.assertRaises(ScanError):
-                _direct_scan("/opt/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
-        finally:
-            os.geteuid = previous_euid  # type: ignore[method-assign]
-        self.assertIn("does not run as root", str(rooted.exception))
-        self.assertIn("--map-root-user", command)
-        self.assertFalse(any(part.startswith("http") for part in command))
+        with self.assertRaises(ScanError) as refused:
+            scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
+        self.assertIn("not supported", str(refused.exception))
+        with self.assertRaises(ScanError):
+            scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=True)
+        with self.assertRaises(ScanError):
+            _direct_scan("/opt/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
         static = sample_runner(BAD)
         from lib.skillspector import gate
 
@@ -325,68 +314,41 @@ class HostScanRouteTests(unittest.TestCase):
         from lib import skillspector as scanner
 
         binary = self._binary()
-        calls = []
-
-        class Result:
-            returncode = 1
-            stdout = ""
-            stderr = "unshare: write failed /proc/self/uid_map: Operation not permitted\n"
-
-        def fake_run(argv, **kwargs):
-            del kwargs
-            calls.append(list(argv))
-            return Result()
-
         self._quiet()
         os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)
         try:
             with unittest.mock.patch("lib.skillspector.shutil.which", return_value="/usr/bin/unshare"), unittest.mock.patch(
-                "lib.skillspector.subprocess.run", fake_run
+                "lib.skillspector.subprocess.run", side_effect=AssertionError("local launch")
             ):
                 set_runner(None)
                 report = scanner.scan_text("hello", force=True)
         finally:
             os.environ.pop("WINGMAN_SKILLSPECTOR", None)
             set_runner(None)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], "unshare")
-        self.assertIn("--net", calls[0])
-        self.assertNotIn(str(binary), calls[0][:1])
         self.assertEqual(report["recommendation"], "UNSCANNED")
         self.assertTrue(report["blocked"])
+        self.assertIsNone(report["score"])
 
-    def test_the_isolated_sidecar_runs_the_binary_once_without_unshare(self) -> None:
+    def test_the_isolated_env_does_not_run_the_binary(self) -> None:
         from lib import skillspector as scanner
 
         binary = self._binary()
-        calls = []
-
-        class Result:
-            returncode = 1
-            stdout = ""
-            stderr = ""
-
-        def fake_run(argv, **kwargs):
-            del kwargs
-            calls.append(list(argv))
-            return Result()
-
+        calls: list = []
         self._quiet()
         os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)
         os.environ["WINGMAN_SKILLSPECTOR_ISOLATED"] = "1"
         try:
-            with unittest.mock.patch("lib.skillspector.subprocess.run", fake_run):
+            with unittest.mock.patch("lib.skillspector.subprocess.run", side_effect=AssertionError("local launch")):
                 set_runner(None)
-                report = scanner.scan_text("hello", force=True)
+                report = scanner.scan_text("hello", llm=True, force=True)
         finally:
             os.environ.pop("WINGMAN_SKILLSPECTOR", None)
             os.environ.pop("WINGMAN_SKILLSPECTOR_ISOLATED", None)
             set_runner(None)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], str(binary))
-        self.assertIn("--no-llm", calls[0])
-        self.assertNotIn("unshare", calls[0])
+        self.assertEqual(calls, [])
         self.assertEqual(report["recommendation"], "UNSCANNED")
+        self.assertTrue(report["blocked"])
+        self.assertIsNone(report["score"])
 
     def test_root_does_not_launch_the_local_scanner_on_any_path(self) -> None:
         """Root is refused before subprocess. The socket handoff still runs.
@@ -408,31 +370,43 @@ class HostScanRouteTests(unittest.TestCase):
         previous_binary = os.environ.get("WINGMAN_SKILLSPECTOR")
         self._quiet()
         os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)
-        os.geteuid = lambda: 0  # type: ignore[method-assign]
         set_runner(None)
         try:
-            for llm, isolated in ((False, False), (False, True), (True, False)):
-                if isolated:
-                    os.environ["WINGMAN_SKILLSPECTOR_ISOLATED"] = "1"
+            for as_root in (False, True):
+                if as_root:
+                    os.geteuid = lambda: 0  # type: ignore[method-assign]
                 else:
-                    os.environ.pop("WINGMAN_SKILLSPECTOR_ISOLATED", None)
-                report = scanner.scan_text("notes", llm=llm, force=True)
-                self.assertFalse(marker.exists(), (llm, isolated))
-                self.assertEqual(report["recommendation"], "UNSCANNED")
-                self.assertTrue(report["blocked"])
-                self.assertIsNone(report["score"])
-                self.assertIn("does not run as root", report["findings"][0]["detail"])
+                    os.geteuid = previous_euid  # type: ignore[method-assign]
+                for llm, isolated in ((False, False), (False, True), (True, False)):
+                    self._quiet()
+                    os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)
+                    if isolated:
+                        os.environ["WINGMAN_SKILLSPECTOR_ISOLATED"] = "1"
+                    report = scanner.scan_text("notes", llm=llm, force=True)
+                    self.assertFalse(marker.exists(), (as_root, llm, isolated))
+                    self.assertEqual(report["recommendation"], "UNSCANNED")
+                    self.assertTrue(report["blocked"])
+                    self.assertIsNone(report["score"])
+                    self.assertIn("not supported", report["findings"][0]["detail"])
             import importlib.util
 
             spec = importlib.util.spec_from_file_location("skillspector_sidecar_root", ROOT / "compose" / "skillspector_sidecar.py")
             sidecar = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(sidecar)
+            os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)
+            os.environ["WINGMAN_SKILLSPECTOR_ISOLATED"] = "1"
             os.environ["WINGMAN_SKILLSPECTOR_SCAN_ROOT"] = str(folder)
             directory = sidecar.scan_directory(str(folder))
             self.assertFalse(marker.exists())
             self.assertEqual(directory["recommendation"], "UNSCANNED")
             self.assertIsNone(directory["score"])
             self.assertTrue(directory["blocked"])
+            sidecar._activate()
+            nested = folder / "skill"
+            nested.mkdir()
+            sidecar.scan_directory(str(nested))
+            self.assertTrue(marker.exists())
+            marker.unlink()
             os.environ.pop("WINGMAN_SKILLSPECTOR_SCAN_ROOT", None)
             with self.assertRaises(ScanError):
                 scanner.scan_command(str(binary), folder, llm=True)
@@ -778,20 +752,13 @@ class HostScanRouteTests(unittest.TestCase):
         self.assertNotIn("seccomp=unconfined", service)
 
     def test_host_llm_review_is_a_separate_direct_command_and_is_not_executed(self) -> None:
-        # A static host scan is one unshare --net attempt. llm=True is not that
-        # path: scan_command returns the CLI without unshare and without --no-llm.
-        # This test does not run it, and the sidecar does not use it.
-        static = scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
-        self.assertEqual(static[0], "unshare")
-        self.assertIn("--net", static)
-        self.assertIn("--no-llm", static)
-        review = scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=True)
-        self.assertEqual(review[0], "/opt/wingman/skillspector-venv/bin/skillspector")
-        self.assertNotIn("unshare", review)
-        self.assertNotIn("--no-llm", review)
-        isolated = _direct_scan("/opt/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
-        self.assertNotIn("unshare", isolated)
-        self.assertIn("--no-llm", isolated)
+        from lib.skillspector import ScanError
+
+        for llm in (False, True):
+            with self.assertRaises(ScanError):
+                scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=llm)
+        with self.assertRaises(ScanError):
+            _direct_scan("/opt/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
 
     def test_locked_staging_keeps_cached_bytes_and_rejects_a_different_download(self) -> None:
         from lib.skillspector import WheelhouseError, require_locked_wheelhouse, stage_locked_wheelhouse
@@ -1136,71 +1103,32 @@ class InstalledScannerTests(unittest.TestCase):
             os.environ["WINGMAN_SKILLSPECTOR"] = self.previous
 
     def test_the_pinned_scanner_blocks_the_known_bad_sample_offline(self) -> None:
-        if not Path(self.binary).is_file():
-            from lib.skillspector import WheelhouseError
-            from tests.skillspector_ready import require_offline_wheelhouse
+        """Host directory launch is unsupported. The image proof is user 65532.
 
-            try:
-                house = require_offline_wheelhouse("child")
-            except WheelhouseError as exc:
-                self.fail(str(exc))
-            env = os.environ.copy()
-            env["WINGMAN_SKILLSPECTOR_VENV"] = "/tmp/skillspector-venv"
-            env["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(house)
-            subprocess.run(["bash", str(ROOT / "scripts" / "install_skillspector.sh")], check=True, env=env, timeout=180)
-        os.environ["WINGMAN_SKILLSPECTOR"] = self.binary
-        with tempfile.TemporaryDirectory() as tmp:
-            report = scan_text(BAD, policy_path=Path(tmp) / "skillspector.json")
-        self.assertFalse(report["llm"])
-        self.assertTrue(report["blocked"])
-        plain = "Summarize the staff meeting notes into three short bullets. Use only the notes the person already has."
-        with tempfile.TemporaryDirectory() as tmp:
-            approved = scan_text(plain, policy_path=Path(tmp) / "plain.json")
-        self.assertNotEqual(approved.get("recommendation"), "UNSCANNED", approved)
-        self.assertFalse(approved.get("blocked"), approved)
-        self.assertIsInstance(approved.get("score"), int)
-        # A short text-only injection can score in the low band (measured 20)
-        # while a HIGH finding still blocks. The directory sample below is the
-        # unambiguous critical case.
-        self.assertIsInstance(report["score"], int, report)
-        self.assertGreater(report["score"], 0)
-        self.assertIn(report["max_issue_severity"], {"HIGH", "CRITICAL"})
-        self.assertTrue(any(item["severity"] in {"HIGH", "CRITICAL"} for item in report["findings"]))
-        completed = subprocess.run(
-            scan_command(self.binary, ROOT / "tests" / "fixtures" / "skillspector-bad"),
-            capture_output=True,
-            text=True,
-            timeout=120,
-            env=build_scan_env(llm=False),
-            check=False,
-        )
-        # This directory scan is the offline gate: scan_command wraps the pinned
-        # CLI in unshare --net. Proxy variables are not a substitute for that.
-        parse_error = None
+        ``tests.test_rc8.SkillImageTests`` runs the baked binary as uid 65532.
+        This host test must not exec that CLI.
+        """
+        from lib.skillspector import ScanError
+
+        folder = Path(tempfile.mkdtemp())
+        marker = folder / "ran"
+        binary = folder / "skillspector"
+        binary.write_text(f"#!/bin/sh\necho ran > {marker}\nexit 0\n")
+        binary.chmod(0o755)
+        os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)
+        os.environ.pop("WINGMAN_SKILLSPECTOR_SOCKET", None)
         try:
-            payload = json.loads(completed.stdout)
-        except json.JSONDecodeError as exc:
-            parse_error = exc
-            payload = None
-        diagnostic = scan_diagnostic(
-            completed.returncode,
-            completed.args,
-            completed.stdout,
-            completed.stderr,
-            parse_error,
-        )
-        self.assertIn(completed.returncode, {0, 1}, diagnostic)
-        if parse_error is not None:
-            self.fail(diagnostic)
-        risk = payload["risk_assessment"]
-        self.assertGreaterEqual(risk["score"], 81)
-        self.assertEqual(risk["severity"], "CRITICAL")
-        self.assertEqual(risk["recommendation"], "DO_NOT_INSTALL")
-        self.assertFalse(payload["metadata"]["llm_requested"])
-        self.assertEqual(payload["metadata"]["skillspector_version"], "2.13.0")
-        logged = audit_fields(report)
-        self.assertNotIn("evil.example", json.dumps(logged))
-        self.assertNotIn("OPENAI_API_KEY", json.dumps(logged))
+            with unittest.mock.patch("lib.skillspector.subprocess.run", side_effect=AssertionError("local launch")):
+                report = scan_text(BAD, policy_path=folder / "policy.json", force=True)
+            with self.assertRaises(ScanError):
+                scan_command(str(binary), ROOT / "tests" / "fixtures" / "skillspector-bad")
+        finally:
+            os.environ.pop("WINGMAN_SKILLSPECTOR", None)
+        self.assertFalse(marker.exists())
+        self.assertEqual(report["recommendation"], "UNSCANNED")
+        self.assertTrue(report["blocked"])
+        self.assertIsNone(report["score"])
+        self.assertIn("not supported", report["findings"][0]["detail"])
 
 
 class AdminScanTests(unittest.TestCase):
