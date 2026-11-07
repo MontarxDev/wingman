@@ -41,7 +41,47 @@ def _activate() -> None:
     _live = True
 
 
+def _status_allows(path: str) -> bool:
+    """CapInh, CapPrm, CapEff, and CapAmb are 0, and NoNewPrivs is 1.
+
+    A missing or unreadable status file is a refusal.
+    """
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        name, sep, value = line.partition(":")
+        if sep:
+            fields[name.strip()] = value.strip()
+    for name in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
+        raw = fields.get(name)
+        if not raw:
+            return False
+        try:
+            if int(raw, 16) != 0:
+                return False
+        except ValueError:
+            return False
+    return fields.get("NoNewPrivs") == "1"
+
+
+def _credentials_allow_scan(status_path: str = "/proc/self/status") -> bool:
+    """Nonzero uid and gid, no supplementary groups, zero caps, and NNP.
+
+    The process flag and the environment are not consulted.
+    """
+    try:
+        identity_ok = os.geteuid() != 0 and os.getegid() != 0 and not os.getgroups()
+    except OSError:
+        identity_ok = False
+    return identity_ok and _status_allows(status_path)
+
+
 def _run_pinned(binary: str, root: Path) -> dict:
+    if not _live or not _credentials_allow_scan():
+        return _unscanned_directory()
     command = [binary, "scan", str(root), "--format", "json", "--no-llm"]
     completed = subprocess.run(
         command,
@@ -207,6 +247,8 @@ def serve(path: str, once: bool = False) -> None:
 
 
 def main() -> None:
+    if not _credentials_allow_scan():
+        raise SystemExit("The scanner credentials are not acceptable.")
     _activate()
     listen = os.environ.get("WINGMAN_SKILLSPECTOR_LISTEN", "/skillspector/skillspector.sock")
     serve(listen)

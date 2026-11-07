@@ -405,9 +405,36 @@ class HostScanRouteTests(unittest.TestCase):
             nested = folder / "skill"
             nested.mkdir()
             sidecar.scan_directory(str(nested))
-            self.assertTrue(marker.exists())
-            marker.unlink()
+            self.assertFalse(marker.exists())
+            self.assertFalse(sidecar._credentials_allow_scan())
+            self.assertFalse(sidecar._status_allows(str(folder / "missing-status")))
+            good = folder / "good-status"
+            good.write_text(
+                "CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\n"
+                "CapEff:\t0000000000000000\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\n"
+            )
+            self.assertTrue(sidecar._status_allows(str(good)))
+            bad = folder / "bad-status"
+            bad.write_text(good.read_text().replace("CapEff:\t0000000000000000", "CapEff:\t0000000000000001"))
+            self.assertFalse(sidecar._status_allows(str(bad)))
             os.environ.pop("WINGMAN_SKILLSPECTOR_SCAN_ROOT", None)
+            launched = subprocess.run(
+                [sys.executable, str(ROOT / "compose" / "skillspector_sidecar.py")],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                env={
+                    "PATH": os.environ.get("PATH", ""),
+                    "WINGMAN_SKILLSPECTOR": str(binary),
+                    "WINGMAN_SKILLSPECTOR_SCAN_ROOT": str(folder),
+                    "WINGMAN_SKILLSPECTOR_LISTEN": str(folder / "skillspector.sock"),
+                    "WINGMAN_SKILLSPECTOR_ISOLATED": "1",
+                },
+                check=False,
+            )
+            self.assertNotEqual(launched.returncode, 0)
+            self.assertIn("not acceptable", launched.stderr)
+            self.assertFalse(marker.exists())
             with self.assertRaises(ScanError):
                 scanner.scan_command(str(binary), folder, llm=True)
             received = []

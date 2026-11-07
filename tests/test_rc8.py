@@ -728,6 +728,144 @@ class SkillImageTests(unittest.TestCase):
         finally:
             subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
+    def test_the_image_scans_the_canonical_bad_directory_as_uid_65532(self) -> None:
+        """Production image, offline, uid 65532, readonly canonical fixture.
+
+        The host unshare path stays refused. This is the directory verdict.
+        The fixture is mounted read-only and is not executed.
+        """
+        docker = _docker()
+        _require(self, docker is not None, "docker is required")
+        from lib.skillspector import WheelhouseError
+        from tests.skillspector_ready import require_offline_wheelhouse
+
+        try:
+            require_offline_wheelhouse("docker-context")
+        except WheelhouseError as exc:
+            self.fail(str(exc))
+        tag = f"wingman-skillspector:dir-{os.getpid()}"
+        volume = f"wingman-dir-sock-{os.getpid()}"
+        sidecar = f"wingman-dir-scan-{os.getpid()}"
+        client = f"wingman-dir-client-{os.getpid()}"
+        fixture = ROOT / "tests" / "fixtures" / "skillspector-bad"
+        built = subprocess.run(
+            docker + ["build", "-f", str(ROOT / "compose" / "skillspector.Dockerfile"), "-t", tag, str(ROOT)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=600,
+        )
+        self.assertEqual(built.returncode, 0, built.stderr[-800:])
+        started = subprocess.run(
+            docker
+            + [
+                "run",
+                "-d",
+                "--name",
+                sidecar,
+                "--network",
+                "none",
+                "--read-only",
+                "--security-opt",
+                "no-new-privileges:true",
+                "--cap-drop",
+                "ALL",
+                "--cap-add",
+                "CHOWN",
+                "--cap-add",
+                "SETUID",
+                "--cap-add",
+                "SETGID",
+                "--tmpfs",
+                "/tmp:uid=65532,gid=65532,mode=0700",
+                "-v",
+                f"{volume}:/skillspector",
+                "-v",
+                f"{fixture}:/scan/skillspector-bad:ro",
+                "-e",
+                "HOME=/tmp",
+                "-e",
+                "WINGMAN_SKILLSPECTOR=/opt/skillspector-venv/bin/skillspector",
+                "-e",
+                "WINGMAN_SKILLSPECTOR_SCAN_ROOT=/scan",
+                "-e",
+                "WINGMAN_SKILLSPECTOR_LISTEN=/skillspector/skillspector.sock",
+                tag,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(started.returncode, 0, started.stderr[-400:])
+        self.assertIn(":ro", " ".join(started.args))
+        self.assertNotIn("steal.py", " ".join(str(part) for part in started.args))
+        script = r"""
+import json, os, socket, time
+deadline = time.time() + 60
+while time.time() < deadline and not os.path.exists("/skillspector/skillspector.sock"):
+    time.sleep(0.2)
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.settimeout(120)
+sock.connect("/skillspector/skillspector.sock")
+sock.sendall((json.dumps({"text": "directory", "kind": "skill", "llm": False, "directory": "/scan/skillspector-bad"}) + "\n").encode())
+sock.shutdown(socket.SHUT_WR)
+data = b""
+while b"\n" not in data:
+    chunk = sock.recv(65536)
+    if not chunk:
+        break
+    data += chunk
+print(data.decode())
+"""
+        try:
+            completed = subprocess.run(
+                docker
+                + [
+                    "run",
+                    "--rm",
+                    "--name",
+                    client,
+                    "--network",
+                    "none",
+                    "--read-only",
+                    "--security-opt",
+                    "no-new-privileges:true",
+                    "--cap-drop",
+                    "ALL",
+                    "--group-add",
+                    "65532",
+                    "--tmpfs",
+                    "/tmp",
+                    "-v",
+                    f"{volume}:/skillspector",
+                    "-e",
+                    "HOME=/tmp",
+                    PYTHON_IMAGE,
+                    "python",
+                    "-c",
+                    script,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=180,
+            )
+            if completed.returncode != 0:
+                logs = subprocess.run(docker + ["logs", sidecar], capture_output=True, text=True, check=False)
+                self.fail(completed.stderr[-800:] + "\n" + logs.stdout[-800:] + "\n" + logs.stderr[-800:])
+            payload = json.loads(completed.stdout.strip().splitlines()[-1])
+            directory = payload["directory"]
+            self.assertGreaterEqual(int(directory["score"]), 81)
+            self.assertEqual(directory["severity"], "CRITICAL")
+            self.assertEqual(directory["recommendation"], "DO_NOT_INSTALL")
+            self.assertFalse(directory["llm"])
+            self.assertEqual(directory["version"], "2.13.0")
+            self.assertNotEqual(directory["recommendation"], "UNSCANNED")
+        finally:
+            subprocess.run(docker + ["rm", "-f", sidecar, client], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run(docker + ["volume", "rm", "-f", volume], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
 
 if __name__ == "__main__":
     unittest.main()
