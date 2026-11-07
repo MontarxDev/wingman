@@ -680,7 +680,7 @@ class RestoreChatTests(unittest.TestCase):
 
 
 class SkillImageTests(unittest.TestCase):
-    def test_a_host_shebang_is_missing_and_the_image_venv_runs_offline(self) -> None:
+    def test_a_host_shebang_is_missing_and_the_image_metadata_records_the_pin(self) -> None:
         docker = _docker()
         _require(self, docker is not None, "docker is required")
         folder = Path(tempfile.mkdtemp())
@@ -716,8 +716,8 @@ class SkillImageTests(unittest.TestCase):
         )
         self.assertEqual(built.returncode, 0, built.stderr[-800:])
         try:
-            # The canonical directory scan already runs the CLI through the
-            # production entrypoint. This read is the installed package only.
+            # The directory scan is the CLI proof. This reads one METADATA file.
+            pin = json.loads((ROOT / "supply" / "skillspector.pin").read_text())
             recorded = subprocess.run(
                 docker
                 + [
@@ -731,15 +731,25 @@ class SkillImageTests(unittest.TestCase):
                     "-c",
                     "from pathlib import Path\n"
                     "metas = list(Path('/opt/skillspector-venv/lib').glob('python*/site-packages/skillspector-*.dist-info/METADATA'))\n"
-                    "assert len(metas) == 1\n"
-                    "print(metas[0].read_text())\n",
+                    "if len(metas) != 1:\n"
+                    "    raise SystemExit('metadata-count=%s' % len(metas))\n"
+                    "version = ''\n"
+                    "for line in metas[0].read_text(encoding='utf-8').splitlines():\n"
+                    "    if line.startswith('Version:'):\n"
+                    "        version = line.split(':', 1)[1].strip()\n"
+                    "        break\n"
+                    "if not version:\n"
+                    "    raise SystemExit('metadata-version-missing')\n"
+                    "print(version)\n",
                 ],
                 capture_output=True,
                 text=True,
                 check=False,
             )
             self.assertEqual(recorded.returncode, 0, recorded.stderr[-800:])
-            self.assertIn("\nVersion: 2.13.0\n", "\n" + recorded.stdout + "\n")
+            self.assertEqual(recorded.stdout.strip(), pin["version"])
+            self.assertEqual(pin["version"], "2.13.0")
+            self.assertNotIn("--version", recorded.args)
             self.assertNotIn("/opt/skillspector-venv/bin/skillspector", recorded.args)
         finally:
             subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
