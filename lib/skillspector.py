@@ -45,6 +45,50 @@ class ScanError(Exception):
     pass
 
 
+class WheelhouseError(ScanError):
+    """The staged wheels are not the locked set. Nothing is downloaded."""
+
+
+def require_locked_wheelhouse(directory: Path, lock: dict) -> None:
+    """Accept only the locked wheel files, each with its recorded sha256.
+
+    pip is the venv bootstrap and is not a wheel in this set. Extra archives
+    are refused so pip cannot select an unverified file. This function does
+    not open a network connection.
+    """
+    wheels = lock.get("wheels") if isinstance(lock, dict) else None
+    if not isinstance(wheels, list) or not wheels:
+        raise WheelhouseError("The SkillSpector lock has no wheels.")
+    expected: dict[str, str] = {}
+    for item in wheels:
+        if not isinstance(item, dict):
+            raise WheelhouseError("The SkillSpector lock has an incomplete entry.")
+        filename = str(item.get("filename") or "")
+        digest = str(item.get("sha256") or "")
+        if item.get("name") == "pip" or filename.startswith("pip-"):
+            raise WheelhouseError("pip is created by the venv and is not a locked wheel.")
+        if not filename or len(digest) != 64 or "/" in filename or filename.startswith("."):
+            raise WheelhouseError("The SkillSpector lock has an incomplete entry.")
+        expected[filename] = digest
+    if not directory.is_dir():
+        raise WheelhouseError("The SkillSpector wheelhouse is missing.")
+    present: dict[str, Path] = {}
+    for path in directory.iterdir():
+        name = path.name.lower()
+        if path.is_file() and (name.endswith(".whl") or name.endswith(".tar.gz") or name.endswith(".zip")):
+            present[path.name] = path
+    missing = sorted(set(expected) - set(present))
+    extra = sorted(set(present) - set(expected))
+    if missing or extra:
+        raise WheelhouseError(
+            f"The wheelhouse is not the locked set. missing={len(missing)} extra={len(extra)}."
+        )
+    for filename, digest in expected.items():
+        actual = hashlib.sha256(present[filename].read_bytes()).hexdigest()
+        if actual != digest:
+            raise WheelhouseError("A locked wheel hash does not match: " + filename)
+
+
 def sample_runner(text: str, *, kind: str = "skill", llm: bool = False) -> dict:
     """A stand-in used by unit tests. The known-bad phrase maps to a high finding."""
     pin = read_pin()

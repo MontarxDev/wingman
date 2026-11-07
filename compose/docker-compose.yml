@@ -346,6 +346,7 @@ services:
         PYTHON_IMAGE: ${PYTHON_IMAGE}
     network_mode: "none"
     restart: unless-stopped
+    user: "65532:65532"
     environment:
       PYTHONPATH: /opt/wingman
       PYTHONDONTWRITEBYTECODE: "1"
@@ -353,11 +354,13 @@ services:
       WINGMAN_SKILLSPECTOR_ISOLATED: "1"
       WINGMAN_SKILLSPECTOR: /opt/skillspector-venv/bin/skillspector
       WINGMAN_SKILLSPECTOR_LISTEN: /skillspector/skillspector.sock
+      WINGMAN_SKILLSPECTOR_UID: "65532"
+      WINGMAN_SKILLSPECTOR_GID: "65532"
     volumes:
       - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
       - skillspector:/skillspector
     tmpfs:
-      - /tmp
+      - /tmp:uid=65532,gid=65532,mode=0700
     command: ["python", "-u", "/opt/wingman/compose/skillspector_sidecar.py"]
     mem_limit: 512m
     pids_limit: 64

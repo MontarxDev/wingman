@@ -1,11 +1,14 @@
 """SkillSpector gates skills and connectors before approval."""
 
+import hashlib
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -23,6 +26,7 @@ from lib.skillspector import (
     build_scan_env,
     merge_review,
     policy_path_for,
+    _direct_scan,
     read_pin,
     sample_runner,
     scan_command,
@@ -392,6 +396,165 @@ class HostScanRouteTests(unittest.TestCase):
         self.assertEqual(pinned["sha256"], pin["sha256"])
         self.assertEqual(pinned["filename"], pin["wheel"])
 
+    def test_missing_extra_and_tampered_wheels_are_refused_without_network(self) -> None:
+        from lib.skillspector import WheelhouseError, require_locked_wheelhouse
+
+        def bomb(*_args, **_kwargs):
+            raise AssertionError("network")
+
+        one = b"wheel-one"
+        two = b"wheel-two"
+        lock = {
+            "wheels": [
+                {"name": "alpha", "filename": "alpha-1-py3-none-any.whl", "sha256": hashlib.sha256(one).hexdigest()},
+                {"name": "beta", "filename": "beta-1-py3-none-any.whl", "sha256": hashlib.sha256(two).hexdigest()},
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            house = Path(tmp)
+            (house / "alpha-1-py3-none-any.whl").write_bytes(one)
+            with unittest.mock.patch("urllib.request.urlopen", bomb):
+                with self.assertRaises(WheelhouseError) as missing:
+                    require_locked_wheelhouse(house, lock)
+                self.assertIn("missing=1", str(missing.exception))
+                (house / "beta-1-py3-none-any.whl").write_bytes(two)
+                (house / "extra-1-py3-none-any.whl").write_bytes(b"extra")
+                with self.assertRaises(WheelhouseError) as extra:
+                    require_locked_wheelhouse(house, lock)
+                self.assertIn("extra=1", str(extra.exception))
+                (house / "extra-1-py3-none-any.whl").unlink()
+                (house / "beta-1-py3-none-any.whl").write_bytes(b"tampered")
+                with self.assertRaises(WheelhouseError) as tampered:
+                    require_locked_wheelhouse(house, lock)
+                self.assertIn("does not match", str(tampered.exception))
+                (house / "beta-1-py3-none-any.whl").write_bytes(two)
+                require_locked_wheelhouse(house, lock)
+
+    def test_offline_install_rejects_an_incomplete_wheelhouse_before_pip(self) -> None:
+        venv = Path(tempfile.mkdtemp()) / "venv"
+        house = Path(tempfile.mkdtemp())
+        env = os.environ.copy()
+        env["WINGMAN_SKILLSPECTOR_VENV"] = str(venv)
+        env["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(house)
+        completed = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "install_skillspector.sh")],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env=env,
+            check=False,
+        )
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("missing=", completed.stderr)
+        self.assertNotIn("urlopen", (ROOT / "scripts" / "install_skillspector.sh").read_text())
+        self.assertFalse(venv.exists())
+        prepare = (ROOT / "scripts" / "prepare_skillspector_wheelhouse.sh").read_text()
+        self.assertIn("urlopen", prepare)
+        self.assertNotIn("prepare_skillspector_wheelhouse.sh", (ROOT / "compose" / "skillspector.Dockerfile").read_text())
+
+    def test_runtime_is_nonroot_and_the_socket_volume_is_narrow(self) -> None:
+        dockerfile = (ROOT / "compose" / "skillspector.Dockerfile").read_text()
+        self.assertIn("USER 65532:65532", dockerfile)
+        self.assertIn("useradd --system --uid 65532 --gid 65532", dockerfile)
+        self.assertIn("chown 65532:65532 /skillspector", dockerfile)
+        for line in dockerfile.splitlines():
+            if "chmod" in line:
+                self.assertIn("/skillspector", line)
+                self.assertNotIn("/opt/wingman", line)
+        self.assertIn("apt-get", dockerfile)
+        self.assertIn("online bootstrap", dockerfile)
+        compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+        service = compose.split("  skillspector:\n", 2)[2].split("\n  ingest:\n", 1)[0]
+        self.assertIn("<<: *lockdown", service)
+        self.assertIn('user: "65532:65532"', service)
+        self.assertIn("network_mode: \"none\"", service)
+        self.assertIn("cap_drop:", compose.split("x-lockdown:", 1)[1].split("services:", 1)[0])
+        self.assertIn("- ALL", compose.split("x-lockdown:", 1)[1].split("services:", 1)[0])
+        self.assertIn("no-new-privileges:true", compose.split("x-lockdown:", 1)[1].split("services:", 1)[0])
+        self.assertIn("read_only: true", compose.split("x-lockdown:", 1)[1].split("services:", 1)[0])
+        self.assertIn("/opt/wingman:ro", service)
+        self.assertIn("/tmp:uid=65532,gid=65532,mode=0700", service)
+        self.assertNotIn("docker.sock", service)
+        self.assertNotIn("seccomp:unconfined", service)
+        self.assertNotIn("seccomp=unconfined", service)
+
+    def test_host_llm_review_is_a_separate_direct_command_and_is_not_executed(self) -> None:
+        # A static host scan is one unshare --net attempt. llm=True is not that
+        # path: scan_command returns the CLI without unshare and without --no-llm.
+        # This test does not run it, and the sidecar does not use it.
+        static = scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
+        self.assertEqual(static[0], "unshare")
+        self.assertIn("--net", static)
+        self.assertIn("--no-llm", static)
+        review = scan_command("/opt/wingman/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=True)
+        self.assertEqual(review[0], "/opt/wingman/skillspector-venv/bin/skillspector")
+        self.assertNotIn("unshare", review)
+        self.assertNotIn("--no-llm", review)
+        isolated = _direct_scan("/opt/skillspector-venv/bin/skillspector", Path("/tmp/skill"), llm=False)
+        self.assertNotIn("unshare", isolated)
+        self.assertIn("--no-llm", isolated)
+
+
+class SidecarBoundTests(unittest.TestCase):
+    def test_a_stalled_or_oversize_socket_is_closed_without_a_scan(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("skillspector_sidecar", ROOT / "compose" / "skillspector_sidecar.py")
+        sidecar = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sidecar)
+
+        previous = os.environ.copy()
+        calls = []
+
+        def refuse(request):
+            calls.append(request)
+            raise AssertionError("scan")
+
+        folder = Path(tempfile.mkdtemp())
+        os.environ["WINGMAN_SKILLSPECTOR_IO_TIMEOUT"] = "0.3"
+        os.environ["WINGMAN_SKILLSPECTOR_REQUEST_LIMIT"] = "64"
+        os.environ["WINGMAN_SKILLSPECTOR_UID"] = str(os.getuid())
+        os.environ["WINGMAN_SKILLSPECTOR_GID"] = str(os.getgid())
+        try:
+            with unittest.mock.patch.object(sidecar, "handle", refuse):
+                stalled = folder / "stalled.sock"
+                thread = threading.Thread(target=sidecar.serve, args=(str(stalled),), kwargs={"once": True}, daemon=True)
+                thread.start()
+                for _ in range(50):
+                    if stalled.exists():
+                        break
+                    time.sleep(0.02)
+                client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                client.connect(str(stalled))
+                thread.join(2)
+                client.close()
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(calls, [])
+                mode = stat.S_IMODE(stalled.stat().st_mode)
+                self.assertEqual(mode, 0o660)
+                self.assertEqual(stalled.stat().st_uid, os.getuid())
+
+                oversized = folder / "oversize.sock"
+                thread = threading.Thread(target=sidecar.serve, args=(str(oversized),), kwargs={"once": True}, daemon=True)
+                thread.start()
+                for _ in range(50):
+                    if oversized.exists():
+                        break
+                    time.sleep(0.02)
+                client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                client.connect(str(oversized))
+                client.sendall(b"x" * 200)
+                client.settimeout(2)
+                reply = client.recv(400)
+                client.close()
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(calls, [])
+                self.assertIn(b"UNSCANNED", reply)
+        finally:
+            os.environ.clear()
+            os.environ.update(previous)
+
 
 class ScanDiagnosticTests(unittest.TestCase):
     def test_failure_text_keeps_structure_and_hides_secret_path_and_finding(self) -> None:
@@ -649,7 +812,9 @@ class WheelStageTests(unittest.TestCase):
             stage_skillspector_wheel(folder, opener=bad)
         self.assertIn("hash does not match", str(caught.exception))
         dockerfile = (ROOT / "compose" / "skillspector.Dockerfile").read_text()
-        self.assertIn("COPY supply/wheels/ /tmp/", dockerfile)
+        self.assertIn("COPY supply/wheels/ /opt/wingman/wheelhouse/", dockerfile)
+        self.assertIn("USER 65532:65532", dockerfile)
+        self.assertIn("skillspector.lock.json", dockerfile)
         setup = (ROOT / "lib" / "setup.py").read_text()
         self.assertIn("stage_skillspector_wheel", setup)
         self.assertIn('progress="plain"', setup)

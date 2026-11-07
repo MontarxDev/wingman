@@ -68,40 +68,103 @@ def handle(request: dict) -> dict:
     return report
 
 
-def serve(path: str) -> None:
+def _io_timeout() -> float:
+    return float(os.environ.get("WINGMAN_SKILLSPECTOR_IO_TIMEOUT", "15"))
+
+
+def _request_limit() -> int:
+    return int(os.environ.get("WINGMAN_SKILLSPECTOR_REQUEST_LIMIT", "262144"))
+
+
+def _unscanned_bytes() -> bytes:
+    report = {
+        "score": None,
+        "severity": "CRITICAL",
+        "recommendation": "UNSCANNED",
+        "blocked": True,
+        "findings": [],
+    }
+    return (json.dumps(report) + "\n").encode()
+
+
+def own_socket(path: Path) -> None:
+    """The socket is owned by the non-root scanner user, mode 0660."""
+    uid = int(os.environ.get("WINGMAN_SKILLSPECTOR_UID", "65532"))
+    gid = int(os.environ.get("WINGMAN_SKILLSPECTOR_GID", "65532"))
+    os.chown(path, uid, gid)
+    os.chmod(path, 0o660)
+
+
+def read_request(conn: socket.socket) -> bytes | None:
+    """Read one JSON line. A stall or an oversized body is rejected."""
+    limit = _request_limit()
+    conn.settimeout(_io_timeout())
+    data = b""
+    while b"\n" not in data:
+        if len(data) >= limit:
+            return None
+        try:
+            chunk = conn.recv(min(65536, limit - len(data) + 1))
+        except socket.timeout:
+            return None
+        if not chunk:
+            return None
+        data += chunk
+        if len(data) > limit or (b"\n" not in data and len(data) >= limit):
+            return None
+    line, _, _rest = data.partition(b"\n")
+    if len(line) > limit:
+        return None
+    return line
+
+
+def send_report(conn: socket.socket, payload: bytes) -> None:
+    conn.settimeout(_io_timeout())
+    conn.sendall(payload)
+
+
+def serve(path: str, once: bool = False) -> None:
     sock_path = Path(path)
     sock_path.parent.mkdir(parents=True, exist_ok=True)
     if sock_path.exists() or sock_path.is_symlink():
         sock_path.unlink()
+    try:
+        os.chmod(sock_path.parent, 0o750)
+    except OSError:
+        pass
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    server.bind(str(sock_path))
-    os.chmod(sock_path, 0o660)
-    server.listen(4)
-    while True:
-        conn, _addr = server.accept()
-        with conn:
-            data = b""
-            while b"\n" not in data and len(data) < 1_000_000:
-                chunk = conn.recv(65536)
-                if not chunk:
-                    break
-                data += chunk
-            if not data.strip():
-                continue
-            try:
-                request = json.loads(data.decode())
-                if not isinstance(request, dict):
-                    raise ValueError("scan request")
-                report = handle(request)
-            except Exception:
-                report = {
-                    "score": None,
-                    "severity": "CRITICAL",
-                    "recommendation": "UNSCANNED",
-                    "blocked": True,
-                    "findings": [],
-                }
-            conn.sendall((json.dumps(report) + "\n").encode())
+    try:
+        server.bind(str(sock_path))
+        own_socket(sock_path)
+        server.listen(4)
+        while True:
+            conn, _addr = server.accept()
+            with conn:
+                try:
+                    line = read_request(conn)
+                    if not line or not line.strip():
+                        send_report(conn, _unscanned_bytes())
+                    else:
+                        try:
+                            request = json.loads(line.decode())
+                            if not isinstance(request, dict):
+                                raise ValueError("scan request")
+                            report = handle(request)
+                        except Exception:
+                            report = {
+                                "score": None,
+                                "severity": "CRITICAL",
+                                "recommendation": "UNSCANNED",
+                                "blocked": True,
+                                "findings": [],
+                            }
+                        send_report(conn, (json.dumps(report) + "\n").encode())
+                except (socket.timeout, OSError):
+                    pass
+            if once:
+                break
+    finally:
+        server.close()
 
 
 def main() -> None:
