@@ -102,20 +102,61 @@ def _credentials_allow_scan(status_path: str = "/proc/self/status") -> bool:
     return _ids_allow(*ids) and _status_allows(status_path)
 
 
-def _child_credential_line(pid: int) -> str:
-    """Non-secret ids of the scanner process itself, read from its proc entry."""
-    keys = ("Uid", "Gid", "Groups", "CapInh", "CapPrm", "CapEff", "CapAmb", "NoNewPrivs")
+def _starttime(stat: str) -> str | None:
+    end = stat.rfind(")")
+    if end < 0:
+        return None
+    fields = stat[end + 2 :].split()
+    if len(fields) <= 19:
+        return None
+    return fields[19]
+
+
+def _proc_identity(pid: int) -> dict | None:
+    """Interpreter, argv, start time, and credential fields for one live pid."""
     try:
-        text = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
-        exe = Path(os.readlink(f"/proc/{pid}/exe")).name
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        argv = [part.decode("utf-8", "replace") for part in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if part]
+        exe = os.readlink(f"/proc/{pid}/exe")
+        status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
     except OSError:
-        return "scanner-cred unreadable"
+        return None
+    start = _starttime(stat)
+    if start is None or not argv or not exe:
+        return None
+    return {"start": start, "exe": exe, "argv": argv, "status": status}
+
+
+def _same_process(first: dict, second: dict) -> bool:
+    return first["start"] == second["start"] and first["exe"] == second["exe"] and first["argv"] == second["argv"]
+
+
+def _observe_launch(pid: int, expected: list[str]) -> str:
+    """Two reads of one live process. A shebang exe is the interpreter, not the script.
+
+    The cmdline must be the expected launcher argv, optionally preceded by that
+    interpreter. An exit or a different start time is unestablished.
+    """
+    first = _proc_identity(pid)
+    second = _proc_identity(pid)
+    if first is None or second is None or not _same_process(first, second):
+        return "scanner-cred unestablished"
+    argv = first["argv"]
+    if argv != expected and argv[1:] != expected:
+        return "scanner-cred unestablished"
+    keys = ("Uid", "Gid", "Groups", "CapInh", "CapPrm", "CapEff", "CapAmb", "NoNewPrivs")
     fields: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in first["status"].splitlines():
         name, sep, value = line.partition(":")
         if sep and name.strip() in keys:
             fields[name.strip()] = ",".join(value.split())
-    parts = [f"exe={exe}"]
+    interpreter = Path(first["exe"]).name
+    parts = [
+        f"pid={pid}",
+        f"start={first['start']}",
+        f"interpreter={interpreter}",
+        "argv=" + "|".join(argv),
+    ]
     for name in keys:
         parts.append(f"{name}={fields.get(name, 'missing')}")
     return "scanner-cred " + " ".join(parts)
@@ -132,7 +173,7 @@ def _run_pinned(binary: str, root: Path) -> dict:
         text=True,
         env=build_scan_env(llm=False),
     )
-    sys.stderr.write(_child_credential_line(proc.pid) + "\n")
+    sys.stderr.write(_observe_launch(proc.pid, command) + "\n")
     sys.stderr.flush()
     try:
         stdout, stderr = proc.communicate(timeout=120)

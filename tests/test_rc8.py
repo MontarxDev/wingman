@@ -32,6 +32,15 @@ from tests.test_rc7 import NOW, PYTHON_IMAGE, REPLY, _docker, _pg_env, _require
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def persist_image_evidence(name: str, payload: dict) -> Path:
+    """Keep a sanitized image record after containers and images are removed."""
+    directory = Path(os.environ.get("WINGMAN_EVIDENCE_DIR", "/opt/cursor/artifacts"))
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+    return path
+
+
 class PolicyTests(unittest.TestCase):
     def test_chat_csp_is_scoped_and_admin_stays_strict(self) -> None:
         text = render_caddy({})
@@ -724,9 +733,9 @@ class SkillImageTests(unittest.TestCase):
         image_id = image.stdout.strip()
         self.assertEqual(image.returncode, 0, image.stderr[-400:])
         self.assertTrue(image_id.startswith("sha256:"), image_id)
+        pin = json.loads((ROOT / "supply" / "skillspector.pin").read_text())
         try:
             # The directory scan is the CLI proof. This reads one METADATA file.
-            pin = json.loads((ROOT / "supply" / "skillspector.pin").read_text())
             recorded = subprocess.run(
                 docker
                 + [
@@ -760,6 +769,16 @@ class SkillImageTests(unittest.TestCase):
             self.assertEqual(pin["version"], "2.13.0")
             self.assertNotIn("--version", recorded.args)
             self.assertNotIn("/opt/skillspector-venv/bin/skillspector", recorded.args)
+            persist_image_evidence(
+                "wingman-skillspector-metadata.json",
+                {"image_id": image_id, "distributions": 1, "metadata_version": recorded.stdout.strip(), "outcome": "success"},
+            )
+        except Exception as exc:
+            persist_image_evidence(
+                "wingman-skillspector-metadata.json",
+                {"image_id": image_id, "outcome": "failure", "error": type(exc).__name__},
+            )
+            raise
         finally:
             subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
@@ -896,13 +915,54 @@ print(data.decode())
             )
             logs = subprocess.run(docker + ["logs", sidecar], capture_output=True, text=True, check=False)
             evidence = "\n".join((image_id, completed.stdout, completed.stderr, logs.stdout, logs.stderr))
+            directory = {}
+            fields = {}
+            outcome = "failure"
+            try:
+                if completed.returncode == 0 and completed.stdout.strip():
+                    payload = json.loads(completed.stdout.strip().splitlines()[-1])
+                    directory = payload.get("directory") or {}
+                    creds = [
+                        line
+                        for line in evidence.splitlines()
+                        if line.startswith("scanner-cred ") and "/scan/skillspector-bad" in line and "unestablished" not in line
+                    ]
+                    if len(creds) == 1:
+                        fields = dict(part.split("=", 1) for part in creds[0].split() if "=" in part)
+                        outcome = "success"
+            except (json.JSONDecodeError, IndexError, ValueError):
+                outcome = "failure"
+            record = {
+                "image_id": image_id,
+                "outcome": outcome,
+                "pid": fields.get("pid", ""),
+                "start": fields.get("start", ""),
+                "interpreter": fields.get("interpreter", ""),
+                "argv": fields.get("argv", ""),
+                "uid": fields.get("Uid", ""),
+                "gid": fields.get("Gid", ""),
+                "groups": fields.get("Groups", ""),
+                "cap_inh": fields.get("CapInh", ""),
+                "cap_prm": fields.get("CapPrm", ""),
+                "cap_eff": fields.get("CapEff", ""),
+                "cap_amb": fields.get("CapAmb", ""),
+                "nnp": fields.get("NoNewPrivs", ""),
+                "score": directory.get("score"),
+                "severity": directory.get("severity", ""),
+                "recommendation": directory.get("recommendation", ""),
+                "version": directory.get("version", ""),
+                "llm": directory.get("llm"),
+            }
+            persist_image_evidence("wingman-skillspector-directory.json", record)
             if completed.returncode != 0:
                 self.fail(evidence)
-            payload = json.loads(completed.stdout.strip().splitlines()[-1])
-            directory = payload["directory"]
-            cred = next((line for line in evidence.splitlines() if line.startswith("scanner-cred ")), "")
-            self.assertTrue(cred.startswith("scanner-cred exe=skillspector "), evidence)
-            fields = dict(part.split("=", 1) for part in cred.split()[1:] if "=" in part)
+            self.assertEqual(outcome, "success", evidence)
+            self.assertNotEqual(fields.get("interpreter"), "skillspector", evidence)
+            self.assertIn("/opt/skillspector-venv/bin/skillspector", fields.get("argv", ""), evidence)
+            self.assertIn("/scan/skillspector-bad", fields.get("argv", ""), evidence)
+            self.assertIn("--no-llm", fields.get("argv", ""), evidence)
+            self.assertTrue(fields.get("pid", "").isdigit(), evidence)
+            self.assertTrue(fields.get("start", "").isdigit(), evidence)
             for name in ("Uid", "Gid"):
                 numbers = [int(item) for item in fields[name].split(",") if item]
                 self.assertEqual(len(numbers), 4, evidence)
