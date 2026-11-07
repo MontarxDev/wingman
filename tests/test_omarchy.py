@@ -69,16 +69,16 @@ class TtyTests(unittest.TestCase):
         from lib import cli
 
         fake = mock.Mock()
-        state = Path(tempfile.mkdtemp())
-        with mock.patch.object(cli, "_tty", return_value=fake), mock.patch(
-            "lib.models.detect_hardware",
-            return_value=Hardware(ram_gb=8, cpu_cores=4, disk_free_gb=40, gpus=()),
-        ), mock.patch("lib.tui.build_installer", return_value=object()), mock.patch(
-            "lib.tui.run_installer", side_effect=RawTerminalError("errno 5")
-        ), mock.patch.object(cli, "prompt_answers", return_value={"fallback": True}) as prompts, mock.patch.object(
-            cli.setup, "STATE", state
-        ):
-            self.assertEqual(cli._run_tui(), {"fallback": True})
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(cli, "_tty", return_value=fake), mock.patch(
+                "lib.models.detect_hardware",
+                return_value=Hardware(ram_gb=8, cpu_cores=4, disk_free_gb=40, gpus=()),
+            ), mock.patch("lib.tui.build_installer", return_value=object()), mock.patch(
+                "lib.tui.run_installer", side_effect=RawTerminalError("errno 5")
+            ), mock.patch.object(cli, "prompt_answers", return_value={"fallback": True}) as prompts, mock.patch.object(
+                cli.setup, "STATE", Path(tmp)
+            ):
+                self.assertEqual(cli._run_tui(), {"fallback": True})
         prompts.assert_called_once()
         fake.write.assert_called()
 

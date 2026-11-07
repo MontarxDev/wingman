@@ -113,19 +113,19 @@ To remove the package without deleting those volumes: `sudo wingman uninstall --
 
 ## Automated checks
 
-Deterministic tests do not install packages and do not read `/etc/wingman`. They need Python 3 and Node.js on `PATH` (`tests/wizard_screens.mjs` walks the wizard). `python-docx` and `openpyxl` are optional; those tests skip when the importer is missing.
+This named list is a spot check, not the full suite. It does not install packages and does not read `/etc/wingman`. Python 3 is required. The wizard walk needs Node.js on `PATH` (`tests/wizard_screens.mjs`) and fails if Node is missing. `python-docx` and `openpyxl` are optional for other tests; those tests skip when the importer is missing. `-t` is a `discover` option and is not used here.
 
 ```bash
-python3 -u -m unittest -v -t . \
+python3 -u -m unittest -v \
   tests.test_components tests.test_design_review tests.test_egress_proxy.SpliceTests \
   tests.test_omarchy.TtyTests tests.test_rc5.IptablesAndHashTests
 ```
 
-The full discovery also runs installers and container checks. It needs the same Node.js prerequisite. These stay skipped until the machine provides them: `python-docx`, `openpyxl`, a running Docker daemon (including the Arch image smoke), `WINGMAN_TEST_DATABASE` for Postgres, `WINGMAN_BROWSER=1` for Chromium, and `WINGMAN_SANDBOX=1` for gVisor. Do not export `TF_LLM_API_KEY`, `DREAMCATCHER_GROK_API_KEY`, or `XAI` keys.
+Full discovery is a different command. It also runs installers and container checks, and it needs the same Node.js prerequisite. These stay skipped until the machine provides them: `python-docx`, `openpyxl`, a running Docker daemon (including the Arch image smoke), `WINGMAN_TEST_DATABASE` for Postgres, `WINGMAN_BROWSER=1` for Chromium, and `WINGMAN_SANDBOX=1` for gVisor. Do not export `TF_LLM_API_KEY`, `DREAMCATCHER_GROK_API_KEY`, or `XAI` keys.
 
 ```bash
 timeout 400 env -u TF_LLM_API_KEY -u DREAMCATCHER_GROK_API_KEY -u XAI -u XAI_API_KEY \
   python3 -u -m unittest discover -v -s tests -t . -p 'test_*.py'
 ```
 
-The known-bad SkillSpector directory scan stays a required integration gate. It runs the pinned CLI inside `unshare --net`. `--no-llm` and `PIP_NO_INDEX` do not prove the scanner is offline. The pinned wheel is `supply/skillspector.pin` (`skillspector-2.13.0-py3-none-any.whl`, sha256 `41e097b4127c0aa0732ad31cc909f8aee0b907d97816c866a55b8e782a6ca6dc`). The directory scan's stdout contract is not yet verified against that CLI.
+The known-bad SkillSpector directory scan stays a required integration gate. It is blocked until a separately approved run against the prestaged pinned wheel. It runs that CLI inside `unshare --net`. `--no-llm` and `PIP_NO_INDEX` do not prove the scanner is offline, and there is no network fallback. The pin is `supply/skillspector.pin` (`skillspector-2.13.0-py3-none-any.whl`, sha256 `41e097b4127c0aa0732ad31cc909f8aee0b907d97816c866a55b8e782a6ca6dc`). The directory scan's stdout contract is not yet verified against that CLI.
