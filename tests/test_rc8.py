@@ -83,16 +83,30 @@ class ImageRun:
         return json.loads((directory / self.name).read_text(encoding="utf-8"))
 
 
+def raise_if_cleanup_failed(commands: list[list[str]]) -> None:
+    """Run every cleanup command. A nonzero status is a failure, not a success."""
+    failed = False
+    for command in commands:
+        completed = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        if completed.returncode != 0:
+            failed = True
+    if failed:
+        raise RuntimeError("cleanup")
+
+
 def drive_image_run(name: str, body, cleanup) -> ImageRun:
     """Start an in-progress record, run the body, then cleanup, then success.
 
     A failure keeps the stage name only. Cleanup still runs. Success is not
-    written if the body or the cleanup raised.
+    written if the body or the cleanup raised. A missing prerequisite is a skip.
     """
     run = ImageRun(name)
     error = None
+    skipped = None
     try:
         body(run)
+    except unittest.SkipTest as exc:
+        skipped = exc
     except Exception as exc:
         error = exc
     cleanup_error = None
@@ -100,6 +114,13 @@ def drive_image_run(name: str, body, cleanup) -> ImageRun:
         cleanup()
     except Exception as exc:
         cleanup_error = exc
+    if skipped is not None:
+        run.payload["outcome"] = "skipped"
+        run.payload["category"] = run.stage
+        if cleanup_error is not None:
+            run.payload["cleanup"] = "failure"
+        run._write()
+        raise skipped
     if error is not None:
         run.fail(run.stage)
         if cleanup_error is not None:
@@ -762,31 +783,36 @@ class RestoreChatTests(unittest.TestCase):
 
 class SkillImageTests(unittest.TestCase):
     def test_a_host_shebang_is_missing_and_the_image_metadata_records_the_pin(self) -> None:
-        docker = _docker()
-        _require(self, docker is not None, "docker is required")
-        folder = Path(tempfile.mkdtemp())
-        binary = folder / "skillspector"
-        binary.write_text("#!/usr/bin/python3\nprint('ran')\n")
-        binary.chmod(0o755)
-        try:
-            host = subprocess.run(
-                docker + ["run", "--rm", "-v", f"{binary}:/tmp/skillspector:ro", PYTHON_IMAGE, "sh", "-c", "/tmp/skillspector"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=90,
-            )
-        except subprocess.TimeoutExpired:
-            self.skipTest("docker run did not finish")
-        self.assertNotEqual(host.returncode, 0)
-        self.assertIn("not found", (host.stdout + host.stderr).lower())
         from lib.skillspector import WheelhouseError
         from tests.skillspector_ready import require_offline_wheelhouse
 
         tag = f"wingman-skillspector:rc8shebang-{os.getpid()}"
-        pin = json.loads((ROOT / "supply" / "skillspector.pin").read_text())
+        holder = {"docker": ["docker"]}
 
         def body(run: ImageRun) -> None:
+            run.mark("docker")
+            docker = _docker()
+            holder["docker"] = docker or ["docker"]
+            _require(self, docker is not None, "docker is required")
+            run.mark("host")
+            folder = Path(tempfile.mkdtemp())
+            binary = folder / "skillspector"
+            binary.write_text("#!/usr/bin/python3\nprint('ran')\n")
+            binary.chmod(0o755)
+            try:
+                host = subprocess.run(
+                    docker + ["run", "--rm", "-v", f"{binary}:/tmp/skillspector:ro", PYTHON_IMAGE, "sh", "-c", "/tmp/skillspector"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=90,
+                )
+            except subprocess.TimeoutExpired:
+                self.skipTest("docker run did not finish")
+            self.assertNotEqual(host.returncode, 0)
+            self.assertIn("not found", (host.stdout + host.stderr).lower())
+            run.mark("pin")
+            pin = json.loads((ROOT / "supply" / "skillspector.pin").read_text())
             run.mark("preflight")
             try:
                 require_offline_wheelhouse("docker-context")
@@ -841,15 +867,19 @@ class SkillImageTests(unittest.TestCase):
                 text=True,
                 check=False,
             )
+            run.keep(distributions=1, metadata_version=recorded.stdout.strip())
+            run.mark("assertion")
             self.assertEqual(recorded.returncode, 0, image_id + "\n" + recorded.stderr[-800:])
             self.assertEqual(recorded.stdout.strip(), pin["version"], image_id)
             self.assertEqual(pin["version"], "2.13.0")
             self.assertNotIn("--version", recorded.args)
             self.assertNotIn("/opt/skillspector-venv/bin/skillspector", recorded.args)
-            run.mark("assertion")
-            run.keep(distributions=1, metadata_version=recorded.stdout.strip())
 
-        drive_image_run("wingman-skillspector-metadata.json", body, lambda: subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False))
+        drive_image_run(
+            "wingman-skillspector-metadata.json",
+            body,
+            lambda: raise_if_cleanup_failed([holder["docker"] + ["rmi", "-f", tag]]),
+        )
 
     def test_the_image_scans_the_canonical_bad_directory_as_uid_65532(self) -> None:
         """Production image, offline, uid 65532, readonly canonical fixture.
@@ -857,18 +887,21 @@ class SkillImageTests(unittest.TestCase):
         The host unshare path stays refused. This is the directory verdict.
         The fixture is mounted read-only and is not executed.
         """
-        docker = _docker()
-        _require(self, docker is not None, "docker is required")
         from lib.skillspector import WheelhouseError
         from tests.skillspector_ready import require_offline_wheelhouse
 
         tag = f"wingman-skillspector:dir-{os.getpid()}"
+        holder = {"docker": ["docker"]}
         volume = f"wingman-dir-sock-{os.getpid()}"
         sidecar = f"wingman-dir-scan-{os.getpid()}"
         client = f"wingman-dir-client-{os.getpid()}"
         fixture = ROOT / "tests" / "fixtures" / "skillspector-bad"
 
         def body(run: ImageRun) -> None:
+            run.mark("docker")
+            docker = _docker()
+            holder["docker"] = docker or ["docker"]
+            _require(self, docker is not None, "docker is required")
             run.mark("preflight")
             try:
                 require_offline_wheelhouse("docker-context")
@@ -1001,27 +1034,7 @@ print(data.decode())
                 if line.startswith("scanner-cred ") and "/scan/skillspector-bad" in line and "unestablished" not in line
             ]
             self.assertEqual(len(creds), 1, evidence)
-            fields = dict(part.split("=", 1) for part in creds[0].split() if "=" in part)
-            run.mark("assertion")
-            self.assertNotEqual(fields.get("interpreter"), "skillspector", evidence)
-            self.assertIn("/opt/skillspector-venv/bin/skillspector", fields.get("argv", ""), evidence)
-            self.assertIn("/scan/skillspector-bad", fields.get("argv", ""), evidence)
-            self.assertIn("--no-llm", fields.get("argv", ""), evidence)
-            self.assertTrue(fields.get("pid", "").isdigit(), evidence)
-            self.assertTrue(fields.get("start", "").isdigit(), evidence)
-            for name in ("Uid", "Gid"):
-                numbers = [int(item) for item in fields[name].split(",") if item]
-                self.assertEqual(len(numbers), 4, evidence)
-                self.assertTrue(all(item != 0 for item in numbers), evidence)
-            self.assertEqual(fields.get("Groups", "missing"), "", evidence)
-            for name in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
-                self.assertEqual(int(fields[name], 16), 0, evidence)
-            self.assertEqual(fields.get("NoNewPrivs"), "1", evidence)
-            self.assertGreaterEqual(int(directory["score"]), 81, evidence)
-            self.assertEqual(directory["severity"], "CRITICAL", evidence)
-            self.assertEqual(directory["recommendation"], "DO_NOT_INSTALL", evidence)
-            self.assertFalse(directory["llm"], evidence)
-            self.assertEqual(directory["version"], "2.13.0", evidence)
+            fields = dict(part.split("=", 1) for part in creds[0].split() if "=" in part) if creds else {}
             run.keep(
                 pid=fields.get("pid", ""),
                 start=fields.get("start", ""),
@@ -1041,11 +1054,37 @@ print(data.decode())
                 version=directory.get("version", ""),
                 llm=directory.get("llm"),
             )
+            run.mark("assertion")
+            self.assertEqual(len(creds), 1, evidence)
+            self.assertNotEqual(fields.get("interpreter"), "skillspector", evidence)
+            self.assertIn("/opt/skillspector-venv/bin/skillspector", fields.get("argv", ""), evidence)
+            self.assertIn("/scan/skillspector-bad", fields.get("argv", ""), evidence)
+            self.assertIn("--no-llm", fields.get("argv", ""), evidence)
+            self.assertTrue(fields.get("pid", "").isdigit(), evidence)
+            self.assertTrue(fields.get("start", "").isdigit(), evidence)
+            for name in ("Uid", "Gid"):
+                numbers = [int(item) for item in fields[name].split(",") if item]
+                self.assertEqual(len(numbers), 4, evidence)
+                self.assertTrue(all(item != 0 for item in numbers), evidence)
+            self.assertEqual(fields.get("Groups", "missing"), "", evidence)
+            for name in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
+                self.assertEqual(int(fields[name], 16), 0, evidence)
+            self.assertEqual(fields.get("NoNewPrivs"), "1", evidence)
+            self.assertGreaterEqual(int(directory["score"]), 81, evidence)
+            self.assertEqual(directory["severity"], "CRITICAL", evidence)
+            self.assertEqual(directory["recommendation"], "DO_NOT_INSTALL", evidence)
+            self.assertFalse(directory["llm"], evidence)
+            self.assertEqual(directory["version"], "2.13.0", evidence)
 
         def cleanup() -> None:
-            subprocess.run(docker + ["rm", "-f", sidecar, client], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            subprocess.run(docker + ["volume", "rm", "-f", volume], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            docker = holder["docker"]
+            raise_if_cleanup_failed(
+                [
+                    docker + ["rm", "-f", sidecar, client],
+                    docker + ["volume", "rm", "-f", volume],
+                    docker + ["rmi", "-f", tag],
+                ]
+            )
 
         drive_image_run("wingman-skillspector-directory.json", body, cleanup)
 
@@ -1097,6 +1136,194 @@ print(data.decode())
                 os.environ.pop("WINGMAN_EVIDENCE_DIR", None)
             else:
                 os.environ["WINGMAN_EVIDENCE_DIR"] = previous
+
+
+class ImageWiringTests(unittest.TestCase):
+    """The image test methods themselves, with Docker replaced by return codes."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.previous = os.environ.get("WINGMAN_EVIDENCE_DIR")
+        os.environ["WINGMAN_EVIDENCE_DIR"] = self.tmp.name
+        self.metadata = Path(self.tmp.name) / "wingman-skillspector-metadata.json"
+        self.directory = Path(self.tmp.name) / "wingman-skillspector-directory.json"
+
+    def tearDown(self) -> None:
+        if self.previous is None:
+            os.environ.pop("WINGMAN_EVIDENCE_DIR", None)
+        else:
+            os.environ["WINGMAN_EVIDENCE_DIR"] = self.previous
+        self.tmp.cleanup()
+
+    def _saved(self, path: Path) -> dict:
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_actual_methods_record_cleanup_assertion_and_prereq_failures(self) -> None:
+        from unittest.mock import patch
+
+        state = {"shebang_rc": 1, "score": 100, "cap_eff": "0000000000000000", "rm_rc": 0, "volume_rc": 0, "rmi_rc": 1, "pin": None}
+        calls: list[list[str]] = []
+
+        def cred_line() -> str:
+            return (
+                "scanner-cred pid=9 start=100 interpreter=python3.12 "
+                "argv=/usr/local/bin/python3.12|/opt/skillspector-venv/bin/skillspector|scan|/scan/skillspector-bad|--format|json|--no-llm "
+                "Uid=65532,65532,65532,65532 Gid=65532,65532,65532,65532 Groups= "
+                f"CapInh=0000000000000000 CapPrm=0000000000000000 CapEff={state['cap_eff']} CapAmb=0000000000000000 NoNewPrivs=1"
+            )
+
+        def docker_run(argv, **kwargs):
+            del kwargs
+            calls.append(list(argv))
+            joined = " ".join(str(part) for part in argv)
+            if "rmi" in argv:
+                return subprocess.CompletedProcess(argv, state["rmi_rc"], "", "")
+            if argv[1:3] == ["volume", "rm"]:
+                return subprocess.CompletedProcess(argv, state["volume_rc"], "", "")
+            if argv[1:3] == ["rm", "-f"]:
+                return subprocess.CompletedProcess(argv, state["rm_rc"], "", "")
+            if "inspect" in argv:
+                return subprocess.CompletedProcess(argv, 0, "sha256:abc\n", "")
+            if "logs" in argv:
+                return subprocess.CompletedProcess(argv, 0, "", cred_line() + "\n")
+            if "dir-client" in joined:
+                line = json.dumps(
+                    {
+                        "directory": {
+                            "score": state["score"],
+                            "severity": "CRITICAL",
+                            "recommendation": "DO_NOT_INSTALL",
+                            "llm": False,
+                            "version": "2.13.0",
+                        }
+                    }
+                )
+                return subprocess.CompletedProcess(argv, 0, line + "\n", "")
+            if "dist-info" in joined:
+                return subprocess.CompletedProcess(argv, 0, "2.13.0\n", "")
+            if argv[1:4] == ["run", "--rm", "-v"]:
+                stderr = "" if state["shebang_rc"] == 0 else "not found\n"
+                return subprocess.CompletedProcess(argv, state["shebang_rc"], "", stderr)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        real_read = Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if path.name == "skillspector.pin" and state["pin"] is not None:
+                return state["pin"]
+            return real_read(path, *args, **kwargs)
+
+        metadata = SkillImageTests("test_a_host_shebang_is_missing_and_the_image_metadata_records_the_pin")
+        directory = SkillImageTests("test_the_image_scans_the_canonical_bad_directory_as_uid_65532")
+
+        def seed(path: Path) -> None:
+            path.write_text(json.dumps({"run_id": "stale", "outcome": "success"}) + "\n", encoding="utf-8")
+
+        with patch("tests.test_rc8._docker", return_value=["docker"]), patch("tests.test_rc8.subprocess.run", side_effect=docker_run), patch(
+            "tests.skillspector_ready.require_offline_wheelhouse", return_value=Path(".")
+        ), patch("tests.test_rc8.Path.read_text", read_text):
+            with self.subTest("missing docker replaces stale success"):
+                seed(self.metadata)
+                with patch("tests.test_rc8._docker", return_value=None):
+                    with self.assertRaises(unittest.SkipTest):
+                        metadata.test_a_host_shebang_is_missing_and_the_image_metadata_records_the_pin()
+                skipped = self._saved(self.metadata)
+                self.assertEqual(skipped["outcome"], "skipped")
+                self.assertEqual(skipped["category"], "docker")
+                self.assertNotEqual(skipped.get("run_id"), "stale")
+
+            with self.subTest("missing docker fails the current run in CI"):
+                seed(self.metadata)
+                with patch("tests.test_rc8._docker", return_value=None), patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+                    with self.assertRaises(AssertionError):
+                        metadata.test_a_host_shebang_is_missing_and_the_image_metadata_records_the_pin()
+                failed = self._saved(self.metadata)
+                self.assertEqual(failed["outcome"], "failure")
+                self.assertEqual(failed["category"], "docker")
+                self.assertNotEqual(failed.get("run_id"), "stale")
+
+            with self.subTest("canonical missing docker replaces stale success"):
+                seed(self.directory)
+                with patch("tests.test_rc8._docker", return_value=None):
+                    with self.assertRaises(unittest.SkipTest):
+                        directory.test_the_image_scans_the_canonical_bad_directory_as_uid_65532()
+                skipped = self._saved(self.directory)
+                self.assertEqual(skipped["outcome"], "skipped")
+                self.assertEqual(skipped["category"], "docker")
+                self.assertNotEqual(skipped.get("run_id"), "stale")
+
+            with self.subTest("host probe failure replaces stale success"):
+                seed(self.metadata)
+                state["shebang_rc"] = 0
+                with self.assertRaises(AssertionError):
+                    metadata.test_a_host_shebang_is_missing_and_the_image_metadata_records_the_pin()
+                probed = self._saved(self.metadata)
+                self.assertEqual(probed["outcome"], "failure")
+                self.assertEqual(probed["category"], "host")
+                self.assertNotEqual(probed.get("run_id"), "stale")
+                state["shebang_rc"] = 1
+
+            with self.subTest("pin parse failure replaces stale success"):
+                seed(self.metadata)
+                state["pin"] = "{"
+                with self.assertRaises(json.JSONDecodeError):
+                    metadata.test_a_host_shebang_is_missing_and_the_image_metadata_records_the_pin()
+                parsed = self._saved(self.metadata)
+                self.assertEqual(parsed["outcome"], "failure")
+                self.assertEqual(parsed["category"], "pin")
+                self.assertNotEqual(parsed.get("run_id"), "stale")
+                state["pin"] = None
+
+            with self.subTest("cleanup return code is not a success"):
+                before = len(calls)
+                with self.assertRaises(RuntimeError):
+                    metadata.test_a_host_shebang_is_missing_and_the_image_metadata_records_the_pin()
+                cleaned = self._saved(self.metadata)
+                self.assertEqual(cleaned["outcome"], "failure")
+                self.assertEqual(cleaned["category"], "cleanup")
+                self.assertNotEqual(cleaned["outcome"], "success")
+                self.assertTrue(any("rmi" in item for item in calls[before:]))
+
+            with self.subTest("directory cleanup runs every step after a nonzero status"):
+                state["score"] = 100
+                state["rm_rc"] = 1
+                state["volume_rc"] = 1
+                before = len(calls)
+                with self.assertRaises(RuntimeError):
+                    directory.test_the_image_scans_the_canonical_bad_directory_as_uid_65532()
+                cleaned = self._saved(self.directory)
+                self.assertEqual(cleaned["outcome"], "failure")
+                self.assertEqual(cleaned["category"], "cleanup")
+                self.assertEqual(cleaned["score"], 100)
+                tail = calls[before:]
+                self.assertTrue(any(item[1:3] == ["rm", "-f"] for item in tail))
+                self.assertTrue(any(item[1:3] == ["volume", "rm"] for item in tail))
+                self.assertTrue(any("rmi" in item for item in tail))
+                state["rm_rc"] = 0
+                state["volume_rc"] = 0
+
+            with self.subTest("failed score keeps the parsed fields"):
+                state["score"] = 10
+                with self.assertRaises(AssertionError):
+                    directory.test_the_image_scans_the_canonical_bad_directory_as_uid_65532()
+                saved = self._saved(self.directory)
+                self.assertEqual(saved["outcome"], "failure")
+                self.assertEqual(saved["category"], "assertion")
+                self.assertEqual(saved["score"], 10)
+                self.assertEqual(saved["uid"], "65532,65532,65532,65532")
+                self.assertEqual(saved["recommendation"], "DO_NOT_INSTALL")
+
+            with self.subTest("failed caps keep the parsed fields"):
+                state["score"] = 100
+                state["cap_eff"] = "0000000000000001"
+                with self.assertRaises(AssertionError):
+                    directory.test_the_image_scans_the_canonical_bad_directory_as_uid_65532()
+                saved = self._saved(self.directory)
+                self.assertEqual(saved["outcome"], "failure")
+                self.assertEqual(saved["category"], "assertion")
+                self.assertEqual(saved["cap_eff"], "0000000000000001")
+                self.assertEqual(saved["score"], 100)
+                self.assertNotEqual(saved["outcome"], "success")
 
 
 if __name__ == "__main__":
