@@ -70,8 +70,13 @@ def handle(request: dict) -> dict:
 
 
 def _total_timeout() -> float:
-    """One deadline for the whole request, not a fresh timer on every recv."""
+    """Deadline for reading the request only. It does not cover the scan."""
     return float(os.environ.get("WINGMAN_SKILLSPECTOR_TOTAL_TIMEOUT", "15"))
+
+
+def _write_timeout() -> float:
+    """Deadline for the reply, measured after the scan returns."""
+    return float(os.environ.get("WINGMAN_SKILLSPECTOR_WRITE_TIMEOUT", "5"))
 
 
 def _request_limit() -> int:
@@ -124,11 +129,10 @@ def read_request(conn: socket.socket, deadline: float | None = None) -> bytes | 
 
 
 def send_report(conn: socket.socket, payload: bytes, deadline: float | None = None) -> None:
-    limit = _request_limit()
-    if len(payload) > limit:
+    if len(payload) > 1_048_576:
         payload = _unscanned_bytes()
     if deadline is None:
-        deadline = time.monotonic() + _total_timeout()
+        deadline = time.monotonic() + _write_timeout()
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return
@@ -149,12 +153,11 @@ def serve(path: str, once: bool = False) -> None:
         server.listen(4)
         while True:
             conn, _addr = server.accept()
-            deadline = time.monotonic() + _total_timeout()
             with conn:
                 try:
-                    line = read_request(conn, deadline)
+                    line = read_request(conn)
                     if not line or not line.strip():
-                        send_report(conn, _unscanned_bytes(), deadline)
+                        send_report(conn, _unscanned_bytes())
                     else:
                         try:
                             request = json.loads(line.decode())
@@ -169,7 +172,7 @@ def serve(path: str, once: bool = False) -> None:
                                 "blocked": True,
                                 "findings": [],
                             }
-                        send_report(conn, (json.dumps(report) + "\n").encode(), deadline)
+                        send_report(conn, (json.dumps(report) + "\n").encode())
                 except (socket.timeout, OSError):
                     pass
             if once:

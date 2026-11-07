@@ -254,6 +254,10 @@ services:
 
   chat-gate:
     <<: *lockdown
+    # cap_drop ALL removes DAC override, so root cannot walk a 0750 directory
+    # owned by the scanner group. This supplementary group is that access.
+    group_add:
+      - "65532"
     image: ${PYTHON_IMAGE}
     restart: unless-stopped
     env_file:

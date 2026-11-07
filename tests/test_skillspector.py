@@ -473,6 +473,8 @@ class HostScanRouteTests(unittest.TestCase):
         self.assertNotIn("\n    user:", service)
         self.assertNotIn("\n    user:", gate)
         self.assertIn("WINGMAN_SKILLSPECTOR_SOCKET", gate)
+        self.assertIn('group_add:', gate)
+        self.assertIn('- "65532"', gate)
         self.assertIn("- CHOWN", service)
         self.assertIn("- SETUID", service)
         self.assertIn("- SETGID", service)
@@ -558,19 +560,47 @@ class HostScanRouteTests(unittest.TestCase):
         socket_dir = root / "skillspector"
         socket_dir.mkdir()
         os.chmod(socket_dir, 0o755)
-        (socket_dir / "skillspector.sock").write_bytes(b"")
+        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stale.bind(str(socket_dir / "skillspector.sock"))
+        stale.close()
         entry.claim_socket_volume(str(socket_dir), os.getuid(), os.getgid())
         self.assertEqual(install.stat().st_mode, before)
         self.assertEqual(socket_dir.stat().st_uid, os.getuid())
         self.assertEqual(stat.S_IMODE(socket_dir.stat().st_mode), 0o750)
-        self.assertEqual((socket_dir / "skillspector.sock").stat().st_uid, os.getuid())
+        self.assertFalse((socket_dir / "skillspector.sock").exists())
         # Chat gate runs as root and can traverse and connect. The scanner user
         # can use its own socket directory. Neither can be given the install mode.
-        self.assertTrue(entry.unix_allows(0o750, 65532, 65532, 0, set(), 1))
-        self.assertTrue(entry.unix_allows(0o660, 65532, 65532, 0, set(), 2))
+        self.assertFalse(entry.unix_allows(0o750, 65532, 65532, 0, set(), 1))
+        self.assertFalse(entry.unix_allows(0o660, 65532, 65532, 0, set(), 2))
+        self.assertTrue(entry.unix_allows(0o750, 65532, 65532, 0, {65532}, 1))
+        self.assertTrue(entry.unix_allows(0o660, 65532, 65532, 0, {65532}, 2))
         self.assertTrue(entry.unix_allows(0o750, 65532, 65532, 65532, {65532}, 1))
         self.assertFalse(entry.unix_allows(0o750, 0, 0, 65532, {65532}, 1))
         self.assertTrue(entry.unix_allows(0o644, 0, 0, 65532, {65532}, 4))
+        noisy = root / "noisy"
+        noisy.mkdir()
+        (noisy / "notes.txt").write_text("no")
+        with self.assertRaises(SystemExit):
+            entry.claim_socket_volume(str(noisy), os.getuid(), os.getgid())
+        self.assertTrue((noisy / "notes.txt").exists())
+
+
+class CredentialPreflightTests(unittest.TestCase):
+    def test_kernel_credentials_match_the_startup_rules(self) -> None:
+        completed = subprocess.run(
+            [sys.executable, str(ROOT / "tests" / "scanner_priv_harness.py")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn("chmod-after-chown-denied:1", completed.stdout)
+        self.assertIn("fresh-mode=0750", completed.stdout)
+        self.assertIn("fresh-uid=65532", completed.stdout)
+        self.assertIn("migrated-after-drop=0", completed.stdout)
+        self.assertIn("root-without-caps-list-denied:13", completed.stdout)
+        self.assertIn("UNTESTED: setgroups", completed.stdout)
 
 
 class SidecarBoundTests(unittest.TestCase):
@@ -603,7 +633,14 @@ class SidecarBoundTests(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                client.connect(str(stalled))
+                for _ in range(50):
+                    try:
+                        client.connect(str(stalled))
+                        break
+                    except ConnectionRefusedError:
+                        time.sleep(0.02)
+                else:
+                    raise AssertionError("scanner socket did not accept")
                 thread.join(2)
                 client.close()
                 self.assertFalse(thread.is_alive())
@@ -620,7 +657,14 @@ class SidecarBoundTests(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                client.connect(str(oversized))
+                for _ in range(50):
+                    try:
+                        client.connect(str(oversized))
+                        break
+                    except ConnectionRefusedError:
+                        time.sleep(0.02)
+                else:
+                    raise AssertionError("scanner socket did not accept")
                 client.sendall(b"x" * 200)
                 client.settimeout(2)
                 reply = client.recv(400)
@@ -652,6 +696,40 @@ class SidecarBoundTests(unittest.TestCase):
                 self.assertIsNone(line)
                 self.assertLess(elapsed, 1.0)
                 self.assertEqual(calls, [])
+
+                slow = folder / "slow.sock"
+                os.environ["WINGMAN_SKILLSPECTOR_TOTAL_TIMEOUT"] = "0.2"
+                os.environ["WINGMAN_SKILLSPECTOR_WRITE_TIMEOUT"] = "2"
+
+                def slow_handle(request):
+                    calls.append(request)
+                    time.sleep(0.6)
+                    return {"score": 0, "severity": "LOW", "recommendation": "SAFE", "blocked": False, "findings": []}
+
+                with unittest.mock.patch.object(sidecar, "handle", slow_handle):
+                    thread = threading.Thread(target=sidecar.serve, args=(str(slow),), kwargs={"once": True}, daemon=True)
+                    thread.start()
+                    for _ in range(50):
+                        if slow.exists():
+                            break
+                        time.sleep(0.02)
+                    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    for _ in range(50):
+                        try:
+                            client.connect(str(slow))
+                            break
+                        except ConnectionRefusedError:
+                            time.sleep(0.02)
+                    else:
+                        raise AssertionError("scanner socket did not accept")
+                    client.sendall(b'{"text":"hi"}\n')
+                    client.settimeout(2)
+                    reply = client.recv(400)
+                    client.close()
+                    thread.join(2)
+                self.assertFalse(thread.is_alive())
+                self.assertIn(b"SAFE", reply)
+                self.assertEqual(len(calls), 1)
         finally:
             os.environ.clear()
             os.environ.update(previous)
