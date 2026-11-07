@@ -191,9 +191,20 @@ def _spawn(fn) -> tuple[int, str]:
     return os.waitstatus_to_exitcode(status), ""
 
 
+def _missing_map_helpers() -> list[str]:
+    path = os.environ.get("PATH", "").split(":")
+    missing = []
+    for name in ("newuidmap", "newgidmap"):
+        if not any((Path(item) / name).is_file() for item in path if item):
+            missing.append(name)
+    return missing
+
+
 def main() -> int:
-    if not any(Path(item, "newuidmap").is_file() for item in os.environ.get("PATH", "").split(":")):
-        print("UNTESTED: newuidmap is not available; kernel credential cases were not run")
+    missing = _missing_map_helpers()
+    if missing:
+        verb = "is" if len(missing) == 1 else "are"
+        print(f"UNTESTED: {' and '.join(missing)} {verb} not available; kernel credential cases were not run")
         return 2
     code, _ = _spawn(kernel_child)
     return code

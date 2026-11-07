@@ -139,6 +139,41 @@ def _shipped_sidecar_run(docker: list[str], tag: str, name: str, volume: str) ->
     ]
 
 
+def _shipped_client_run(docker: list[str], name: str, volume: str, script: str) -> list[str]:
+    """Chat-gate consumer: cap_drop ALL, group 65532, no-new-privileges.
+
+    Root keeps no capability, so the socket connect cannot use DAC override.
+    The directory CLI proof stays out of this text client.
+    """
+    return docker + [
+        "run",
+        "--rm",
+        "--name",
+        name,
+        "--network",
+        "none",
+        "--read-only",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--cap-drop",
+        "ALL",
+        "--group-add",
+        "65532",
+        "--tmpfs",
+        "/tmp",
+        "-v",
+        f"{volume}:/skillspector",
+        "-e",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "-e",
+        "HOME=/tmp",
+        PYTHON_IMAGE,
+        "python",
+        "-c",
+        script,
+    ]
+
+
 def _require(test: unittest.TestCase, ok: bool, message: str) -> None:
     if ok:
         return
@@ -575,6 +610,16 @@ class SkillContainerTests(unittest.TestCase):
         self.assertIn("WINGMAN_SKILLSPECTOR_SIDECAR=/opt/scanner/compose/skillspector_sidecar.py", joined)
         self.assertIn("none", argv)
         self.assertIn("sock:/skillspector", argv)
+        client = _shipped_client_run(["docker"], "client", "sock", "print(1)")
+        text = "\n".join(client)
+        self.assertIn("no-new-privileges:true", client)
+        self.assertEqual(client.count("ALL"), 1)
+        self.assertIn("65532", client)
+        self.assertNotIn("--cap-add", text)
+        self.assertNotIn("/opt/wingman", text)
+        self.assertEqual(client[-4:-1], [PYTHON_IMAGE, "python", "-c"])
+        self.assertIn("none", client)
+        self.assertIn("sock:/skillspector", client)
 
     def test_sidecar_approves_a_good_skill_and_blocks_the_bad_fixture(self) -> None:
         from lib.skillspector import WheelhouseError
@@ -652,28 +697,7 @@ print(json.dumps({
 """
         try:
             completed = subprocess.run(
-                docker
-                + [
-                    "run",
-                    "--rm",
-                    "--name",
-                    client,
-                    "--network",
-                    "none",
-                    "--read-only",
-                    "--tmpfs",
-                    "/tmp",
-                    "-v",
-                    f"{sock}:/skillspector",
-                    "-e",
-                    "PYTHONDONTWRITEBYTECODE=1",
-                    "-e",
-                    "HOME=/tmp",
-                    PYTHON_IMAGE,
-                    "python",
-                    "-c",
-                    script,
-                ],
+                _shipped_client_run(docker, client, sock, script),
                 capture_output=True,
                 text=True,
                 check=False,

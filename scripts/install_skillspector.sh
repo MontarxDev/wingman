@@ -24,7 +24,7 @@ from pathlib import Path
 
 pin_path, lock_path, venv, house_arg, root = sys.argv[1:]
 sys.path.insert(0, root)
-from lib.skillspector import WheelhouseError, require_locked_wheelhouse
+from lib.skillspector import WheelhouseError, child_wheelhouse, require_locked_wheelhouse
 
 pin = json.loads(Path(pin_path).read_text())
 lock_file = Path(lock_path)
@@ -32,11 +32,11 @@ if not lock_file.is_file():
     sys.stderr.write("The SkillSpector lock is required. Offline install does not resolve dependencies.\n")
     sys.exit(1)
 lock = json.loads(lock_file.read_text())
-house = Path(house_arg) if house_arg else Path("/tmp/wheelhouse")
+house = Path(house_arg) if house_arg else child_wheelhouse(Path(root))
 try:
     require_locked_wheelhouse(house, lock)
 except WheelhouseError as exc:
-    sys.stderr.write(str(exc) + "\n")
+    sys.stderr.write(f"{house}: {exc}\n")
     sys.exit(1)
 wheel = house / pin["wheel"]
 if hashlib.sha256(wheel.read_bytes()).hexdigest() != pin["sha256"]:

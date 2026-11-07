@@ -472,6 +472,7 @@ class HostScanRouteTests(unittest.TestCase):
             with self.assertRaises(WheelhouseError):
                 offline_wheelhouse_preflight(house, lock, role="image")
         self.assertEqual(lock_path.read_bytes(), before)
+        self.assertNotIn("/tmp/wheelhouse", (ROOT / "scripts" / "install_skillspector.sh").read_text())
         previous = os.environ.get("WINGMAN_SKILLSPECTOR_WHEELHOUSE")
         os.environ["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(house)
         try:
@@ -486,6 +487,115 @@ class HostScanRouteTests(unittest.TestCase):
         self.assertIn("offline_wheelhouse_preflight", script)
         self.assertNotIn("stage_locked_wheelhouse", script)
         self.assertNotIn("urlopen", script)
+
+    def test_an_unset_wheelhouse_uses_supply_wheels_and_stops_before_pip(self) -> None:
+        """The installer default matches the preflight when the variable is unset.
+
+        The positive and negative closures use a temporary tree. The real script
+        is run with the variable unset and stops before venv, pip, or the scanner.
+        """
+        one = b"wheel-one"
+        two = b"wheel-two"
+        lock = {
+            "wheels": [
+                {"name": "alpha", "filename": "alpha-1-py3-none-any.whl", "sha256": hashlib.sha256(one).hexdigest()},
+                {"name": "beta", "filename": "beta-1-py3-none-any.whl", "sha256": hashlib.sha256(two).hexdigest()},
+            ]
+        }
+        root = Path(tempfile.mkdtemp())
+        house = root / "supply" / "wheels"
+        house.mkdir(parents=True)
+        (house / "alpha-1-py3-none-any.whl").write_bytes(one)
+        (house / "beta-1-py3-none-any.whl").write_bytes(two)
+        lock_path = root / "lock.json"
+        lock_path.write_text(json.dumps(lock))
+        env = os.environ.copy()
+        env.pop("WINGMAN_SKILLSPECTOR_WHEELHOUSE", None)
+        code = (
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "from lib.skillspector import WheelhouseError, child_wheelhouse, require_locked_wheelhouse\n"
+            "assert 'WINGMAN_SKILLSPECTOR_WHEELHOUSE' not in os.environ\n"
+            "root = Path(sys.argv[1])\n"
+            "house = child_wheelhouse(root)\n"
+            "print(house)\n"
+            "try:\n"
+            "    require_locked_wheelhouse(house, json.loads(Path(sys.argv[2]).read_text()))\n"
+            "except WheelhouseError as exc:\n"
+            "    sys.stderr.write(str(house) + ': ' + str(exc) + '\\n')\n"
+            "    sys.exit(1)\n"
+        )
+        positive = subprocess.run(
+            [sys.executable, "-c", code, str(root), str(lock_path)],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(positive.returncode, 0, positive.stderr)
+        self.assertEqual(positive.stdout.strip(), str(house))
+        self.assertNotIn("/tmp/wheelhouse", positive.stdout + positive.stderr)
+        (house / "beta-1-py3-none-any.whl").unlink()
+        negative = subprocess.run(
+            [sys.executable, "-c", code, str(root), str(lock_path)],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env=env,
+            check=False,
+        )
+        self.assertNotEqual(negative.returncode, 0)
+        self.assertIn(str(house), negative.stderr)
+        self.assertIn("missing=1", negative.stderr)
+        self.assertIn("extra=0", negative.stderr)
+        self.assertNotIn("/tmp/wheelhouse", negative.stderr)
+        script_env = os.environ.copy()
+        script_env.pop("WINGMAN_SKILLSPECTOR_WHEELHOUSE", None)
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import os\n"
+                "from pathlib import Path\n"
+                "from lib.skillspector import WheelhouseError, child_wheelhouse, require_locked_wheelhouse\n"
+                "import json\n"
+                "assert 'WINGMAN_SKILLSPECTOR_WHEELHOUSE' not in os.environ\n"
+                "root = Path(%r)\n"
+                "house = child_wheelhouse(root)\n"
+                "lock = json.loads((root / 'supply' / 'skillspector.lock.json').read_text())\n"
+                "print(house)\n"
+                "try:\n"
+                "    require_locked_wheelhouse(house, lock)\n"
+                "except WheelhouseError as exc:\n"
+                "    raise SystemExit(str(house) + ': ' + str(exc))\n" % str(ROOT),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env=script_env,
+            check=False,
+        )
+        self.assertIn(str(ROOT / "supply" / "wheels"), probe.stdout + probe.stderr)
+        self.assertNotIn("/tmp/wheelhouse", probe.stdout + probe.stderr)
+        if probe.returncode == 0:
+            return
+        venv = Path(tempfile.mkdtemp()) / "venv"
+        script_env["WINGMAN_SKILLSPECTOR_VENV"] = str(venv)
+        installed = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "install_skillspector.sh")],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env=script_env,
+            check=False,
+        )
+        self.assertNotEqual(installed.returncode, 0)
+        self.assertIn(str(ROOT / "supply" / "wheels"), installed.stderr)
+        self.assertIn("missing=", installed.stderr)
+        self.assertNotIn("/tmp/wheelhouse", installed.stdout + installed.stderr)
+        self.assertFalse(venv.exists())
+        self.assertNotIn("--version", installed.stdout + installed.stderr)
 
     def test_offline_install_rejects_an_incomplete_wheelhouse_before_pip(self) -> None:
         venv = Path(tempfile.mkdtemp()) / "venv"
@@ -649,12 +759,48 @@ class HostScanRouteTests(unittest.TestCase):
 
 
 class CredentialPreflightTests(unittest.TestCase):
+    def _stop_for_missing_helper(self, message: str) -> None:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            self.fail(message)
+        self.skipTest(message)
+
+    def test_a_missing_map_helper_is_named(self) -> None:
+        folder = Path(tempfile.mkdtemp())
+        helper = folder / "newuidmap"
+        helper.write_text("")
+        helper.chmod(0o755)
+        env = os.environ.copy()
+        env["PATH"] = str(folder)
+        gid_only = subprocess.run(
+            [sys.executable, str(ROOT / "tests" / "scanner_priv_harness.py")],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(gid_only.returncode, 2, gid_only.stdout + gid_only.stderr)
+        self.assertIn("UNTESTED: newgidmap is not available", gid_only.stdout)
+        self.assertNotIn("newuidmap", gid_only.stdout)
+        env["PATH"] = str(tempfile.mkdtemp())
+        both = subprocess.run(
+            [sys.executable, str(ROOT / "tests" / "scanner_priv_harness.py")],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(both.returncode, 2, both.stdout + both.stderr)
+        self.assertIn("UNTESTED: newuidmap and newgidmap are not available", both.stdout)
+
     def test_kernel_credentials_match_the_startup_rules(self) -> None:
-        if shutil.which("newuidmap") is None or shutil.which("newgidmap") is None:
-            message = "external prerequisite: newuidmap is not available; kernel credential assertions were not run"
-            if os.environ.get("GITHUB_ACTIONS") == "true":
-                self.fail(message)
-            self.skipTest(message)
+        missing = [name for name in ("newuidmap", "newgidmap") if shutil.which(name) is None]
+        if missing:
+            verb = "is" if len(missing) == 1 else "are"
+            self._stop_for_missing_helper(
+                f"external prerequisite: {' and '.join(missing)} {verb} not available; kernel credential assertions were not run"
+            )
         completed = subprocess.run(
             [sys.executable, str(ROOT / "tests" / "scanner_priv_harness.py")],
             capture_output=True,
@@ -662,11 +808,8 @@ class CredentialPreflightTests(unittest.TestCase):
             timeout=30,
             check=False,
         )
-        if completed.returncode == 2 and "UNTESTED: newuidmap" in completed.stdout:
-            message = "external prerequisite: newuidmap is not available; kernel credential assertions were not run"
-            if os.environ.get("GITHUB_ACTIONS") == "true":
-                self.fail(message)
-            self.skipTest(message)
+        if completed.returncode == 2 and completed.stdout.startswith("UNTESTED:"):
+            self._stop_for_missing_helper("external prerequisite: " + completed.stdout.strip().removeprefix("UNTESTED: "))
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("restricted-root-list-0700-denied:13", completed.stdout)
         self.assertIn("restricted-root-list-0750-denied:13", completed.stdout)
