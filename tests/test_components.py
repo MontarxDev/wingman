@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from lib import setup
 from lib.components import ComponentBook, ComponentError, automatic_ids
 from lib.cli import cmd_components
 
@@ -200,8 +201,13 @@ class ComponentTests(unittest.TestCase):
         failed = self.book.update("clamav-signatures", actor="ada@example.edu", confirm="UPDATE")
         self.assertEqual(failed["result"], "failed")
         buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer):
-            cmd_components(argparse.Namespace(components_command="list", name="", yes=False))
+        previous = setup.STATE
+        setup.STATE = self.state
+        try:
+            with contextlib.redirect_stdout(buffer):
+                cmd_components(argparse.Namespace(components_command="list", name="", yes=False))
+        finally:
+            setup.STATE = previous
         text = buffer.getvalue()
         self.assertIn("Open WebUI", text)
         self.assertIn("ClamAV signatures", text)

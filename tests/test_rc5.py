@@ -211,9 +211,18 @@ class IptablesAndHashTests(unittest.TestCase):
                 raise WebUIError(401, "secret-body-not-shown", "/api/v1/auths/signin")
 
         client = Rejecting("http://127.0.0.1", "admin@example.edu", ADMIN_SECRET)
+        state = Path(tempfile.mkdtemp())
+        previous_state = os.environ.get("WINGMAN_STATE_DIR")
+        os.environ["WINGMAN_STATE_DIR"] = str(state)
         started = time.monotonic()
-        with self.assertRaises(RuntimeError) as caught:
-            apply_access.sign_in(client)
+        try:
+            with self.assertRaises(RuntimeError) as caught:
+                apply_access.sign_in(client)
+        finally:
+            if previous_state is None:
+                os.environ.pop("WINGMAN_STATE_DIR", None)
+            else:
+                os.environ["WINGMAN_STATE_DIR"] = previous_state
         self.assertLess(time.monotonic() - started, 1.5)
         message = str(caught.exception)
         self.assertIn("rejected the admin password", message)

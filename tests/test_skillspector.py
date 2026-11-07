@@ -249,8 +249,18 @@ class InstalledScannerTests(unittest.TestCase):
             env=build_scan_env(llm=False),
             check=False,
         )
-        self.assertIn(completed.returncode, {0, 1})
-        payload = json.loads(completed.stdout)
+        # This directory scan is the offline gate: scan_command wraps the pinned
+        # CLI in unshare --net. Proxy variables are not a substitute for that.
+        observed = (
+            f"returncode={completed.returncode} argv={completed.args!r}\n"
+            f"stdout={completed.stdout[:600]!r}\n"
+            f"stderr={completed.stderr[:600]!r}"
+        )
+        self.assertIn(completed.returncode, {0, 1}, observed)
+        try:
+            payload = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            self.fail(f"Pinned SkillSpector stdout is not JSON ({exc}). {observed}")
         risk = payload["risk_assessment"]
         self.assertGreaterEqual(risk["score"], 81)
         self.assertEqual(risk["severity"], "CRITICAL")

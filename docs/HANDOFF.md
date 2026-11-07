@@ -110,3 +110,22 @@ sudo wingman restore /srv/wingman/backups/manual/postgres.sql
 The restic repository is `/srv/wingman/restic`. Its password is `RESTIC_PASSWORD` in `/etc/wingman/env` and is not printed. Do not delete `localdesk_*` Docker volumes unless you mean to erase chats and models.
 
 To remove the package without deleting those volumes: `sudo wingman uninstall --yes`. `sudo wingman uninstall --purge` stops each unit before deleting its file and copies `/etc/wingman/env` to `/var/lib/wingman/recovery/env`. A later install over the kept volumes reads that copy. If it is missing, the wizard shows the full explanation and asks for a volume reset or the previous database and admin passwords.
+
+## Automated checks
+
+Deterministic tests do not install packages and do not read `/etc/wingman`. They need Python 3 and Node.js on `PATH` (`tests/wizard_screens.mjs` walks the wizard). `python-docx` and `openpyxl` are optional; those tests skip when the importer is missing.
+
+```bash
+python3 -u -m unittest -v -t . \
+  tests.test_components tests.test_design_review tests.test_egress_proxy.SpliceTests \
+  tests.test_omarchy.TtyTests tests.test_rc5.IptablesAndHashTests
+```
+
+The full discovery also runs installers and container checks. It needs the same Node.js prerequisite. These stay skipped until the machine provides them: `python-docx`, `openpyxl`, a running Docker daemon (including the Arch image smoke), `WINGMAN_TEST_DATABASE` for Postgres, `WINGMAN_BROWSER=1` for Chromium, and `WINGMAN_SANDBOX=1` for gVisor. Do not export `TF_LLM_API_KEY`, `DREAMCATCHER_GROK_API_KEY`, or `XAI` keys.
+
+```bash
+timeout 400 env -u TF_LLM_API_KEY -u DREAMCATCHER_GROK_API_KEY -u XAI -u XAI_API_KEY \
+  python3 -u -m unittest discover -v -s tests -t . -p 'test_*.py'
+```
+
+The known-bad SkillSpector directory scan stays a required integration gate. It runs the pinned CLI inside `unshare --net`. `--no-llm` and `PIP_NO_INDEX` do not prove the scanner is offline. The pinned wheel is `supply/skillspector.pin` (`skillspector-2.13.0-py3-none-any.whl`, sha256 `41e097b4127c0aa0732ad31cc909f8aee0b907d97816c866a55b8e782a6ca6dc`). The directory scan's stdout contract is not yet verified against that CLI.

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -69,6 +70,10 @@ class InstallerInputTests(unittest.TestCase):
         self._every_wizard_screen_has_a_control()
 
     def _every_wizard_screen_has_a_control(self) -> None:
+        # Prerequisite: Node.js on PATH. tests/wizard_screens.mjs is the wizard walk.
+        # A missing interpreter is a setup failure, not a skipped test.
+        if shutil.which("node") is None:
+            self.fail("Node.js is required on PATH to run tests/wizard_screens.mjs. Install Node.js and re-run this test.")
         completed = subprocess.run(
             ["node", str(ROOT / "tests" / "wizard_screens.mjs")],
             capture_output=True,

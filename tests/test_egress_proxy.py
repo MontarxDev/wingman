@@ -246,6 +246,11 @@ class SpliceTests(unittest.TestCase):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        secrets = Path(tempfile.mkdtemp()) / "secrets"
+        previous_secrets = os.environ.get("WINGMAN_SECRETS")
+        previous_env = os.environ.get("WINGMAN_ENV_FILE")
+        os.environ["WINGMAN_SECRETS"] = str(secrets)
+        os.environ["WINGMAN_ENV_FILE"] = str(secrets.parent / "env")
         try:
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 open_without_redirect(f"http://127.0.0.1:{port}/health", timeout=2)
@@ -257,6 +262,14 @@ class SpliceTests(unittest.TestCase):
             self.assertIn("/api/v1/auths/signin", signin.exception.path)
         finally:
             server.shutdown()
+            if previous_secrets is None:
+                os.environ.pop("WINGMAN_SECRETS", None)
+            else:
+                os.environ["WINGMAN_SECRETS"] = previous_secrets
+            if previous_env is None:
+                os.environ.pop("WINGMAN_ENV_FILE", None)
+            else:
+                os.environ["WINGMAN_ENV_FILE"] = previous_env
         self.assertIn("disable --now wingman-egress-proxy.service", (ROOT / "scripts" / "egress.sh").read_text())
         from lib.access import access_model_ids
 
