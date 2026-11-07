@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -274,6 +275,122 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(approved["enabled"])
         logged = audit_fields(waiting["skillspector"])
         self.assertNotIn("slack-token-9421", json.dumps(logged))
+
+
+class HostScanRouteTests(unittest.TestCase):
+    def _binary(self) -> Path:
+        folder = Path(tempfile.mkdtemp())
+        binary = folder / "skillspector"
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o755)
+        return binary
+
+    def _quiet(self) -> None:
+        os.environ.pop("WINGMAN_SKILLSPECTOR_SOCKET", None)
+        os.environ.pop("WINGMAN_SKILLSPECTOR_ISOLATED", None)
+
+    def test_a_host_without_a_namespace_does_not_scan_on_the_network(self) -> None:
+        from lib import skillspector as scanner
+
+        binary = self._binary()
+        calls = []
+        self._quiet()
+        os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)
+        try:
+            with unittest.mock.patch("lib.skillspector.shutil.which", return_value=None), unittest.mock.patch(
+                "lib.skillspector.subprocess.run", side_effect=AssertionError("direct scan")
+            ):
+                set_runner(None)
+                report = scanner.scan_text("hello", force=True)
+        finally:
+            os.environ.pop("WINGMAN_SKILLSPECTOR", None)
+            set_runner(None)
+        self.assertEqual(calls, [])
+        self.assertEqual(report["recommendation"], "UNSCANNED")
+        self.assertTrue(report["blocked"])
+        self.assertIsNone(report["score"])
+
+    def test_a_failed_namespace_is_not_retried_directly(self) -> None:
+        from lib import skillspector as scanner
+
+        binary = self._binary()
+        calls = []
+
+        class Result:
+            returncode = 1
+            stdout = ""
+            stderr = "unshare: write failed /proc/self/uid_map: Operation not permitted\n"
+
+        def fake_run(argv, **kwargs):
+            del kwargs
+            calls.append(list(argv))
+            return Result()
+
+        self._quiet()
+        os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)
+        try:
+            with unittest.mock.patch("lib.skillspector.shutil.which", return_value="/usr/bin/unshare"), unittest.mock.patch(
+                "lib.skillspector.subprocess.run", fake_run
+            ):
+                set_runner(None)
+                report = scanner.scan_text("hello", force=True)
+        finally:
+            os.environ.pop("WINGMAN_SKILLSPECTOR", None)
+            set_runner(None)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "unshare")
+        self.assertIn("--net", calls[0])
+        self.assertNotIn(str(binary), calls[0][:1])
+        self.assertEqual(report["recommendation"], "UNSCANNED")
+        self.assertTrue(report["blocked"])
+
+    def test_the_isolated_sidecar_runs_the_binary_once_without_unshare(self) -> None:
+        from lib import skillspector as scanner
+
+        binary = self._binary()
+        calls = []
+
+        class Result:
+            returncode = 1
+            stdout = ""
+            stderr = ""
+
+        def fake_run(argv, **kwargs):
+            del kwargs
+            calls.append(list(argv))
+            return Result()
+
+        self._quiet()
+        os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)
+        os.environ["WINGMAN_SKILLSPECTOR_ISOLATED"] = "1"
+        try:
+            with unittest.mock.patch("lib.skillspector.subprocess.run", fake_run):
+                set_runner(None)
+                report = scanner.scan_text("hello", force=True)
+        finally:
+            os.environ.pop("WINGMAN_SKILLSPECTOR", None)
+            os.environ.pop("WINGMAN_SKILLSPECTOR_ISOLATED", None)
+            set_runner(None)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], str(binary))
+        self.assertIn("--no-llm", calls[0])
+        self.assertNotIn("unshare", calls[0])
+        self.assertEqual(report["recommendation"], "UNSCANNED")
+
+    def test_the_wheelhouse_lock_keeps_pip_out_of_the_wheels(self) -> None:
+        lock = json.loads((ROOT / "supply" / "skillspector.lock.json").read_text())
+        pin = json.loads((ROOT / "supply" / "skillspector.pin").read_text())
+        names = [row["name"] for row in lock["wheels"]]
+        self.assertEqual(len(lock["wheels"]), 66)
+        self.assertEqual(len(names), len(set(names)))
+        self.assertNotIn("pip", names)
+        self.assertEqual(lock["pip_bootstrap"]["name"], "pip")
+        self.assertEqual(lock["pip_bootstrap"]["version"], "24.0")
+        self.assertIsNone(lock["pip_bootstrap"]["wheel"])
+        pinned = next(row for row in lock["wheels"] if row["name"] == "skillspector")
+        self.assertEqual(pinned["version"], pin["version"])
+        self.assertEqual(pinned["sha256"], pin["sha256"])
+        self.assertEqual(pinned["filename"], pin["wheel"])
 
 
 class ScanDiagnosticTests(unittest.TestCase):

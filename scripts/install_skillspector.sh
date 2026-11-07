@@ -67,6 +67,22 @@ def offline_artifact(path: Path) -> bool:
 
 links = [path for path in wheel.parent.iterdir() if path != wheel and offline_artifact(path)]
 if links:
+    lock_path = Path(pin_path).with_name("skillspector.lock.json")
+    if lock_path.is_file():
+        lock = json.loads(lock_path.read_text())
+        for item in lock["wheels"]:
+            staged = wheel.parent / item["filename"]
+            if not staged.is_file():
+                sys.stderr.write(
+                    "Pinned wheelhouse is missing "
+                    + item["filename"]
+                    + ". Place the locked wheels next to the SkillSpector wheel. pip is created by the venv and is not one of those wheels.\n"
+                )
+                sys.exit(1)
+            digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+            if digest != item["sha256"]:
+                sys.stderr.write("Pinned wheel hash does not match the lock: " + item["filename"] + ".\n")
+                sys.exit(1)
     command.extend(["--no-index", "--find-links", str(wheel.parent)])
 command.append(str(wheel))
 subprocess.run(command, check=True)

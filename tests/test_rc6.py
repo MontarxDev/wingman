@@ -474,7 +474,8 @@ class SkillInvocationTests(Rc6Tests):
             with patch("lib.skillspector.shutil.which", side_effect=hide_unshare):
                 with tempfile.TemporaryDirectory() as tmp:
                     fallback = scan_text(plain, policy_path=Path(tmp) / "fallback.json")
-            check(fallback, blocked=False)
+            self.assertEqual(fallback.get("recommendation"), "UNSCANNED")
+            self.assertTrue(fallback.get("blocked"))
             if os.geteuid() != 0:
                 probe = subprocess.run(["sudo", "-n", "true"], capture_output=True, text=True, check=False)
                 if probe.returncode != 0:

@@ -420,19 +420,17 @@ def _run_cli(text: str, *, kind: str, llm: bool) -> dict:
     with tempfile.TemporaryDirectory(prefix="wingman-scan-") as tmp:
         root = Path(tmp)
         (root / "SKILL.md").write_text(_markdown(kind, text), encoding="utf-8")
-        # The chat-gate container cannot unshare. An already isolated scanner
-        # execs the binary. On the host, unshare --net is still tried first.
-        # The proxy variables still point at a closed port.
-        attempts = []
+        # The supported offline path is the network-none sidecar, which sets
+        # WINGMAN_SKILLSPECTOR_ISOLATED and execs the pinned CLI directly.
+        # A host scan uses unshare --net only. A failed namespace is not
+        # retried on the host network.
         isolated = _isolated()
-        if llm and not isolated and not shutil.which("unshare"):
-            return _unscanned("The local review needs the same host tools as the static scan.")
-        if not llm and not isolated and shutil.which("unshare"):
-            attempts.append(scan_command(binary, root, llm=False))
-        if llm and not isolated:
-            attempts.append(scan_command(binary, root, llm=True))
+        if isolated:
+            attempts = [_direct_scan(binary, root, llm=False)]
+        elif not shutil.which("unshare"):
+            return _unscanned("SkillSpector has no network namespace and the offline sidecar is not configured.")
         else:
-            attempts.append(_direct_scan(binary, root, llm=False))
+            attempts = [scan_command(binary, root, llm=llm)]
         env = build_scan_env(llm=llm, home=str(root))
         saw_timeout = False
         for command in attempts:
