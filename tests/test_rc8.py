@@ -716,15 +716,31 @@ class SkillImageTests(unittest.TestCase):
         )
         self.assertEqual(built.returncode, 0, built.stderr[-800:])
         try:
-            version = subprocess.run(
+            # The canonical directory scan already runs the CLI through the
+            # production entrypoint. This read is the installed package only.
+            recorded = subprocess.run(
                 docker
-                + ["run", "--rm", "--network", "none", "--user", "65532:65532", "--entrypoint", "/opt/skillspector-venv/bin/skillspector", tag, "--version"],
+                + [
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "--entrypoint",
+                    "python",
+                    tag,
+                    "-c",
+                    "from pathlib import Path\n"
+                    "metas = list(Path('/opt/skillspector-venv/lib').glob('python*/site-packages/skillspector-*.dist-info/METADATA'))\n"
+                    "assert len(metas) == 1\n"
+                    "print(metas[0].read_text())\n",
+                ],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            self.assertEqual(version.returncode, 0, version.stderr[-800:])
-            self.assertIn("2.13.0", version.stdout + version.stderr)
+            self.assertEqual(recorded.returncode, 0, recorded.stderr[-800:])
+            self.assertIn("\nVersion: 2.13.0\n", "\n" + recorded.stdout + "\n")
+            self.assertNotIn("/opt/skillspector-venv/bin/skillspector", recorded.args)
         finally:
             subprocess.run(docker + ["rmi", "-f", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
