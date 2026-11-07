@@ -53,8 +53,16 @@ class SkillVenvUpgradeTests(unittest.TestCase):
         self.assertIn("are the same file", combined)
         self.assertIn(str(link), combined)
         _symlink_venv(venv)
+        from lib.skillspector import WheelhouseError
+        from tests.skillspector_ready import require_offline_wheelhouse
+
+        try:
+            house = require_offline_wheelhouse("child")
+        except WheelhouseError as exc:
+            self.fail(str(exc))
         env = os.environ.copy()
         env["WINGMAN_SKILLSPECTOR_VENV"] = str(venv)
+        env["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(house)
         installed = subprocess.run(
             ["bash", str(ROOT / "scripts" / "install_skillspector.sh")],
             capture_output=True,

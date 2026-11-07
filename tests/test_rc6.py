@@ -438,8 +438,16 @@ class SkillInvocationTests(Rc6Tests):
         self.assertNotIn("--map-root-user", rooted)
         binary = Path("/tmp/skillspector-venv/bin/skillspector")
         if not binary.is_file():
+            from lib.skillspector import WheelhouseError
+            from tests.skillspector_ready import require_offline_wheelhouse
+
+            try:
+                house = require_offline_wheelhouse("child")
+            except WheelhouseError as exc:
+                self.fail(str(exc))
             env = os.environ.copy()
             env["WINGMAN_SKILLSPECTOR_VENV"] = "/tmp/skillspector-venv"
+            env["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(house)
             subprocess.run(["bash", str(ROOT / "scripts" / "install_skillspector.sh")], check=True, env=env, timeout=180)
         previous = os.environ.get("WINGMAN_SKILLSPECTOR")
         os.environ["WINGMAN_SKILLSPECTOR"] = str(binary)

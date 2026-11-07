@@ -699,6 +699,13 @@ class SkillImageTests(unittest.TestCase):
             self.skipTest("docker run did not finish")
         self.assertNotEqual(host.returncode, 0)
         self.assertIn("not found", (host.stdout + host.stderr).lower())
+        from lib.skillspector import WheelhouseError
+        from tests.skillspector_ready import require_offline_wheelhouse
+
+        try:
+            require_offline_wheelhouse("docker-context")
+        except WheelhouseError as exc:
+            self.fail(str(exc))
         tag = f"wingman-skillspector:rc8shebang-{os.getpid()}"
         built = subprocess.run(
             docker + ["build", "-f", str(ROOT / "compose" / "skillspector.Dockerfile"), "-t", tag, str(ROOT)],

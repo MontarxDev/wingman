@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import socket
 import stat
 import subprocess
@@ -430,6 +431,62 @@ class HostScanRouteTests(unittest.TestCase):
                 (house / "beta-1-py3-none-any.whl").write_bytes(two)
                 require_locked_wheelhouse(house, lock)
 
+    def test_preflight_names_a_missing_set_and_a_bad_hash_without_download(self) -> None:
+        from lib.skillspector import WheelhouseError, child_wheelhouse, docker_wheelhouse, offline_wheelhouse_preflight
+
+        def bomb(*_args, **_kwargs):
+            raise AssertionError("network")
+
+        one = b"wheel-one"
+        two = b"wheel-two"
+        lock = {
+            "wheels": [
+                {"name": "alpha", "filename": "alpha-1-py3-none-any.whl", "sha256": hashlib.sha256(one).hexdigest()},
+                {"name": "beta", "filename": "beta-1-py3-none-any.whl", "sha256": hashlib.sha256(two).hexdigest()},
+            ]
+        }
+        lock_path = ROOT / "supply" / "skillspector.lock.json"
+        before = lock_path.read_bytes()
+        missing = Path(tempfile.mkdtemp()) / "absent"
+        with unittest.mock.patch("urllib.request.urlopen", bomb):
+            with self.assertRaises(WheelhouseError) as absent:
+                offline_wheelhouse_preflight(missing, lock, role="child")
+            self.assertIn("external prerequisite", str(absent.exception))
+            self.assertIn("child wheelhouse", str(absent.exception))
+            self.assertIn("Nothing was downloaded", str(absent.exception))
+            self.assertFalse(missing.exists())
+            house = Path(tempfile.mkdtemp())
+            (house / "alpha-1-py3-none-any.whl").write_bytes(one)
+            with self.assertRaises(WheelhouseError) as short:
+                offline_wheelhouse_preflight(house, lock, role="docker-context")
+            self.assertIn("external prerequisite", str(short.exception))
+            self.assertIn("missing=1", str(short.exception))
+            self.assertIn("extra=0", str(short.exception))
+            (house / "beta-1-py3-none-any.whl").write_bytes(b"tampered")
+            with self.assertRaises(WheelhouseError) as tampered:
+                offline_wheelhouse_preflight(house, lock, role="docker-context")
+            self.assertIn("failed closure", str(tampered.exception))
+            self.assertIn("beta-1-py3-none-any.whl", str(tampered.exception))
+            (house / "beta-1-py3-none-any.whl").write_bytes(two)
+            offline_wheelhouse_preflight(house, lock, role="child")
+            with self.assertRaises(WheelhouseError):
+                offline_wheelhouse_preflight(house, lock, role="image")
+        self.assertEqual(lock_path.read_bytes(), before)
+        previous = os.environ.get("WINGMAN_SKILLSPECTOR_WHEELHOUSE")
+        os.environ["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(house)
+        try:
+            self.assertEqual(child_wheelhouse(ROOT), house)
+            self.assertEqual(docker_wheelhouse(ROOT), ROOT / "supply" / "wheels")
+        finally:
+            if previous is None:
+                os.environ.pop("WINGMAN_SKILLSPECTOR_WHEELHOUSE", None)
+            else:
+                os.environ["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = previous
+        script = (ROOT / "scripts" / "preflight_skillspector_wheelhouse.sh").read_text()
+        self.assertIn("offline_wheelhouse_preflight", script)
+        self.assertNotIn("stage_locked_wheelhouse", script)
+        self.assertNotIn("urlopen", script)
+
     def test_offline_install_rejects_an_incomplete_wheelhouse_before_pip(self) -> None:
         venv = Path(tempfile.mkdtemp()) / "venv"
         house = Path(tempfile.mkdtemp())
@@ -593,6 +650,11 @@ class HostScanRouteTests(unittest.TestCase):
 
 class CredentialPreflightTests(unittest.TestCase):
     def test_kernel_credentials_match_the_startup_rules(self) -> None:
+        if shutil.which("newuidmap") is None or shutil.which("newgidmap") is None:
+            message = "external prerequisite: newuidmap is not available; kernel credential assertions were not run"
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail(message)
+            self.skipTest(message)
         completed = subprocess.run(
             [sys.executable, str(ROOT / "tests" / "scanner_priv_harness.py")],
             capture_output=True,
@@ -600,6 +662,11 @@ class CredentialPreflightTests(unittest.TestCase):
             timeout=30,
             check=False,
         )
+        if completed.returncode == 2 and "UNTESTED: newuidmap" in completed.stdout:
+            message = "external prerequisite: newuidmap is not available; kernel credential assertions were not run"
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail(message)
+            self.skipTest(message)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("restricted-root-list-0700-denied:13", completed.stdout)
         self.assertIn("restricted-root-list-0750-denied:13", completed.stdout)
@@ -812,8 +879,16 @@ class InstalledScannerTests(unittest.TestCase):
 
     def test_the_pinned_scanner_blocks_the_known_bad_sample_offline(self) -> None:
         if not Path(self.binary).is_file():
+            from lib.skillspector import WheelhouseError
+            from tests.skillspector_ready import require_offline_wheelhouse
+
+            try:
+                house = require_offline_wheelhouse("child")
+            except WheelhouseError as exc:
+                self.fail(str(exc))
             env = os.environ.copy()
             env["WINGMAN_SKILLSPECTOR_VENV"] = "/tmp/skillspector-venv"
+            env["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(house)
             subprocess.run(["bash", str(ROOT / "scripts" / "install_skillspector.sh")], check=True, env=env, timeout=180)
         os.environ["WINGMAN_SKILLSPECTOR"] = self.binary
         with tempfile.TemporaryDirectory() as tmp:

@@ -90,6 +90,48 @@ def require_locked_wheelhouse(directory: Path, lock: dict) -> None:
             raise WheelhouseError("A locked wheel hash does not match: " + filename)
 
 
+def child_wheelhouse(root: Path | None = None) -> Path:
+    """Directory the installer will read. An unset variable is the staged supply path.
+
+    It is not /tmp/wheelhouse. That default hid an empty checkout behind a
+    different path from the one the image copies.
+    """
+    configured = os.environ.get("WINGMAN_SKILLSPECTOR_WHEELHOUSE", "").strip()
+    if configured:
+        return Path(configured)
+    return install_tree(root) / "supply" / "wheels"
+
+
+def docker_wheelhouse(root: Path | None = None) -> Path:
+    """The build context directory COPY'd to /opt/scanner/wheelhouse.
+
+    This stays supply/wheels even when the child installer is pointed elsewhere.
+    """
+    return install_tree(root) / "supply" / "wheels"
+
+
+def offline_wheelhouse_preflight(directory: Path, lock: dict, *, role: str) -> None:
+    """Require the exact locked set. This does not download or rewrite the lock.
+
+    role is "child" or "docker-context". A missing directory or a short set is
+    an external prerequisite. A present file whose hash differs is a failed
+    closure. Either one is raised before pip or an image build.
+    """
+    if role not in {"child", "docker-context"}:
+        raise WheelhouseError("The wheelhouse preflight role is not child or docker-context.")
+    try:
+        require_locked_wheelhouse(directory, lock)
+    except WheelhouseError as exc:
+        text = str(exc)
+        if "is missing" in text or "not the locked set" in text:
+            kind = "external prerequisite"
+        else:
+            kind = "failed closure"
+        raise WheelhouseError(
+            f"{kind}: {role} wheelhouse {directory}. {text} Nothing was downloaded and the lock was not rewritten."
+        ) from exc
+
+
 def sample_runner(text: str, *, kind: str = "skill", llm: bool = False) -> dict:
     """A stand-in used by unit tests. The known-bad phrase maps to a high finding."""
     pin = read_pin()
