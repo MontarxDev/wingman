@@ -103,17 +103,54 @@ def _status_field(name: str) -> str | None:
     return None
 
 
+def _unlink_as_scanner(scratch: Path) -> None:
+    """Unlink a 65532-owned scratch before the host process has to."""
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setgid(SCANNER_ID)
+            os.setuid(SCANNER_ID)
+            scratch.unlink()
+        except OSError:
+            pass
+        os._exit(0)
+    os.waitpid(pid, 0)
+
+
+def _release_scratch(scratch: Path, chown_ok: bool) -> None:
+    """Give the scratch file back to namespace root, or remove it as uid 65532."""
+    if chown_ok:
+        try:
+            os.chown(scratch, 0, 0)
+        except OSError:
+            try:
+                os.chmod(scratch.parent, 0o777)
+            except OSError:
+                pass
+            _unlink_as_scanner(scratch)
+            return
+    try:
+        if scratch.is_symlink() or scratch.exists():
+            scratch.unlink()
+    except OSError:
+        if chown_ok:
+            _unlink_as_scanner(scratch)
+
+
 def _inside_record(work: Path) -> dict:
     scratch = work / "chown-65532"
     fd = os.open(scratch, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o644)
     os.close(fd)
     chown: dict
+    chown_ok = False
     try:
         os.chown(scratch, SCANNER_ID, SCANNER_ID)
     except OSError as exc:
         chown = {"ok": False, "errno": exc.errno, "errno_name": _errno_name(exc.errno)}
     else:
+        chown_ok = True
         chown = {"ok": True, "errno": None, "errno_name": None}
+    _release_scratch(scratch, chown_ok)
     return {
         "uid_map": _read_text("/proc/self/uid_map"),
         "gid_map": _read_text("/proc/self/gid_map"),
@@ -137,16 +174,25 @@ def _map_child(pid: int, helper: str, outside: int, subid: int) -> None:
         raise OSError(errno.EPERM, f"{helper} exited {result.returncode} {detail}", helper)
 
 
-def _remove_work(work: Path) -> None:
+def _remove_work(work: Path) -> str | None:
+    """Remove the diagnostic directory. Return its path if it is still present."""
     try:
-        for child in work.iterdir():
-            if child.is_symlink() or not child.is_dir():
-                child.unlink()
-            else:
-                child.rmdir()
-        work.rmdir()
+        if work.is_symlink() or not work.is_dir():
+            work.unlink()
+        else:
+            for child in list(work.iterdir()):
+                if child.is_symlink() or not child.is_dir():
+                    child.unlink()
+                else:
+                    child.rmdir()
+            work.rmdir()
     except OSError:
         pass
+    try:
+        work.lstat()
+    except FileNotFoundError:
+        return None
+    return str(work)
 
 
 def _run_namespace() -> dict:
@@ -184,6 +230,7 @@ def _run_namespace() -> dict:
     os.close(child_read)
     status = 0
     raw = b""
+    leftover: str | None = None
     try:
         if os.read(parent_read, 1) != b"R":
             raise OSError(errno.ECHILD, "child did not unshare")
@@ -211,7 +258,8 @@ def _run_namespace() -> dict:
             os.close(parent_read)
         except OSError:
             pass
-        _remove_work(work)
+        leftover = _remove_work(work)
+        _run_namespace.leftover = leftover
     if os.WIFSIGNALED(status):
         raise OSError(errno.ECHILD, f"child signal {os.WTERMSIG(status)}")
     if not raw:
@@ -223,11 +271,16 @@ def _run_namespace() -> dict:
 
 
 def main() -> int:
-    report = {"outside": _outside(), "inside": None, "namespace_error": None}
+    report = {"outside": _outside(), "inside": None, "namespace_error": None, "leftover": None}
+    _run_namespace.leftover = None
     try:
         report["inside"] = _run_namespace()
     except Exception as exc:
         report["namespace_error"] = f"{type(exc).__name__}: {exc}"[:500]
+    leftover = getattr(_run_namespace, "leftover", None)
+    if leftover:
+        report["leftover"] = f"leftover: {leftover}"
+        print(f"leftover: {leftover}", file=sys.stderr)
     json.dump(report, sys.stdout, sort_keys=True)
     sys.stdout.write("\n")
     return 0

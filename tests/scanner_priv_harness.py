@@ -224,6 +224,24 @@ def real_root_mode() -> bool:
     return execution_mode(os.geteuid(), _uid_map_text()) == "real-root"
 
 
+def choose_harness_mode(*, real_root: bool, github_actions: str | None, opt_in: str | None) -> str:
+    """CI root stays in a user namespace unless WINGMAN_HARNESS_REAL_ROOT=1.
+
+    Outside GitHub Actions, real root in the initial namespace is real-root.
+    """
+    if real_root and (github_actions != "true" or opt_in == "1"):
+        return "real-root"
+    return "userns"
+
+
+def selected_harness_mode() -> str:
+    return choose_harness_mode(
+        real_root=real_root_mode(),
+        github_actions=os.environ.get("GITHUB_ACTIONS"),
+        opt_in=os.environ.get("WINGMAN_HARNESS_REAL_ROOT"),
+    )
+
+
 def _full_initial_uid_map() -> bool:
     return uid_map_rows(_uid_map_text()) == [(0, 0, 4294967295)]
 
@@ -543,7 +561,12 @@ def _default_acl(path: Path) -> str:
 
 
 def _base_candidates() -> list[Path]:
-    """TMPDIR when set, then /tmp. Home and the runtime dir are last resorts."""
+    """TMPDIR when set, then /tmp. Home and the runtime dir are last resorts.
+
+    Real-root mode uses only /tmp. A caller TMPDIR must not move that tree.
+    """
+    if real_root_mode():
+        return [Path("/tmp")]
     found: list[Path] = []
     if os.environ.get("TMPDIR"):
         found.append(Path(os.environ["TMPDIR"]))
@@ -630,8 +653,9 @@ def _owned_work_parent() -> Path:
     """A fresh directory under a base uid 65532 can traverse.
 
     The directory is created with mkdtemp, so the name is not chosen in advance.
-    Home, XDG_RUNTIME_DIR, and the working directory are used only when they
-    and every ancestor have other-execute. A mode-0700 home does not qualify.
+    Real-root mode asks only for /tmp. Otherwise home, XDG_RUNTIME_DIR, and the
+    working directory are used only when they and every ancestor have
+    other-execute. A mode-0700 home does not qualify.
     """
     rejected: list[str] = []
     for base in _base_candidates():
@@ -1050,7 +1074,7 @@ def _missing_map_helpers() -> list[str]:
 
 
 def main() -> int:
-    if real_root_mode():
+    if selected_harness_mode() == "real-root":
         try:
             return kernel_child()
         except HarnessError as exc:

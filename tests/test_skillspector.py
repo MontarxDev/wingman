@@ -1082,14 +1082,63 @@ class CredentialPreflightTests(unittest.TestCase):
         self.assertIn("migrated-after-drop=0", completed.stdout)
         self.assertIn("root-without-caps-list-denied:13", completed.stdout)
         self.assertIn("work-root=directory:", completed.stdout)
-        if "mode=real-root" in completed.stdout:
+        import tests.scanner_priv_harness as harness
+
+        expected = harness.selected_harness_mode()
+        self.assertIn(f"mode={expected}", completed.stdout)
+        if expected == "real-root":
+            self.assertNotIn("mode=userns", completed.stdout)
             self.assertIn("setgroups-cleared=1", completed.stdout)
             self.assertIn("nnp=1", completed.stdout)
             self.assertIn("caps-zero=1", completed.stdout)
             self.assertNotIn("UNTESTED: setgroups", completed.stdout)
         else:
-            self.assertIn("mode=userns", completed.stdout)
+            self.assertNotIn("mode=real-root", completed.stdout)
             self.assertIn("UNTESTED: setgroups", completed.stdout)
+
+    def test_ci_root_requires_an_explicit_real_root_opt_in(self) -> None:
+        import tests.scanner_priv_harness as harness
+
+        choose = harness.choose_harness_mode
+        self.assertEqual(choose(real_root=True, github_actions="true", opt_in=None), "userns")
+        self.assertEqual(choose(real_root=True, github_actions="true", opt_in="0"), "userns")
+        self.assertEqual(choose(real_root=True, github_actions="true", opt_in="1"), "real-root")
+        self.assertEqual(choose(real_root=True, github_actions=None, opt_in=None), "real-root")
+        self.assertEqual(choose(real_root=False, github_actions="true", opt_in="1"), "userns")
+        self.assertEqual(choose(real_root=False, github_actions=None, opt_in=None), "userns")
+
+    def test_real_root_work_base_is_only_tmp(self) -> None:
+        import tests.scanner_priv_harness as harness
+
+        blocked = Path(tempfile.mkdtemp(prefix="wm-rootbase-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, blocked, ignore_errors=True)
+        os.chmod(blocked, 0o700)
+        held = {name: os.environ.get(name) for name in ("TMPDIR", "XDG_RUNTIME_DIR", "HOME")}
+        os.environ["TMPDIR"] = str(blocked)
+        os.environ["XDG_RUNTIME_DIR"] = str(blocked)
+        os.environ["HOME"] = str(blocked)
+        root: Path | None = None
+        try:
+            with unittest.mock.patch.object(harness, "real_root_mode", return_value=True):
+                self.assertEqual(harness._base_candidates(), [Path("/tmp")])
+                root = harness._work_root()
+                resolved = root.resolve()
+                self.assertTrue(str(resolved).startswith("/tmp/wm-priv-"), resolved)
+                self.assertNotIn(blocked.resolve(), resolved.parents)
+            harness._discard_work_root(root)
+            self.assertFalse(root.exists())
+            self.assertFalse(root.parent.exists())
+            root = None
+            with unittest.mock.patch.object(harness, "real_root_mode", return_value=False):
+                self.assertEqual(harness._base_candidates()[0], Path(blocked))
+        finally:
+            if root is not None and root.exists():
+                harness._discard_work_root(root)
+            for name, value in held.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
     def test_apparmor_userns_denial_is_named_only_for_that_label(self) -> None:
         import tests.scanner_priv_harness as harness
@@ -1153,6 +1202,28 @@ class CredentialPreflightTests(unittest.TestCase):
         self.assertIn("kernel.apparmor_restrict_unprivileged_userns", report["outside"]["sysctl"])
         self.assertIn("aa_status_enabled_rc", report["outside"])
         self.assertTrue(report["inside"] is None or "chown_65532" in report["inside"])
+        self.assertIn("leftover", report)
+        self.assertIsNone(report["leftover"])
+        self.assertNotIn("leftover:", completed.stderr)
+        self.assertFalse(list(Path("/tmp").glob("wm-userns-diag-*")))
+
+    def test_userns_diag_success_chown_leaves_no_tree(self) -> None:
+        completed = subprocess.run(
+            [sys.executable, str(ROOT / "tests" / "userns_diag.py")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        report = json.loads(completed.stdout)
+        inside = report["inside"]
+        self.assertIsNotNone(inside)
+        label = inside.get("apparmor_current") or inside.get("attr_current") or ""
+        if "unprivileged_userns" not in str(label):
+            self.assertTrue(inside["chown_65532"]["ok"], report)
+        self.assertIsNone(report["leftover"])
+        self.assertNotIn("leftover:", completed.stderr)
         self.assertFalse(list(Path("/tmp").glob("wm-userns-diag-*")))
 
     def test_a_0700_ancestor_is_rejected_before_the_scanner_uid(self) -> None:
