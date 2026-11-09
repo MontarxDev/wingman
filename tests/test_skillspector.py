@@ -1098,7 +1098,8 @@ class CredentialPreflightTests(unittest.TestCase):
         import tests.scanner_priv_harness as harness
 
         parent = Path(tempfile.mkdtemp(prefix="wm-migrated-"))
-        extra = next((gid for gid in os.getgroups() if gid not in (os.getgid(), 100000)), None)
+        mapped_gid = harness._first_subid("/etc/subgid")
+        extra = next((gid for gid in os.getgroups() if gid not in (os.getgid(), mapped_gid)), None)
         if extra is not None:
             os.chown(parent, os.getuid(), extra)
             os.chmod(parent, 0o3777)
@@ -1129,10 +1130,71 @@ class CredentialPreflightTests(unittest.TestCase):
             (parent / "proof").write_text(recorded.decode())
             return 0
 
-        code, _ = harness._spawn(body)
+        code, output = harness._spawn(body)
         proof = parent / "proof"
-        self.assertEqual(code, 0, proof.read_text() if proof.exists() else "setup failed")
+        self.assertEqual(code, 0, output or (proof.read_text() if proof.exists() else "setup failed"))
         self.assertEqual(proof.read_text().strip(), "65532 65532 0700 65532 65532 0660")
+
+    def test_scanner_ids_come_from_subordinate_ranges(self) -> None:
+        missing = [name for name in ("newuidmap", "newgidmap") if shutil.which(name) is None]
+        if missing:
+            verb = "is" if len(missing) == 1 else "are"
+            self._stop_for_missing_helper(
+                f"external prerequisite: {' and '.join(missing)} {verb} not available; kernel credential assertions were not run"
+            )
+        import tests.scanner_priv_harness as harness
+
+        def body() -> int:
+            sys.stdout.write(Path("/proc/self/uid_map").read_text())
+            sys.stdout.write("---\n")
+            sys.stdout.write(Path("/proc/self/gid_map").read_text())
+            return 0
+
+        code, output = harness._spawn(body)
+        self.assertEqual(code, 0, output)
+        uid_text, _, gid_text = output.partition("---\n")
+
+        def rows(text: str) -> list[tuple[int, int, int]]:
+            parsed = []
+            for line in text.splitlines():
+                parts = line.split()
+                if len(parts) == 3 and all(part.isdigit() for part in parts):
+                    parsed.append((int(parts[0]), int(parts[1]), int(parts[2])))
+            return parsed
+
+        self.assertIn((0, os.getuid(), 1), rows(uid_text))
+        self.assertIn((harness.SCANNER_UID, harness._first_subid("/etc/subuid"), 1), rows(uid_text))
+        self.assertIn((0, os.getgid(), 1), rows(gid_text))
+        self.assertIn((harness.SCANNER_GID, harness._first_subid("/etc/subgid"), 1), rows(gid_text))
+
+    def test_a_missing_scanner_mapping_reports_the_syscall(self) -> None:
+        missing = [name for name in ("newuidmap", "newgidmap") if shutil.which(name) is None]
+        if missing:
+            verb = "is" if len(missing) == 1 else "are"
+            self._stop_for_missing_helper(
+                f"external prerequisite: {' and '.join(missing)} {verb} not available; kernel credential assertions were not run"
+            )
+        import tests.scanner_priv_harness as harness
+
+        work = Path(tempfile.mkdtemp(prefix="wm-nomap-"))
+
+        def body() -> int:
+            harness.preflight(work)
+            return 0
+
+        code, output = harness._spawn(body, map_scanner=False)
+        self.assertNotEqual(code, 0)
+        self.assertIn("preflight uid_map", output)
+        self.assertIn("errno=EINVAL:22", output)
+        self.assertIn("syscall=setgid", output)
+        self.assertIn("uid_map:", output)
+        self.assertIn("gid_map:", output)
+        self.assertIn("setgroups:", output)
+        self.assertIn("preflight chown-65532", output)
+        self.assertIn("syscall=chown", output)
+        self.assertIn("errno=", output.split("preflight chown-65532", 1)[1])
+        self.assertIn("fstype=", output)
+        self.assertNotIn("SKILL.md", output)
 
 
 class SidecarBoundTests(unittest.TestCase):
