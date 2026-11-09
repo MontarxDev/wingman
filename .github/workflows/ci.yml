@@ -128,5 +128,18 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - name: Cache the locked SkillSpector wheelhouse
+        uses: actions/cache@v4
+        with:
+          path: supply/wheels
+          key: skillspector-wheels-${{ hashFiles('supply/skillspector.lock.json') }}
+      - name: Stage the locked SkillSpector wheelhouse
+        run: |
+          sudo apt-get update && sudo apt-get install -y python3-pip
+          if bash scripts/preflight_skillspector_wheelhouse.sh; then
+            echo "cached wheelhouse matches the lock"
+          else
+            bash scripts/ci_populate_skillspector_wheels.sh
+          fi
       - name: Install the package and complete the wizard
         run: sudo bash tests/e2e_deb.sh

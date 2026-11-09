@@ -24,7 +24,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.admin.agent import AdminAgent
-from lib.chatgate import REVOKED_SESSION, Gate
+from lib.chatgate import BAD_CODE, REVOKED_SESSION, Gate
 from lib.compat import migrate
 from lib.copilot import analyze
 from lib.copilot import save_policy
@@ -1071,7 +1071,15 @@ class RealChatTests(unittest.TestCase):
         caddy_name = f"wingman-rc8-caddy-{os.getpid()}"
         caddy_text = render_caddy({})
         caddy_text = caddy_text.replace("chat-gate:8080", f"127.0.0.1:{front_port}")
-        caddy_text = caddy_text.replace(":80 {", f":{caddy_port} {{", 1)
+        # The first :80 site only redirects other hosts. The chat policy is on
+        # the localhost site, so that is the listener this test requests.
+        local_site = "http://127.0.0.1, http://localhost {"
+        self.assertIn(local_site, caddy_text)
+        caddy_text = caddy_text.replace(
+            local_site,
+            f"http://127.0.0.1:{caddy_port}, http://localhost:{caddy_port} {{",
+            1,
+        )
         caddyfile = root / "Caddyfile"
         caddyfile.write_text(caddy_text)
         caddy = subprocess.run(
@@ -1139,7 +1147,7 @@ class RealChatTests(unittest.TestCase):
                 wrong = "000000" if current != "000000" else "111111"
                 page.locator("#totp").fill(wrong)
                 page.locator("#submit").click()
-                page.locator("#status").get_by_text("not valid").wait_for(timeout=10000)
+                page.locator("#status").get_by_text(BAD_CODE).wait_for(timeout=10000)
                 page.locator("#totp").fill(totp_code(secret, int(time.time())))
                 page.locator("#submit").click()
                 try:
