@@ -1083,6 +1083,72 @@ class CredentialPreflightTests(unittest.TestCase):
         self.assertIn("UNTESTED: setgroups", completed.stdout)
         self.assertIn("work-root=directory:", completed.stdout)
 
+    def test_a_0700_ancestor_is_rejected_before_the_scanner_uid(self) -> None:
+        import tests.scanner_priv_harness as harness
+
+        blocked = Path(tempfile.mkdtemp(prefix="wm-closed-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, blocked, ignore_errors=True)
+        os.chmod(blocked, 0o700)
+        work = blocked / "work"
+        work.mkdir(mode=0o755)
+        with self.assertRaises(harness.HarnessError) as caught:
+            harness._require_ancestors(work)
+        self.assertEqual(
+            str(caught.exception),
+            "preflight workdir: "
+            f"{work.resolve()} ancestor {blocked.resolve()} mode 0700 not traversable by mapped 65532",
+        )
+
+        home = Path(tempfile.mkdtemp(prefix="wm-home-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        os.chmod(home, 0o700)
+        held = {name: os.environ.get(name) for name in ("TMPDIR", "HOME", "XDG_RUNTIME_DIR")}
+        os.environ["TMPDIR"] = str(blocked)
+        os.environ["HOME"] = str(home)
+        os.environ.pop("XDG_RUNTIME_DIR", None)
+        root: Path | None = None
+        try:
+            root = harness._work_root()
+            resolved = root.resolve()
+            self.assertTrue(str(resolved).startswith("/tmp/wm-priv-"), resolved)
+            self.assertFalse(resolved.is_relative_to(blocked.resolve()))
+            self.assertFalse(resolved.is_relative_to(home.resolve()))
+            self.assertEqual(stat.S_IMODE(root.lstat().st_mode), 0o755)
+            self.assertFalse(root.lstat().st_mode & stat.S_ISGID)
+            self.assertEqual(root.lstat().st_uid, os.geteuid())
+            self.assertEqual(root.lstat().st_gid, os.getgid())
+            parent = root.parent
+            harness._discard_work_root(root)
+            self.assertFalse(root.exists())
+            self.assertFalse(parent.exists())
+            harness._discard_work_root(root)
+        finally:
+            if root is not None and root.exists():
+                harness._discard_work_root(root)
+            for name, value in held.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    def test_discard_reports_a_work_tree_that_remains(self) -> None:
+        import tests.scanner_priv_harness as harness
+
+        parent = Path(tempfile.mkdtemp(prefix="wm-keep-", dir="/tmp"))
+        root = parent / "left"
+        root.mkdir(mode=0o755)
+        os.chmod(parent, 0o555)
+        try:
+            with self.assertRaises(harness.HarnessError) as caught:
+                harness._discard_work_root(root)
+            message = str(caught.exception)
+            self.assertIn(f"preflight workdir: discard left {root}", message)
+            self.assertIn("errno=EACCES:13", message)
+            self.assertTrue(root.exists())
+        finally:
+            os.chmod(parent, 0o755)
+            shutil.rmtree(parent)
+
     def test_migrated_directory_is_created_without_namespace_root_chown(self) -> None:
         """The setup that failed on the unprivileged guest, using the real namespace.
 

@@ -25,6 +25,7 @@ SCANNER_GID = 65532
 _ACL_ABSENT = {errno.ENODATA, errno.EOPNOTSUPP, errno.ENOTSUP}
 if hasattr(errno, "ENOATTR"):
     _ACL_ABSENT.add(errno.ENOATTR)
+_WRAPPERS: set[tuple[int, int]] = set()
 
 
 class HarnessError(RuntimeError):
@@ -378,74 +379,139 @@ def _default_acl(path: Path) -> str:
     return ",".join(name for name in names if name == "system.posix_acl_default")
 
 
-def _owned_work_parent() -> Path:
-    """A directory the invoking user owns, so mkdtemp is not placed on root-owned /tmp."""
-    mapped_gid = os.getgid()
-    candidates: list[Path] = []
-    for name in ("TMPDIR", "XDG_RUNTIME_DIR"):
-        if os.environ.get(name):
-            candidates.append(Path(os.environ[name]))
-    candidates.append(Path.home())
-    candidates.append(Path.cwd())
-    rejected: list[str] = []
-    fallback: Path | None = None
-    for candidate in candidates:
+def _base_candidates() -> list[Path]:
+    """TMPDIR when set, then /tmp. Home and the runtime dir are last resorts."""
+    found: list[Path] = []
+    if os.environ.get("TMPDIR"):
+        found.append(Path(os.environ["TMPDIR"]))
+    found.append(Path("/tmp"))
+    if os.environ.get("XDG_RUNTIME_DIR"):
+        found.append(Path(os.environ["XDG_RUNTIME_DIR"]))
+    found.append(Path.home())
+    found.append(Path.cwd())
+    return found
+
+
+def _blocked_ancestor(path: Path, *, include_self: bool) -> tuple[Path, int] | None:
+    """An ancestor whose mode lacks other-execute. Sticky /tmp still qualifies."""
+    try:
+        resolved = path.resolve()
+    except OSError as exc:
+        raise HarnessError(
+            f"preflight workdir: {path} ancestor {path} "
+            f"mode unreadable:{_errno_text(exc.errno)} not traversable by mapped 65532"
+        ) from None
+    chain = [resolved, *resolved.parents] if include_self else list(resolved.parents)
+    for ancestor in chain:
         try:
-            resolved = candidate.resolve()
-            info = resolved.stat()
+            info = ancestor.lstat()
         except OSError as exc:
-            rejected.append(f"{candidate}:{_errno_text(exc.errno)}")
+            raise HarnessError(
+                f"preflight workdir: {resolved} ancestor {ancestor} "
+                f"mode unreadable:{_errno_text(exc.errno)} not traversable by mapped 65532"
+            ) from None
+        if stat.S_ISDIR(info.st_mode) and info.st_mode & stat.S_IXOTH:
             continue
-        if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
-            rejected.append(f"{resolved}:not-a-directory")
-            continue
-        if info.st_uid != os.geteuid():
-            rejected.append(f"{resolved}:uid={info.st_uid}")
-            continue
-        if not os.access(resolved, os.W_OK | os.X_OK):
-            rejected.append(f"{resolved}:not-writable")
-            continue
-        if info.st_gid == mapped_gid and not info.st_mode & stat.S_ISGID:
-            return resolved
-        if fallback is None:
-            fallback = resolved
-    if fallback is not None:
-        return fallback
+        return ancestor, stat.S_IMODE(info.st_mode)
+    return None
+
+
+def _require_ancestors(work: Path) -> None:
+    """uid 65532 must be able to walk to the work root. Owner access is not enough."""
+    blocked = _blocked_ancestor(work, include_self=False)
+    if blocked is None:
+        return
+    ancestor, mode = blocked
     raise HarnessError(
-        "preflight workdir: no directory owned by the invoking user "
-        + " ".join(rejected)
-        + " "
-        + _credential_state()
+        f"preflight workdir: {work.resolve()} ancestor {ancestor} "
+        f"mode {mode:04o} not traversable by mapped 65532"
     )
 
 
-def _work_root() -> Path:
-    """Create the harness directory without mounting.
+def _reject_base(base: Path) -> str | None:
+    try:
+        resolved = base.resolve()
+        info = resolved.lstat()
+    except OSError as exc:
+        return f"{base}:{_errno_text(exc.errno)}"
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        return f"{resolved}:not-a-directory"
+    if not os.access(resolved, os.W_OK | os.X_OK):
+        return f"{resolved}:not-writable"
+    try:
+        blocked = _blocked_ancestor(resolved, include_self=True)
+    except HarnessError as exc:
+        return str(exc).removeprefix("preflight workdir: ")
+    if blocked is None:
+        return None
+    ancestor, mode = blocked
+    return f"{resolved} ancestor {ancestor} mode {mode:04o} not traversable by mapped 65532"
 
-    The invoking user's primary gid is already mapped to the namespace gid.
-    The new directory is chowned to that gid, setgid is cleared, and default
-    ACLs are removed. stat must show that state before any uid 65532 step.
+
+def _remove_path(path: Path) -> None:
+    if path.is_symlink() or not path.is_dir():
+        path.unlink()
+        return
+    try:
+        children = list(path.iterdir())
+    except OSError:
+        # A directory owned by uid 65532 can be empty and still unlistable here.
+        path.rmdir()
+        return
+    for child in children:
+        _remove_path(child)
+    path.rmdir()
+
+
+def _owned_work_parent() -> Path:
+    """A fresh directory under a base uid 65532 can traverse.
+
+    The directory is created with mkdtemp, so the name is not chosen in advance.
+    Home, XDG_RUNTIME_DIR, and the working directory are used only when they
+    and every ancestor have other-execute. A mode-0700 home does not qualify.
     """
-    parent = _owned_work_parent()
-    try:
-        root = Path(tempfile.mkdtemp(prefix="wm-priv-", dir=parent))
-    except OSError as exc:
-        raise HarnessError(
-            "preflight workdir: " + _format_oserror(exc, "mkdtemp", str(parent)) + " " + _mount_fields(parent)
-        ) from None
-    syscall = "chown"
-    try:
-        os.chown(root, os.geteuid(), os.getgid())
-        syscall = "chmod"
-        os.chmod(root, 0o755)
-        syscall = "removexattr"
-        _strip_acls(root)
-    except OSError as exc:
-        _discard_work_root(root)
-        raise HarnessError(
-            "preflight workdir: " + _format_oserror(exc, syscall, str(root)) + " " + _mount_fields(root)
-        ) from None
-    info = root.lstat()
+    rejected: list[str] = []
+    for base in _base_candidates():
+        reason = _reject_base(base)
+        if reason is not None:
+            rejected.append(f"{base}:{reason}" if not str(base) in reason else reason)
+            continue
+        try:
+            parent = Path(tempfile.mkdtemp(prefix="wm-priv-", dir=base))
+        except OSError as exc:
+            rejected.append(_format_oserror(exc, "mkdtemp", str(base)))
+            continue
+        syscall = "chown"
+        try:
+            os.chown(parent, os.geteuid(), os.getgid())
+            syscall = "chmod"
+            os.chmod(parent, 0o755)
+            syscall = "removexattr"
+            _strip_acls(parent)
+            blocked = _blocked_ancestor(parent, include_self=True)
+            if blocked is not None:
+                ancestor, mode = blocked
+                raise HarnessError(
+                    f"preflight workdir: {parent.resolve()} ancestor {ancestor} "
+                    f"mode {mode:04o} not traversable by mapped 65532"
+                )
+        except (OSError, HarnessError) as exc:
+            _discard_directory(parent)
+            if isinstance(exc, HarnessError):
+                rejected.append(str(exc))
+            else:
+                rejected.append(_format_oserror(exc, syscall, str(parent)))
+            continue
+        _remember_wrapper(parent)
+        return parent
+    raise HarnessError(
+        "preflight workdir: " + " ".join(rejected) + " " + _credential_state()
+    )
+
+
+def _established(path: Path) -> list[str]:
+    """Owner, mapped primary gid, mode 0755, no setgid, and no default ACL."""
+    info = path.lstat()
     mode = stat.S_IMODE(info.st_mode)
     problems: list[str] = []
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
@@ -458,33 +524,110 @@ def _work_root() -> Path:
         problems.append(f"mode={mode:04o} expected=0755")
     if info.st_mode & stat.S_ISGID:
         problems.append("S_ISGID")
-    try:
-        acls = _default_acl(root)
-    except OSError as exc:
-        raise HarnessError(
-            "preflight workdir: " + _format_oserror(exc, "listxattr", str(root)) + " " + _mount_fields(root)
-        ) from None
+    acls = _default_acl(path)
     if acls:
         problems.append(f"default_acl={acls}")
-    if problems:
-        _discard_work_root(root)
+    return problems
+
+
+def _work_root() -> Path:
+    """Create the harness directory without mounting.
+
+    The parent is a private mkdtemp under /tmp, or under TMPDIR when that
+    directory and its ancestors are traversable by a mapped uid 65532. The
+    work directory is then chowned to the mapped primary gid, setgid is
+    cleared, and default ACLs are removed. stat and the ancestor walk must
+    pass before any uid 65532 step.
+    """
+    parent = _owned_work_parent()
+    try:
+        root = Path(tempfile.mkdtemp(prefix="wm-priv-", dir=parent))
+    except OSError as exc:
+        _discard_work_root(parent)
         raise HarnessError(
-            "preflight workdir: "
-            + " ".join(problems)
-            + f" path={root} parent={parent} "
-            + _credential_state()
-            + " "
-            + _mount_fields(root)
-        )
+            "preflight workdir: " + _format_oserror(exc, "mkdtemp", str(parent)) + " " + _mount_fields(parent)
+        ) from None
+    syscall = "chown"
+    try:
+        os.chown(root, os.geteuid(), os.getgid())
+        syscall = "chmod"
+        os.chmod(root, 0o755)
+        syscall = "removexattr"
+        _strip_acls(root)
+        problems = _established(root)
+        if problems:
+            raise HarnessError(
+                "preflight workdir: "
+                + " ".join(problems)
+                + f" path={root} parent={parent} "
+                + _credential_state()
+                + " "
+                + _mount_fields(root)
+            )
+        _require_ancestors(root)
+    except (OSError, HarnessError) as exc:
+        try:
+            _discard_work_root(root)
+        except HarnessError as leftover:
+            detail = str(exc) if isinstance(exc, HarnessError) else _format_oserror(exc, syscall, str(root))
+            raise HarnessError(detail + " " + str(leftover)) from None
+        if isinstance(exc, HarnessError):
+            raise
+        raise HarnessError(
+            "preflight workdir: " + _format_oserror(exc, syscall, str(root)) + " " + _mount_fields(root)
+        ) from None
     return root
 
 
+def _present(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _inode(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _remember_wrapper(path: Path) -> None:
+    key = _inode(path)
+    if key is not None:
+        _WRAPPERS.add(key)
+
+
+def _discard_directory(path: Path) -> None:
+    """Remove one directory tree. Raise if that path is still present."""
+    if not _present(path):
+        return
+    try:
+        _remove_path(path)
+    except OSError as exc:
+        if _present(path):
+            raise HarnessError(
+                f"preflight workdir: discard left {path} errno={_errno_text(exc.errno)} syscall=rmdir path={path}"
+            ) from None
+    if _present(path):
+        raise HarnessError(f"preflight workdir: discard left {path} errno=EEXIST:17")
+
+
 def _discard_work_root(root: Path) -> None:
-    """Remove the work tree. uid 65532 empties directories this uid can no longer list."""
+    """Remove the work tree and the private parent mkdtemp created for it.
+
+    A second call is a no-op once both directories are gone. A directory that
+    is still present is reported with its path and errno.
+    """
 
     def empty_owned() -> None:
         os.setgid(SCANNER_GID)
         os.setuid(SCANNER_UID)
+        if not root.is_dir() or root.is_symlink():
+            return
         for child in list(root.iterdir()):
             try:
                 paths = list(child.rglob("*")) if child.is_dir() and not child.is_symlink() else []
@@ -499,27 +642,36 @@ def _discard_work_root(root: Path) -> None:
                 except OSError:
                     pass
 
-    def remove_tree(path: Path) -> None:
-        if path.is_symlink() or not path.is_dir():
-            path.unlink()
-            return
+    errors: list[str] = []
+    root_key = _inode(root)
+    if _present(root):
         try:
-            children = list(path.iterdir())
-        except OSError:
-            path.rmdir()
-            return
-        for child in children:
-            remove_tree(child)
-        path.rmdir()
-
+            _fork_call(empty_owned)
+        except HarnessError as exc:
+            errors.append(str(exc))
+        try:
+            _remove_path(root)
+        except OSError as exc:
+            errors.append(f"errno={_errno_text(exc.errno)} syscall=rmdir path={root}")
+    if _present(root):
+        detail = " ".join(errors) if errors else "errno=EEXIST:17"
+        raise HarnessError(f"preflight workdir: discard left {root} {detail}")
+    if root_key is not None:
+        _WRAPPERS.discard(root_key)
+    parent = root.parent
+    parent_key = _inode(parent)
+    if parent_key not in _WRAPPERS or not _present(parent):
+        return
     try:
-        _fork_call(empty_owned)
-    except HarnessError:
-        pass
-    try:
-        remove_tree(root)
-    except OSError:
-        pass
+        parent.rmdir()
+    except OSError as exc:
+        if _present(parent):
+            raise HarnessError(
+                f"preflight workdir: discard left {parent} errno={_errno_text(exc.errno)} syscall=rmdir path={parent}"
+            ) from None
+    if _present(parent):
+        raise HarnessError(f"preflight workdir: discard left {parent} errno=EEXIST:17")
+    _WRAPPERS.discard(parent_key)
 
 
 def kernel_child() -> int:
