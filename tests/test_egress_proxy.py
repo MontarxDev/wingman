@@ -544,5 +544,40 @@ test "$status" -eq 0
         self.assertTrue((folder / "snap" / "held").is_file())
 
 
+class ModelProxyFileTests(unittest.TestCase):
+    def test_a_run_without_the_proxy_clears_the_model_env(self):
+        from lib.setup import write_model_proxy_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            write_model_proxy_file(state, use_proxy=False)
+            text = (state / "model-direct.yml").read_text()
+            for service in ("ollama:", "vllm:"):
+                self.assertIn(service, text)
+            for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+                self.assertIn(f'{key}: ""', text)
+            write_model_proxy_file(state, use_proxy=True)
+            self.assertFalse((state / "model-direct.yml").exists())
+
+    def test_compose_adds_the_direct_file_when_it_exists(self):
+        import lib.setup as setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            setup.write_model_proxy_file(state, use_proxy=False)
+            seen = []
+
+            def capture(command, log, cwd=None, check=True, input_text=None):
+                seen.append(command)
+                return 0
+
+            with patch.object(setup, "STATE", state), patch.object(setup, "_run", capture):
+                setup._compose({}, None, "exec", "-T", "ollama", "ollama", "pull", "qwen2.5:0.5b")
+        command = seen[0]
+        path = str(state / "model-direct.yml")
+        self.assertIn(path, command)
+        self.assertEqual(command[command.index(path) - 1], "-f")
+
+
 if __name__ == "__main__":
     unittest.main()

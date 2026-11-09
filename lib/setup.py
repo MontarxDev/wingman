@@ -452,6 +452,32 @@ def code_runner_health(compose_text: str | None = None) -> str:
     )
 
 
+MODEL_DIRECT = """services:
+  ollama:
+    environment:
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+  vllm:
+    environment:
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+"""
+
+
+def write_model_proxy_file(state: Path, use_proxy: bool) -> None:
+    """Drop the model proxy env when this run is not starting the proxy."""
+    path = state / "model-direct.yml"
+    if use_proxy:
+        path.unlink(missing_ok=True)
+        return
+    path.write_text(MODEL_DIRECT)
+    path.chmod(0o644)
+
+
 def _compose(
     env: dict,
     log,
@@ -469,6 +495,11 @@ def _compose(
     memory = STATE / "memory-mount.yml"
     if memory.exists():
         command.extend(["-f", str(memory)])
+    # Present only when this run did not start the egress proxy. Ollama and
+    # vLLM otherwise keep calling 172.30.80.1:15080 and the pull is refused.
+    direct = STATE / "model-direct.yml"
+    if direct.exists():
+        command.extend(["-f", str(direct)])
     if str(env.get("MS365_DRAFTS", "")).lower() == "true":
         command.extend(["-f", str(ROOT / "compose" / "ms365-drafts.yml")])
     for extra in extra_files:
@@ -903,6 +934,9 @@ def _apply(raw: dict, log=log_print) -> dict:
             log.begin("laya")
         _ensure_laya(env, log)
     hold_updates = not answers.get("e2e") and not answers.get("skip_firewall")
+    # The compose file always names the proxy. Skip that name when this run
+    # does not start it, so the model download uses the container network.
+    write_model_proxy_file(STATE, use_proxy=hold_updates)
     online = STATE / "hf-online.yml"
     updates = STATE / "egress-updates-open"
     if hold_updates:
