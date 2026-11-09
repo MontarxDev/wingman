@@ -192,8 +192,58 @@ def _map_ids(helper: str, pid: int, outside: int, extra_inside: int, extra_outsi
         )
 
 
-def _probe_scanner_ids() -> None:
-    def body() -> None:
+def uid_map_rows(text: str) -> list[tuple[int, int, int]]:
+    rows = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and all(part.isdigit() for part in parts):
+            rows.append((int(parts[0]), int(parts[1]), int(parts[2])))
+    return rows
+
+
+def execution_mode(euid: int, uid_map: str) -> str:
+    """real-root only for euid 0 in the initial user namespace.
+
+    A user namespace root is also euid 0, but its uid_map is the map newuidmap
+    wrote. The initial namespace, including an unprivileged process, shows
+    `0 0 4294967295`.
+    """
+    if euid == 0 and uid_map_rows(uid_map) == [(0, 0, 4294967295)]:
+        return "real-root"
+    return "userns"
+
+
+def _uid_map_text() -> str:
+    try:
+        return Path("/proc/self/uid_map").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def real_root_mode() -> bool:
+    return execution_mode(os.geteuid(), _uid_map_text()) == "real-root"
+
+
+def _full_initial_uid_map() -> bool:
+    return uid_map_rows(_uid_map_text()) == [(0, 0, 4294967295)]
+
+
+def _set_no_new_privs() -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(38, 1, 0, 0, 0) != 0:
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number), "prctl")
+
+
+def drop_to_scanner_credentials() -> None:
+    """Drop to uid/gid 65532.
+
+    Real root follows the entrypoint order with the three-id calls: setresgid,
+    setgroups([]), then setresuid. NoNewPrivs is set while still root so the
+    dropped task keeps it. A user namespace cannot call setgroups after the
+    gid map is installed, so that path stays setgid then setuid.
+    """
+    if not real_root_mode():
         syscall = "setgid"
         try:
             os.setgid(SCANNER_GID)
@@ -201,6 +251,112 @@ def _probe_scanner_ids() -> None:
             os.setuid(SCANNER_UID)
         except OSError as exc:
             raise HarnessError(_format_oserror(exc, syscall, "-")) from None
+        return
+    syscall = "setresgid"
+    try:
+        os.setresgid(SCANNER_GID, SCANNER_GID, SCANNER_GID)
+        syscall = "setgroups"
+        os.setgroups([])
+        syscall = "prctl"
+        _set_no_new_privs()
+        syscall = "setresuid"
+        os.setresuid(SCANNER_UID, SCANNER_UID, SCANNER_UID)
+    except OSError as exc:
+        raise HarnessError(_format_oserror(exc, syscall, "-")) from None
+
+
+def _status_value(name: str) -> str:
+    try:
+        lines = Path("/proc/self/status").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    prefix = name + ":"
+    for line in lines:
+        if line.startswith(prefix):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
+def real_root_drop_note() -> str:
+    """Require the production credential result after a real-root drop."""
+    try:
+        groups = list(os.getgroups())
+    except OSError as exc:
+        groups = [f"unreadable:{_errno_text(exc.errno)}"]
+    resuid = os.getresuid()
+    resgid = os.getresgid()
+    nnp = _status_value("NoNewPrivs")
+    caps = {name: _status_value(name) for name in ("CapInh", "CapPrm", "CapEff", "CapAmb")}
+    caps_zero = all(value and int(value, 16) == 0 for value in caps.values())
+    if (
+        groups
+        or resuid != (SCANNER_UID, SCANNER_UID, SCANNER_UID)
+        or resgid != (SCANNER_GID, SCANNER_GID, SCANNER_GID)
+        or nnp != "1"
+        or not caps_zero
+    ):
+        raise HarnessError(
+            "real-root drop mismatch "
+            f"resuid={resuid[0]},{resuid[1]},{resuid[2]} "
+            f"resgid={resgid[0]},{resgid[1]},{resgid[2]} "
+            f"groups={groups} nnp={nnp or 'missing'} "
+            f"caps={caps} {_credential_state()}"
+        )
+    return "setgroups-cleared=1 nnp=1 caps-zero=1"
+
+
+def _cap_eff() -> int:
+    text = _status_value("CapEff")
+    if not text:
+        return 0
+    try:
+        return int(text, 16)
+    except ValueError:
+        return 0
+
+
+def _apparmor_label() -> str:
+    for path in ("/proc/self/attr/apparmor/current", "/proc/self/attr/current"):
+        try:
+            raw = Path(path).read_bytes().split(b"\x00", 1)[0]
+        except OSError:
+            continue
+        text = raw.decode("utf-8", "replace").strip()
+        if text:
+            return text
+    return ""
+
+
+def _sysctl_value(name: str) -> str:
+    try:
+        return Path("/proc/sys").joinpath(*name.split(".")).read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        return f"unreadable:{_errno_text(exc.errno)}"
+
+
+def apparmor_userns_message(exc: OSError, *, cap_eff: int, label: str, restrict: str) -> str | None:
+    """Name an AppArmor userns denial. CapEff can still contain CAP_CHOWN.
+
+    The unprivileged_userns profile denies the LSM capability hook. /proc
+    status keeps the namespace cap set. chown of a different uid or gid calls
+    capable(CAP_CHOWN) and returns EPERM; a same-uid chown does not. Mount
+    mediation returns EACCES.
+    """
+    if exc.errno not in (errno.EPERM, errno.EACCES):
+        return None
+    if (cap_eff & 1) == 0:
+        return None
+    if "unprivileged_userns" not in label:
+        return None
+    return (
+        "preflight apparmor-userns: "
+        f"kernel.apparmor_restrict_unprivileged_userns={restrict} label={label}"
+    )
+
+
+def _probe_scanner_ids() -> None:
+    def body() -> None:
+        drop_to_scanner_credentials()
 
     try:
         _fork_call(body)
@@ -209,6 +365,7 @@ def _probe_scanner_ids() -> None:
 
 
 def _probe_chown(work: Path) -> None:
+    """Chown in this process, the same one newuidmap mapped after unshare."""
     scratch = work / "preflight-chown"
     syscall = "open"
     try:
@@ -217,6 +374,14 @@ def _probe_chown(work: Path) -> None:
         syscall = "chown"
         os.chown(scratch, SCANNER_UID, SCANNER_GID)
     except OSError as exc:
+        denial = apparmor_userns_message(
+            exc,
+            cap_eff=_cap_eff(),
+            label=_apparmor_label(),
+            restrict=_sysctl_value("kernel.apparmor_restrict_unprivileged_userns"),
+        )
+        if denial:
+            raise HarnessError(denial) from None
         raise HarnessError(
             "preflight chown-65532: "
             + _format_oserror(exc, syscall, str(scratch))
@@ -313,12 +478,10 @@ def _migrated_directory(directory: Path, mode: int) -> None:
     _clear_parent_setgid(directory)
 
     def create() -> None:
-        syscall = "setgid"
+        syscall = "drop"
         path = "-"
         try:
-            os.setgid(SCANNER_GID)
-            syscall = "setuid"
-            os.setuid(SCANNER_UID)
+            drop_to_scanner_credentials()
             syscall, path = "mkdir", str(directory)
             directory.mkdir()
             if directory.stat().st_gid != SCANNER_GID:
@@ -624,8 +787,7 @@ def _discard_work_root(root: Path) -> None:
     """
 
     def empty_owned() -> None:
-        os.setgid(SCANNER_GID)
-        os.setuid(SCANNER_UID)
+        drop_to_scanner_credentials()
         if not root.is_dir() or root.is_symlink():
             return
         for child in list(root.iterdir()):
@@ -676,15 +838,23 @@ def _discard_work_root(root: Path) -> None:
 
 def kernel_child() -> int:
     entry = load_entry()
-    notes = ["UNTESTED: setgroups is frozen by the user-namespace gid map, so supplementary-group connect was not executed"]
+    mode = execution_mode(os.geteuid(), _uid_map_text())
+    sys.stdout.write(f"mode={mode}\n")
+    sys.stdout.flush()
+    notes = []
+    if mode != "real-root":
+        notes.append(
+            "UNTESTED: setgroups is frozen by the user-namespace gid map, "
+            "so supplementary-group connect was not executed"
+        )
     root = _work_root()
     try:
-        return _run_kernel_cases(entry, notes, root)
+        return _run_kernel_cases(entry, notes, root, mode)
     finally:
         _discard_work_root(root)
 
 
-def _run_kernel_cases(entry, notes: list[str], root: Path) -> int:
+def _run_kernel_cases(entry, notes: list[str], root: Path, mode: str) -> int:
     notes.append(preflight(root))
     install = root / "install"
     install.mkdir()
@@ -725,8 +895,8 @@ def _run_kernel_cases(entry, notes: list[str], root: Path) -> int:
     if owner == 0:
         os.close(report_read)
         try:
-            os.setgid(SCANNER_GID)
-            os.setuid(SCANNER_UID)
+            drop_to_scanner_credentials()
+            proof = real_root_drop_note() if _full_initial_uid_map() else ""
             deferred = (narrow / "skillspector.sock").is_socket() and (groupish / "skillspector.sock").is_socket()
             entry.ensure_socket_mode(str(narrow))
             entry.ensure_socket_mode(str(groupish))
@@ -746,7 +916,7 @@ def _run_kernel_cases(entry, notes: list[str], root: Path) -> int:
                     f"{int((groupish / 'skillspector.sock').exists())} "
                     + _credential_state()
                 )
-            os.write(report_write, b"1")
+            os.write(report_write, b"1" + proof.encode())
         except (Exception, SystemExit) as exc:
             if isinstance(exc, HarnessError):
                 text = str(exc)
@@ -764,6 +934,8 @@ def _run_kernel_cases(entry, notes: list[str], root: Path) -> int:
     raw = _read_pipe(report_read, 2500)
     os.close(report_read)
     notes.append(f"stale-deferred-then-removed={'1' if raw[:1] == b'1' else '0'}")
+    if raw[:1] == b"1" and raw[1:]:
+        notes.append(raw[1:].decode("utf-8", "replace"))
     if raw[:1] != b"1":
         detail = raw[1:].decode("utf-8", "replace").replace("\n", " ")[:500]
         signal = f" signal={os.WTERMSIG(owner_status)}" if os.WIFSIGNALED(owner_status) else ""
@@ -783,6 +955,7 @@ def _run_kernel_cases(entry, notes: list[str], root: Path) -> int:
 
     sys.stdout.write("\n".join(notes) + "\n")
     sys.stdout.flush()
+    recorded = "\n".join(notes)
     ok = (
         stat.S_IMODE(fresh.stat().st_mode) == 0o750
         and fresh.stat().st_uid == SCANNER_UID
@@ -793,6 +966,14 @@ def _run_kernel_cases(entry, notes: list[str], root: Path) -> int:
         and any(line.startswith("root-without-caps-list-denied:") for line in notes)
         and "migrated-after-drop=0" in notes
         and install.stat().st_mode == before
+        and (
+            mode != "real-root"
+            or (
+                "setgroups-cleared=1" in recorded
+                and "nnp=1" in recorded
+                and "caps-zero=1" in recorded
+            )
+        )
     )
     return 0 if ok else 1
 
@@ -869,6 +1050,12 @@ def _missing_map_helpers() -> list[str]:
 
 
 def main() -> int:
+    if real_root_mode():
+        try:
+            return kernel_child()
+        except HarnessError as exc:
+            print(exc)
+            return 1
     missing = _missing_map_helpers()
     if missing:
         verb = "is" if len(missing) == 1 else "are"

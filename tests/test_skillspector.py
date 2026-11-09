@@ -1,5 +1,6 @@
 """SkillSpector gates skills and connectors before approval."""
 
+import errno
 import hashlib
 import json
 import os
@@ -1080,8 +1081,79 @@ class CredentialPreflightTests(unittest.TestCase):
         self.assertIn("fresh-uid=65532", completed.stdout)
         self.assertIn("migrated-after-drop=0", completed.stdout)
         self.assertIn("root-without-caps-list-denied:13", completed.stdout)
-        self.assertIn("UNTESTED: setgroups", completed.stdout)
         self.assertIn("work-root=directory:", completed.stdout)
+        if "mode=real-root" in completed.stdout:
+            self.assertIn("setgroups-cleared=1", completed.stdout)
+            self.assertIn("nnp=1", completed.stdout)
+            self.assertIn("caps-zero=1", completed.stdout)
+            self.assertNotIn("UNTESTED: setgroups", completed.stdout)
+        else:
+            self.assertIn("mode=userns", completed.stdout)
+            self.assertIn("UNTESTED: setgroups", completed.stdout)
+
+    def test_apparmor_userns_denial_is_named_only_for_that_label(self) -> None:
+        import tests.scanner_priv_harness as harness
+
+        denied = OSError(errno.EPERM, "Operation not permitted")
+        message = harness.apparmor_userns_message(
+            denied,
+            cap_eff=1,
+            label="unprivileged_userns (enforce)",
+            restrict="1",
+        )
+        self.assertEqual(
+            message,
+            "preflight apparmor-userns: "
+            "kernel.apparmor_restrict_unprivileged_userns=1 label=unprivileged_userns (enforce)",
+        )
+        self.assertEqual(
+            harness.apparmor_userns_message(
+                OSError(errno.EACCES, "Permission denied"),
+                cap_eff=0x1FFFFFFFFFF,
+                label="unprivileged_userns",
+                restrict="1",
+            ),
+            "preflight apparmor-userns: kernel.apparmor_restrict_unprivileged_userns=1 label=unprivileged_userns",
+        )
+        self.assertIsNone(
+            harness.apparmor_userns_message(denied, cap_eff=1, label="unconfined", restrict="1")
+        )
+        self.assertIsNone(
+            harness.apparmor_userns_message(denied, cap_eff=0, label="unprivileged_userns", restrict="1")
+        )
+        self.assertIsNone(
+            harness.apparmor_userns_message(
+                OSError(errno.EINVAL, "Invalid argument"),
+                cap_eff=1,
+                label="unprivileged_userns",
+                restrict="1",
+            )
+        )
+
+    def test_real_root_mode_requires_the_initial_namespace(self) -> None:
+        import tests.scanner_priv_harness as harness
+
+        full = "         0          0 4294967295\n"
+        guest = "         0       1000          1\n     65532     100000          1\n"
+        self.assertEqual(harness.execution_mode(0, full), "real-root")
+        self.assertEqual(harness.execution_mode(1000, full), "userns")
+        self.assertEqual(harness.execution_mode(0, guest), "userns")
+        self.assertEqual(harness.real_root_mode(), os.geteuid() == 0)
+
+    def test_userns_diag_prints_one_json_object(self) -> None:
+        completed = subprocess.run(
+            [sys.executable, str(ROOT / "tests" / "userns_diag.py")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        report = json.loads(completed.stdout)
+        self.assertIn("kernel.apparmor_restrict_unprivileged_userns", report["outside"]["sysctl"])
+        self.assertIn("aa_status_enabled_rc", report["outside"])
+        self.assertTrue(report["inside"] is None or "chown_65532" in report["inside"])
+        self.assertFalse(list(Path("/tmp").glob("wm-userns-diag-*")))
 
     def test_a_0700_ancestor_is_rejected_before_the_scanner_uid(self) -> None:
         import tests.scanner_priv_harness as harness
