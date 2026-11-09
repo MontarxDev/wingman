@@ -1289,7 +1289,7 @@ class ImageWiringTests(unittest.TestCase):
         ), patch("tests.test_rc8.Path.read_text", read_text):
             with self.subTest("missing docker replaces stale success"):
                 seed(self.metadata)
-                with patch("tests.test_rc8._docker", return_value=None):
+                with patch("tests.test_rc8._docker", return_value=None), patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
                     with self.assertRaises(unittest.SkipTest):
                         metadata.test_a_host_shebang_is_missing_and_the_image_metadata_records_the_pin()
                 skipped = self._saved(self.metadata)
@@ -1309,7 +1309,7 @@ class ImageWiringTests(unittest.TestCase):
 
             with self.subTest("canonical missing docker replaces stale success"):
                 seed(self.directory)
-                with patch("tests.test_rc8._docker", return_value=None):
+                with patch("tests.test_rc8._docker", return_value=None), patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
                     with self.assertRaises(unittest.SkipTest):
                         directory.test_the_image_scans_the_canonical_bad_directory_as_uid_65532()
                 skipped = self._saved(self.directory)
