@@ -22,10 +22,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCANNER_UID = 65532
 SCANNER_GID = 65532
-MS_NOSUID = 2
-MS_NODEV = 4
-MS_REC = 16384
-MS_PRIVATE = 1 << 18
+_ACL_ABSENT = {errno.ENODATA, errno.EOPNOTSUPP, errno.ENOTSUP}
+if hasattr(errno, "ENOATTR"):
+    _ACL_ABSENT.add(errno.ENOATTR)
 
 
 class HarnessError(RuntimeError):
@@ -93,32 +92,6 @@ def _mount_fields(path: Path) -> str:
             if best is None or score > best[0]:
                 best = (score, rendered)
     return best[1] if best else "fstype=unknown"
-
-
-def _libc():
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.mount.argtypes = [
-        ctypes.c_char_p,
-        ctypes.c_char_p,
-        ctypes.c_char_p,
-        ctypes.c_ulong,
-        ctypes.c_char_p,
-    ]
-    libc.mount.restype = ctypes.c_int
-    return libc
-
-
-def _mount(source: str | None, target: str, fstype: str | None, flags: int, data: str | None) -> None:
-    result = _libc().mount(
-        None if source is None else source.encode(),
-        os.fsencode(target),
-        None if fstype is None else fstype.encode(),
-        flags,
-        None if data is None else data.encode(),
-    )
-    if result != 0:
-        number = ctypes.get_errno()
-        raise OSError(number, os.strerror(number), target)
 
 
 def _read_pipe(fd: int, limit: int) -> bytes:
@@ -256,12 +229,18 @@ def _probe_chown(work: Path) -> None:
             pass
 
 
-def preflight(work: Path) -> None:
+def _work_root_label(work: Path) -> str:
+    return f"work-root=directory:{work}"
+
+
+def preflight(work: Path) -> str:
     """Check scanner-id mapping and chown 65532 in this namespace's work directory.
 
     Both checks run. A failure names `preflight uid_map` or `preflight chown-65532`
-    and includes the errno, syscall, path, ids, and map files.
+    and includes the errno, syscall, path, ids, map files, and which work root was used.
+    The returned line names that directory path.
     """
+    label = _work_root_label(work)
     problems = []
     try:
         _probe_scanner_ids()
@@ -272,7 +251,8 @@ def preflight(work: Path) -> None:
     except HarnessError as exc:
         problems.append(str(exc))
     if problems:
-        raise HarnessError("\n".join(problems))
+        raise HarnessError(label + "\n" + "\n".join(problems))
+    return label
 
 
 def set_capabilities(mask: int) -> None:
@@ -377,30 +357,183 @@ def _migrated_directory(directory: Path, mode: int) -> None:
     _fork_call(create)
 
 
-def _private_work_root() -> Path:
-    """A tmpfs the user namespace owns, so /tmp setgid, ACLs, and host chown do not apply."""
+def _strip_acls(path: Path) -> None:
+    """Drop POSIX access and default ACLs. A filesystem without ACLs is unchanged."""
+    for name in ("system.posix_acl_default", "system.posix_acl_access"):
+        try:
+            os.removexattr(path, name)
+        except OSError as exc:
+            if exc.errno in _ACL_ABSENT:
+                continue
+            raise
+
+
+def _default_acl(path: Path) -> str:
     try:
-        _mount("none", "/", "none", MS_REC | MS_PRIVATE, None)
+        names = os.listxattr(path)
+    except OSError as exc:
+        if exc.errno in _ACL_ABSENT:
+            return ""
+        raise
+    return ",".join(name for name in names if name == "system.posix_acl_default")
+
+
+def _owned_work_parent() -> Path:
+    """A directory the invoking user owns, so mkdtemp is not placed on root-owned /tmp."""
+    mapped_gid = os.getgid()
+    candidates: list[Path] = []
+    for name in ("TMPDIR", "XDG_RUNTIME_DIR"):
+        if os.environ.get(name):
+            candidates.append(Path(os.environ[name]))
+    candidates.append(Path.home())
+    candidates.append(Path.cwd())
+    rejected: list[str] = []
+    fallback: Path | None = None
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+            info = resolved.stat()
+        except OSError as exc:
+            rejected.append(f"{candidate}:{_errno_text(exc.errno)}")
+            continue
+        if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+            rejected.append(f"{resolved}:not-a-directory")
+            continue
+        if info.st_uid != os.geteuid():
+            rejected.append(f"{resolved}:uid={info.st_uid}")
+            continue
+        if not os.access(resolved, os.W_OK | os.X_OK):
+            rejected.append(f"{resolved}:not-writable")
+            continue
+        if info.st_gid == mapped_gid and not info.st_mode & stat.S_ISGID:
+            return resolved
+        if fallback is None:
+            fallback = resolved
+    if fallback is not None:
+        return fallback
+    raise HarnessError(
+        "preflight workdir: no directory owned by the invoking user "
+        + " ".join(rejected)
+        + " "
+        + _credential_state()
+    )
+
+
+def _work_root() -> Path:
+    """Create the harness directory without mounting.
+
+    The invoking user's primary gid is already mapped to the namespace gid.
+    The new directory is chowned to that gid, setgid is cleared, and default
+    ACLs are removed. stat must show that state before any uid 65532 step.
+    """
+    parent = _owned_work_parent()
+    try:
+        root = Path(tempfile.mkdtemp(prefix="wm-priv-", dir=parent))
     except OSError as exc:
         raise HarnessError(
-            "preflight workdir: " + _format_oserror(exc, "mount", "/") + " " + _mount_fields(Path("/"))
+            "preflight workdir: " + _format_oserror(exc, "mkdtemp", str(parent)) + " " + _mount_fields(parent)
         ) from None
-    root = Path(tempfile.mkdtemp(prefix="wm-priv-"))
+    syscall = "chown"
     try:
-        _mount("tmpfs", str(root), "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777")
+        os.chown(root, os.geteuid(), os.getgid())
+        syscall = "chmod"
+        os.chmod(root, 0o755)
+        syscall = "removexattr"
+        _strip_acls(root)
+    except OSError as exc:
+        _discard_work_root(root)
+        raise HarnessError(
+            "preflight workdir: " + _format_oserror(exc, syscall, str(root)) + " " + _mount_fields(root)
+        ) from None
+    info = root.lstat()
+    mode = stat.S_IMODE(info.st_mode)
+    problems: list[str] = []
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        problems.append("not-a-directory")
+    if info.st_uid != os.geteuid():
+        problems.append(f"uid={info.st_uid} expected={os.geteuid()}")
+    if info.st_gid != os.getgid():
+        problems.append(f"gid={info.st_gid} expected={os.getgid()}")
+    if mode != 0o755:
+        problems.append(f"mode={mode:04o} expected=0755")
+    if info.st_mode & stat.S_ISGID:
+        problems.append("S_ISGID")
+    try:
+        acls = _default_acl(root)
     except OSError as exc:
         raise HarnessError(
-            "preflight workdir: " + _format_oserror(exc, "mount", str(root)) + " " + _mount_fields(root)
+            "preflight workdir: " + _format_oserror(exc, "listxattr", str(root)) + " " + _mount_fields(root)
         ) from None
+    if acls:
+        problems.append(f"default_acl={acls}")
+    if problems:
+        _discard_work_root(root)
+        raise HarnessError(
+            "preflight workdir: "
+            + " ".join(problems)
+            + f" path={root} parent={parent} "
+            + _credential_state()
+            + " "
+            + _mount_fields(root)
+        )
     return root
+
+
+def _discard_work_root(root: Path) -> None:
+    """Remove the work tree. uid 65532 empties directories this uid can no longer list."""
+
+    def empty_owned() -> None:
+        os.setgid(SCANNER_GID)
+        os.setuid(SCANNER_UID)
+        for child in list(root.iterdir()):
+            try:
+                paths = list(child.rglob("*")) if child.is_dir() and not child.is_symlink() else []
+            except OSError:
+                continue
+            for item in sorted(paths, key=lambda path: len(path.parts), reverse=True):
+                try:
+                    if item.is_dir() and not item.is_symlink():
+                        item.rmdir()
+                    else:
+                        item.unlink()
+                except OSError:
+                    pass
+
+    def remove_tree(path: Path) -> None:
+        if path.is_symlink() or not path.is_dir():
+            path.unlink()
+            return
+        try:
+            children = list(path.iterdir())
+        except OSError:
+            path.rmdir()
+            return
+        for child in children:
+            remove_tree(child)
+        path.rmdir()
+
+    try:
+        _fork_call(empty_owned)
+    except HarnessError:
+        pass
+    try:
+        remove_tree(root)
+    except OSError:
+        pass
 
 
 def kernel_child() -> int:
     entry = load_entry()
     notes = ["UNTESTED: setgroups is frozen by the user-namespace gid map, so supplementary-group connect was not executed"]
-    root = _private_work_root()
-    preflight(root)
-    os.chmod(root, 0o755)
+    root = _work_root()
+    try:
+        return _run_kernel_cases(entry, notes, root)
+    finally:
+        _discard_work_root(root)
+
+
+def _run_kernel_cases(entry, notes: list[str], root: Path) -> int:
+    notes.append(preflight(root))
     install = root / "install"
     install.mkdir()
     (install / "code.py").write_text("x")
@@ -529,7 +662,7 @@ def _spawn(fn, *, map_scanner: bool = True) -> tuple[int, str]:
         sys.stdout.reconfigure(line_buffering=True)
         sys.stderr.reconfigure(line_buffering=True)
         try:
-            os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
+            os.unshare(os.CLONE_NEWUSER)
             os.write(child_write, b"R")
             if os.read(child_read, 1) != b"G":
                 os._exit(9)

@@ -1081,6 +1081,7 @@ class CredentialPreflightTests(unittest.TestCase):
         self.assertIn("migrated-after-drop=0", completed.stdout)
         self.assertIn("root-without-caps-list-denied:13", completed.stdout)
         self.assertIn("UNTESTED: setgroups", completed.stdout)
+        self.assertIn("work-root=directory:", completed.stdout)
 
     def test_migrated_directory_is_created_without_namespace_root_chown(self) -> None:
         """The setup that failed on the unprivileged guest, using the real namespace.
