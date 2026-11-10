@@ -4,9 +4,12 @@ import inspect
 import io
 import json
 import os
+import stat
 import tempfile
 import time
 import unittest
+import urllib.error
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -168,6 +171,89 @@ class FieldTests(unittest.TestCase):
         apply_access = (ROOT / "scripts" / "apply_access.py").read_text()
         self.assertIn('restart", "ingest"', apply_access)
         self.assertLess(apply_access.find("webui-token"), apply_access.rfind("restart_ingest("))
+
+    def test_token_minted_before_webui_restart_is_replaced(self):
+        from scripts.apply_access import main, service_token_after_restart
+
+        self.assertEqual(service_token_after_restart("old-jwt", "new-jwt", restarted=True), "new-jwt")
+        self.assertEqual(service_token_after_restart("still-good", "still-good", restarted=False), "still-good")
+        with self.assertRaises(RuntimeError) as caught:
+            service_token_after_restart("old-jwt", "old-jwt", restarted=True)
+        self.assertIn("before WebUI restarted", str(caught.exception))
+        with self.assertRaises(RuntimeError):
+            service_token_after_restart("old-jwt", "", restarted=True)
+        source = inspect.getsource(main)
+        self.assertLess(source.find("restart_webui("), source.rfind("sign_in(client)"))
+        self.assertLess(source.rfind("sign_in(client)"), source.find("write_token_file("))
+        self.assertLess(source.find("write_token_file("), source.find("verify_service_token("))
+        self.assertLess(source.find("verify_service_token("), source.find("restart_ingest("))
+
+    def test_token_file_is_never_wider_than_0600(self):
+        from scripts.apply_access import write_token_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "webui-token"
+            password = "admin-password-not-stored"
+            previous = os.umask(0)
+            try:
+                write_token_file(path, "service-token")
+            finally:
+                os.umask(previous)
+            mode = stat.S_IMODE(path.stat().st_mode)
+            self.assertEqual(mode, 0o600)
+            self.assertEqual(mode & ~0o600, 0)
+            self.assertEqual(path.read_text(), "service-token\n")
+            self.assertNotIn(password, path.read_text())
+            self.assertFalse(list(Path(tmp).glob(".webui-token.tmp")))
+        writer = inspect.getsource(write_token_file)
+        self.assertIn("O_EXCL", writer)
+        self.assertIn("0o600", writer)
+        self.assertNotIn("write_text", writer)
+
+    def test_ingest_sends_the_file_token_as_bearer(self):
+        from ingest.ingest import adopt_host_token
+        from lib.webui import WebUI
+
+        class Body(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "webui-token"
+            path.write_text("fresh-token\n")
+            path.chmod(0o600)
+            sent = []
+
+            def opener(url, timeout=5, data=None, headers=None, method=None):
+                del url, timeout, data, method
+                sent.append((headers or {}).get("Authorization"))
+                if len(sent) == 1:
+                    raise urllib.error.HTTPError(
+                        "http://example.invalid/api/v1/groups/",
+                        401,
+                        "denied",
+                        None,
+                        io.BytesIO(b'{"detail":"Sign in again."}'),
+                    )
+                response = Body(b"{}")
+                response.status = 200
+                return response
+
+            client = WebUI("http://example.invalid", "ada@example.edu", "")
+
+            def reauth(totp=None, *, force=False):
+                return adopt_host_token(client, path, totp, force=force)
+
+            client.reauth = reauth
+            with patch("lib.setup.open_without_redirect", opener):
+                client.request("GET", "/api/v1/groups/")
+            self.assertEqual(sent, ["Bearer fresh-token", "Bearer fresh-token"])
+            self.assertTrue(path.is_file())
+            self.assertEqual(path.read_text().strip(), "fresh-token")
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
     def test_i_indexer_reuses_a_cached_token_and_cools_down(self):
         from lib.webui import WebUI, WebUIError

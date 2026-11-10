@@ -331,13 +331,32 @@ def _no_admin_secret(totp: str | None = None, *, force: bool = False) -> dict:
     raise WebUIError(401, "Ingest does not keep the admin password. Refresh the token on the host.", "/api/v1/auths/signin")
 
 
+def adopt_host_token(client: WebUI, token_path: Path, totp: str | None = None, *, force: bool = False) -> dict:
+    """Use the host file as the Bearer token. Sign-in is only for an empty file."""
+    del totp, force
+    current = ""
+    try:
+        if token_path.is_file():
+            current = token_path.read_text().strip()
+    except OSError:
+        current = ""
+    if not current:
+        _no_admin_secret()
+    client.token = current
+    return {"token": current}
+
+
 def main() -> None:
     email = os.environ.get("WEBUI_ADMIN_EMAIL", "")
     token_path = Path(env_get("WINGMAN_WEBUI_TOKEN", "/state/webui-token"))
     # No token_path on the client. WebUI forgets a 401 by unlinking that path,
     # which would erase the token the wizard just wrote.
     client = WebUI(BASE, email, "")
-    client.reauth = _no_admin_secret
+
+    def reauth(totp: str | None = None, *, force: bool = False) -> dict:
+        return adopt_host_token(client, token_path, totp, force=force)
+
+    client.reauth = reauth
     seen = ""
     state = load_state()
     while True:

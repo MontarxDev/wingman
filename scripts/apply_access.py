@@ -102,12 +102,93 @@ def _compose(env_path: Path, *args: str) -> None:
 
 
 def restart_webui(env_path: Path) -> None:
-    _compose(env_path, "up", "-d", "open-webui")
+    _compose(env_path, "up", "-d", "--wait", "open-webui")
 
 
 def restart_ingest(env_path: Path) -> None:
     """The watcher is already running. Restart it so it reads the token file."""
     _compose(env_path, "restart", "ingest")
+
+
+def service_token_after_restart(before: str, after: str, *, restarted: bool) -> str:
+    """Keep a token only if it was minted after the last WebUI restart."""
+    if restarted and (not after or after == before):
+        raise RuntimeError("The service token was minted before WebUI restarted.")
+    chosen = after if restarted else before
+    if not chosen:
+        raise RuntimeError("The service token was empty.")
+    return chosen
+
+
+def wait_for_new_authenticator_step() -> None:
+    """The gate rejects a second sign-in that reuses the current 30s code."""
+    now = time.time()
+    time.sleep(max(0.0, ((int(now) // 30) + 1) * 30 + 1 - now))
+
+
+def write_token_file(path: Path, token: str) -> None:
+    """Publish the service token as mode 0600. The admin password is not written."""
+    if not token or any(char in token for char in "\r\n"):
+        raise RuntimeError("The service token was empty.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    temporary = path.with_name("." + path.name + ".tmp")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    fd = -1
+    try:
+        try:
+            fd = os.open(temporary, flags, 0o600)
+        except FileExistsError:
+            os.unlink(temporary)
+            fd = os.open(temporary, flags, 0o600)
+        os.fchmod(fd, 0o600)
+        os.write(fd, (token + "\n").encode())
+        os.fsync(fd)
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+            fd = -1
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def verify_service_token(base: str, token: str) -> None:
+    """One authenticated call. Fail the install if this token cannot be used."""
+    if not token:
+        raise RuntimeError("The service token was empty.")
+    request = urllib.request.Request(
+        base.rstrip("/") + "/api/v1/auths/",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            raw = response.read().decode()
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"The service token was rejected by the chat service ({exc.code}).") from None
+    except (OSError, TimeoutError) as exc:
+        raise RuntimeError(f"The service token could not be checked: {exc}") from None
+    if status != 200:
+        raise RuntimeError(f"The service token was rejected by the chat service ({status}).")
+    try:
+        payload = json.loads(raw or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("The service token check did not return an account.") from exc
+    if not isinstance(payload, dict) or not (payload.get("id") or payload.get("email")):
+        raise RuntimeError("The service token check did not return an account.")
 
 
 def main() -> None:
@@ -121,14 +202,7 @@ def main() -> None:
         headers={"X-Wingman-Setup": "1"},
     )
     sign_in(client)
-    token_path = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman")) / "ingest" / "webui-token"
-    token_path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(token_path.parent, 0o700)
-    # Rename onto the path the watcher reads. A direct write can be observed half-empty.
-    temporary = token_path.with_name(token_path.name + ".tmp")
-    temporary.write_text(client.token + "\n")
-    temporary.chmod(0o600)
-    temporary.replace(token_path)
+    minted_before_restart = client.token
     if "WINGMAN_MODEL_GROUPS" in env:
         raw_groups = env.get("WINGMAN_MODEL_GROUPS", "")
     else:
@@ -155,11 +229,22 @@ def main() -> None:
         print(f"model {model_id}: {len(wanted)} group(s)")
     if not wanted:
         print("models are admin-only (no group grants)")
+    restarted = False
     if rewrite_tool_grants(env, by_name):
         env_path.write_text(format_env(env))
         env_path.chmod(0o600)
         restart_webui(env_path)
+        restarted = True
         print(f"tool access: {len(tool_names)} group(s)")
+    if restarted:
+        # The restart drops the JWT minted above. Sign in again, then store that token.
+        client.token = ""
+        wait_for_new_authenticator_step()
+        sign_in(client)
+    token = service_token_after_restart(minted_before_restart, client.token, restarted=restarted)
+    token_path = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman")) / "ingest" / "webui-token"
+    write_token_file(token_path, token)
+    verify_service_token(base, token)
     restart_ingest(env_path)
 
 
