@@ -1,5 +1,6 @@
 """A direct request to Open WebUI is refused unless it came through the chat gate."""
 
+import os
 import socket
 import threading
 import time
@@ -121,6 +122,65 @@ class GuardForwardTests(unittest.TestCase):
         self.assertNotIn(b"X-Wingman-Gate", seen[0])
         self.assertNotIn(SECRET.encode(), seen[0])
         stop.set()
+
+    def test_a_silent_open_webui_returns_504(self):
+        from compose.webui_guard import serve
+
+        held = []
+        stop = threading.Event()
+        ready = threading.Event()
+        port_box: list[int] = []
+
+        def hang() -> None:
+            server = socket.socket()
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(4)
+            port_box.append(server.getsockname()[1])
+            ready.set()
+            while not stop.is_set():
+                server.settimeout(0.2)
+                try:
+                    client, _addr = server.accept()
+                except socket.timeout:
+                    continue
+                held.append(client)
+            for client in held:
+                client.close()
+            server.close()
+
+        thread = threading.Thread(target=hang, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        guard_port = probe.getsockname()[1]
+        probe.close()
+        previous = os.environ.get("WINGMAN_GUARD_UPSTREAM_TIMEOUT")
+        os.environ["WINGMAN_GUARD_UPSTREAM_TIMEOUT"] = "0.4"
+        guard = threading.Thread(
+            target=serve,
+            args=(f"127.0.0.1:{guard_port}", f"http://127.0.0.1:{port_box[0]}", SECRET),
+            daemon=True,
+        )
+        guard.start()
+        self._wait(guard_port)
+        try:
+            started = time.time()
+            reply = self._send(
+                guard_port,
+                b"GET /api/v1/groups/ HTTP/1.1\r\nHost: localhost\r\nX-Wingman-Gate: " + SECRET.encode() + b"\r\n\r\n",
+            )
+            self.assertLess(time.time() - started, 3)
+            self.assertIn(b"504", reply)
+            self.assertIn(b"open-webui", reply)
+            self.assertNotIn(b"timed out", reply)
+        finally:
+            stop.set()
+            if previous is None:
+                os.environ.pop("WINGMAN_GUARD_UPSTREAM_TIMEOUT", None)
+            else:
+                os.environ["WINGMAN_GUARD_UPSTREAM_TIMEOUT"] = previous
 
     def _wait(self, port: int) -> None:
         for _ in range(50):

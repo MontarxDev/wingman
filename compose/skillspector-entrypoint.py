@@ -97,6 +97,8 @@ def main() -> None:
     if os.geteuid() != RUNTIME_UID:
         raise SystemExit("The scanner must run as uid 65532.")
     ensure_socket_mode(SOCKET_DIR)
+    if not os.access(SIDECAR, os.R_OK):
+        raise SystemExit(f"The scanner cannot read {SIDECAR}.")
     os.execv(sys.executable, [sys.executable, "-u", SIDECAR])
 
 

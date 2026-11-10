@@ -224,6 +224,21 @@ class _LiveStream:
                 done()
 
 
+def _upstream_timeout() -> float:
+    """How long one call to webui-guard may sit before a 504.
+
+    Ingest's own client stops at 120 seconds. This stays under that.
+    """
+    raw = os.environ.get("WINGMAN_UPSTREAM_TIMEOUT", "20")
+    try:
+        value = float(raw)
+    except ValueError:
+        return 20.0
+    if value <= 0:
+        return 20.0
+    return value
+
+
 class Gate:
     def __init__(
         self,
@@ -325,6 +340,8 @@ class Gate:
                     body,
                     client,
                 )
+                if target not in {"/health", "/healthz"}:
+                    gate._note(f"{method} {target} -> {status}")
                 self.send_response(status)
                 # Upstream responses are already decoded. Forwarding
                 # Transfer-Encoding: chunked makes the browser read the
@@ -1259,7 +1276,7 @@ class Gate:
         try:
             upstream = socket.create_connection((parts.hostname, parts.port or 80), timeout=30)
         except OSError:
-            self._write_handler(handler, *self._json(502, {"detail": "The chat service did not answer."}))
+            self._write_handler(handler, *self._json(502, {"detail": "webui-guard did not answer"}))
             return
         lines = [f"GET {handler.path} HTTP/1.1", f"Host: {parts.hostname}:{parts.port or 80}"]
         for key, value in headers.items():
@@ -1295,8 +1312,8 @@ class Gate:
                 return
             left = handler.connection
             right = upstream
-            left.settimeout(None)
-            right.settimeout(None)
+            left.settimeout(60)
+            right.settimeout(60)
             pair = [left, right]
             while True:
                 # A chat socket stays open for the whole visit. Re-read the
@@ -1355,10 +1372,13 @@ class Gate:
             outbound["Content-Type"] = "application/json"
         target = path.split("?", 1)[0]
         retry_status = method == "GET" or target in {"/api/chat/completions", "/api/v1/chat/completions"}
-        # The first chat after the assistant has been idle often dies on the
-        # opening connection. Try again before telling the browser it failed.
-        for attempt in range(3):
-            connection = HTTPConnection(parts.hostname, parts.port or 80, timeout=60)
+        # Ingest gives up at 120s. Three 60s tries never answer it. One refused
+        # connection is retried. A silent upstream returns immediately.
+        budget = _upstream_timeout()
+        name = parts.hostname or "webui-guard"
+        refused = json.dumps({"detail": f"{name} did not answer"}).encode()
+        for attempt in range(2):
+            connection = HTTPConnection(parts.hostname, parts.port or 80, timeout=budget)
             live = None
             try:
                 connection.request(method, path, body=body or None, headers=outbound)
@@ -1374,21 +1394,25 @@ class Gate:
                     return response.status, response_headers, live
                 raw = response.read()
                 response_headers = [(key, value) for key, value in response.getheaders()]
-                if response.status in {502, 503, 504} and retry_status and attempt < 2:
+                if response.status in {502, 503, 504} and retry_status and attempt < 1:
                     time.sleep(0.05 * (attempt + 1))
                     continue
                 return response.status, response_headers, raw
+            except TimeoutError:
+                self._note(f"upstream timeout {method} {path}: {name}")
+                return 504, [("Content-Type", "application/json")], refused
             except OSError:
                 if live is not None:
                     live.close()
-                if attempt < 2 and live is None:
+                if attempt < 1 and live is None:
                     time.sleep(0.05 * (attempt + 1))
                     continue
-                return 502, [("Content-Type", "application/json")], json.dumps({"detail": "The chat service did not answer."}).encode()
+                self._note(f"upstream error {method} {path}: {name}")
+                return 502, [("Content-Type", "application/json")], refused
             finally:
                 if live is None:
                     connection.close()
-        return 502, [("Content-Type", "application/json")], json.dumps({"detail": "The chat service did not answer."}).encode()
+        return 502, [("Content-Type", "application/json")], refused
 
     def _json(self, status: int, payload: dict):
         return status, [("Content-Type", "application/json")], json.dumps(payload).encode()

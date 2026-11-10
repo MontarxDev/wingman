@@ -58,6 +58,106 @@ def _run(command: list[str], cwd: Path | None = None) -> str:
     return text.strip()
 
 
+_STATE_KEYS = ("Status", "Error", "OOMKilled", "ExitCode", "RestartCount", "Health")
+
+
+def parse_container_state(raw: str) -> dict[str, str]:
+    parts = (raw or "").strip().split("|")
+    values = {key: "" for key in _STATE_KEYS}
+    if len(parts) != len(_STATE_KEYS):
+        values["Error"] = (raw or "").strip()[:300]
+        return values
+    for key, value in zip(_STATE_KEYS, parts):
+        values[key] = value.strip()
+    return values
+
+
+def skillspector_problem(first: dict[str, str], second: dict[str, str]) -> str:
+    status = second.get("Status") or ""
+    if status != "running":
+        return f"status {status or 'missing'} exit {second.get('ExitCode', '')} error {second.get('Error', '')}"
+    if second.get("OOMKilled") == "true":
+        return "OOMKilled"
+    health = second.get("Health") or "none"
+    if health not in {"none", "healthy"}:
+        return f"health {health}"
+    if first.get("RestartCount") != second.get("RestartCount"):
+        return f"restart count {first.get('RestartCount')} -> {second.get('RestartCount')}"
+    return ""
+
+
+def ingest_log_problems(logs: str) -> list[str]:
+    problems = []
+    if "timed out" in logs:
+        problems.append("Ingest logged that a call timed out.")
+    if "does not keep the admin password" in logs:
+        problems.append("Ingest logged that it does not keep the admin password.")
+    return problems
+
+
+def _compose_base() -> list[str]:
+    return ["docker", "compose", "--env-file", str(ENV_PATH), "-f", str(ROOT / "compose" / "docker-compose.yml")]
+
+
+def container_state(service: str) -> dict[str, str]:
+    compose_dir = ROOT / "compose"
+    listed = _run([*_compose_base(), "ps", "-aq", service], compose_dir)
+    ident = ""
+    for line in listed.splitlines():
+        if line and not line.startswith("(exit"):
+            ident = line.strip()
+            break
+    if not ident:
+        return parse_container_state("")
+    raw = _run(
+        [
+            "docker",
+            "inspect",
+            "-f",
+            "{{.State.Status}}|{{.State.Error}}|{{.State.OOMKilled}}|{{.State.ExitCode}}|{{.RestartCount}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}",
+            ident,
+        ]
+    )
+    return parse_container_state(raw)
+
+
+def service_diag(service: str) -> str:
+    compose_dir = ROOT / "compose"
+    base = _compose_base()
+    lines = [f"{service} logs:", _run([*base, "logs", "--tail", "100", service], compose_dir)]
+    listed = _run([*base, "ps", "-aq", service], compose_dir)
+    ident = ""
+    for line in listed.splitlines():
+        if line and not line.startswith("(exit"):
+            ident = line.strip()
+            break
+    if not ident:
+        lines.append(f"{service} container id missing")
+        return "\n".join(lines)
+    state = _run(
+        [
+            "docker",
+            "inspect",
+            "-f",
+            "Status={{.State.Status}} Error={{.State.Error}} OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} RestartCount={{.RestartCount}} Health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}",
+            ident,
+        ]
+    )
+    lines.append(state)
+    health = _run(
+        [
+            "docker",
+            "inspect",
+            "-f",
+            "{{if .State.Health}}{{range .State.Health.Log}}{{.ExitCode}} {{.Output}}\n{{end}}{{else}}none{{end}}",
+            ident,
+        ]
+    )
+    lines.append("health log:")
+    lines.append(health[-2000:])
+    return "\n".join(lines)
+
+
 def handoff_report() -> str:
     """Where the token file is, which project ingest is in, and whether it can read /state."""
     env = parse_env(ENV_PATH.read_text()) if ENV_PATH.is_file() else {}
@@ -122,6 +222,8 @@ def handoff_report() -> str:
     lines.append(_run([*base, "exec", "-T", "ingest", "id"], compose_dir))
     lines.append("exec ls /state:")
     lines.append(_run([*base, "exec", "-T", "ingest", "ls", "-la", "/state"], compose_dir))
+    lines.append(service_diag("skillspector"))
+    lines.append(service_diag("chat-gate"))
     return "\n".join(lines)
 
 
@@ -164,7 +266,25 @@ def knowledge_has_file(client: WebUI, knowledge_id: str) -> bool:
     return bool(items)
 
 
+def assert_skillspector_stable() -> None:
+    problem = "skillspector did not report a state"
+    last = ""
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        first = container_state("skillspector")
+        time.sleep(5)
+        second = container_state("skillspector")
+        last = f"{first}\n{second}"
+        problem = skillspector_problem(first, second)
+        if not problem:
+            return
+        if second.get("Status") in {"restarting", "exited", "dead"}:
+            break
+    fail("skillspector is not running and healthy: " + problem + "\n" + last + "\n" + handoff_report())
+
+
 def drop_and_wait(client: WebUI) -> dict[str, dict]:
+    assert_skillspector_stable()
     for name, text in (("staff", f"The staff office code is {STAFF_CANARY}.\n"), ("finance", f"The finance office code is {FINANCE_CANARY}.\n")):
         folder = SHARED / name
         folder.mkdir(parents=True, exist_ok=True)
@@ -179,20 +299,17 @@ def drop_and_wait(client: WebUI) -> dict[str, dict]:
                 found[name] = item
         if len(found) == 2:
             logs = _service_logs("ingest")
-            if "does not keep the admin password" in logs:
-                fail(
-                    "Ingest logged that it does not keep the admin password.\n"
-                    + handoff_report()
-                    + "\n"
-                    + logs
-                )
+            problems = ingest_log_problems(logs)
+            if problems:
+                fail("\n".join(problems) + "\n" + handoff_report() + "\n" + logs)
+            assert_skillspector_stable()
             return found
         join_operator(client)
         time.sleep(5)
-    logs = "\n".join(_service_logs(name) for name in ("ingest", "open-webui", "ollama-proxy"))
+    ingest_logs = _service_logs("ingest")
+    logs = "\n".join([ingest_logs, _service_logs("open-webui"), _service_logs("ollama-proxy")])
     problems = [f"Ingest did not index both folders. Have {list(found)}."]
-    if "does not keep the admin password" in logs:
-        problems.append("Ingest logged that it does not keep the admin password.")
+    problems.extend(ingest_log_problems(ingest_logs))
     fail("\n".join(problems) + "\n" + handoff_report() + "\n" + logs)
     return found
 

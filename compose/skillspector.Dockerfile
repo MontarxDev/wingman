@@ -36,5 +36,11 @@ COPY supply/wheels/ /opt/scanner/wheelhouse/
 RUN bash /opt/scanner/scripts/install_skillspector.sh \
     && chown -R 65532:65532 /opt/skillspector-venv
 
+# The deb tree is mode 0750/0640. COPY keeps those modes. After setuid(65532)
+# the process has no DAC_OVERRIDE, so python cannot open the sidecar and exits 2.
+# The scanner user has to be able to read this tree. It does not need to write it.
+RUN find /opt/scanner -type d -exec chmod 0755 {} + \
+    && find /opt/scanner -type f -exec chmod 0644 {} +
+
 # The entrypoint starts as root, claims only the socket volume, then setuid 65532.
 ENTRYPOINT ["python", "-u", "/opt/scanner/skillspector-entrypoint.py"]

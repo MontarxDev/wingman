@@ -33,6 +33,36 @@ REFUSED = (
     b"\r\n"
     + _REFUSED_BODY
 )
+_UPSTREAM_BODY = b'{"detail":"open-webui did not answer"}'
+UPSTREAM_TIMEOUT = (
+    b"HTTP/1.1 504 Gateway Timeout\r\n"
+    b"Content-Type: application/json\r\n"
+    b"Content-Length: " + str(len(_UPSTREAM_BODY)).encode() + b"\r\n"
+    b"Connection: close\r\n"
+    b"\r\n"
+    + _UPSTREAM_BODY
+)
+
+
+def _upstream_wait() -> float:
+    raw = os.environ.get("WINGMAN_GUARD_UPSTREAM_TIMEOUT", "20")
+    try:
+        value = float(raw)
+    except ValueError:
+        return 20.0
+    if value <= 0:
+        return 20.0
+    return value
+
+
+def _read_until_headers(sock: socket.socket) -> bytes:
+    data = b""
+    while b"\r\n\r\n" not in data and len(data) < 65536:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    return data
 
 
 def _split_upstream(url: str) -> tuple[str, int]:
@@ -130,11 +160,37 @@ def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port:
             except OSError:
                 pass
             return
-        upstream = socket.create_connection((upstream_host, upstream_port), timeout=15)
+        wait = _upstream_wait()
+        try:
+            upstream = socket.create_connection((upstream_host, upstream_port), timeout=wait)
+        except OSError:
+            try:
+                client.sendall(UPSTREAM_TIMEOUT)
+            except OSError:
+                pass
+            return
         try:
             upstream.sendall(_without_secret(raw))
-            client.settimeout(None)
-            upstream.settimeout(None)
+            upstream.settimeout(wait)
+            try:
+                forwarded = _read_until_headers(upstream)
+            except TimeoutError:
+                try:
+                    client.sendall(UPSTREAM_TIMEOUT)
+                except OSError:
+                    pass
+                return
+            if b"\r\n\r\n" not in forwarded:
+                try:
+                    client.sendall(UPSTREAM_TIMEOUT)
+                except OSError:
+                    pass
+                return
+            client.sendall(forwarded)
+            # Headers are in. The rest of a stream may pause between tokens.
+            # select in _relay still stops a silent socket; this caps a stuck write.
+            client.settimeout(60)
+            upstream.settimeout(60)
             _relay(client, upstream)
         finally:
             upstream.close()

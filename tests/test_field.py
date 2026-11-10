@@ -490,5 +490,84 @@ class FieldTests(unittest.TestCase):
         self.assertNotIn("self.fail(", (ROOT / "tests" / "test_security_p0.py").read_text())
 
 
+class ScannerHealthTests(unittest.TestCase):
+    def test_a_running_scanner_with_a_stable_restart_count_passes(self):
+        from tests.permissions import ingest_log_problems, parse_container_state, skillspector_problem
+
+        running = parse_container_state("running||false|0|1|none")
+        self.assertEqual(skillspector_problem(running, running), "")
+        crashed = parse_container_state("restarting|cannot open|false|2|4|none")
+        self.assertIn("exit 2", skillspector_problem(crashed, crashed))
+        moved = parse_container_state("running||false|0|5|none")
+        self.assertIn("restart count", skillspector_problem(running, moved))
+        self.assertEqual(parse_container_state("not-a-state")["Status"], "")
+        self.assertEqual(
+            ingest_log_problems("ingest: skipping finance: http://chat-gate:8080 timed out"),
+            ["Ingest logged that a call timed out."],
+        )
+        self.assertEqual(
+            ingest_log_problems("Ingest does not keep the admin password. Refresh the token on the host."),
+            ["Ingest logged that it does not keep the admin password."],
+        )
+        self.assertEqual(ingest_log_problems("webui-guard did not answer"), [])
+
+    def test_a_silent_chat_gate_upstream_returns_504_with_its_name(self):
+        import socket
+        import threading
+
+        from lib.chatgate import Gate
+
+        held = []
+        stop = threading.Event()
+        ready = threading.Event()
+        port_box: list[int] = []
+
+        def hang() -> None:
+            server = socket.socket()
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(4)
+            port_box.append(server.getsockname()[1])
+            ready.set()
+            while not stop.is_set():
+                server.settimeout(0.2)
+                try:
+                    client, _addr = server.accept()
+                except socket.timeout:
+                    continue
+                held.append(client)
+            for client in held:
+                client.close()
+            server.close()
+
+        thread = threading.Thread(target=hang, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        root = Path(tempfile.mkdtemp())
+        previous = os.environ.get("WINGMAN_UPSTREAM_TIMEOUT")
+        os.environ["WINGMAN_UPSTREAM_TIMEOUT"] = "0.4"
+        try:
+            gate = Gate(
+                upstream=f"http://127.0.0.1:{port_box[0]}",
+                policy_path=root / "access.yaml",
+                catalog_path=root / "catalog.json",
+                membership_path=root / "membership.json",
+                secrets_dir=root / "secrets",
+                sessions_path=root / "chat-sessions.json",
+            )
+            started = time.time()
+            status, _headers, raw = gate._proxy("GET", "/api/v1/groups/", {}, b"")
+            self.assertLess(time.time() - started, 2)
+            self.assertEqual(status, 504)
+            self.assertIn(b"127.0.0.1 did not answer", raw)
+            self.assertNotIn(b"timed out", raw)
+        finally:
+            stop.set()
+            if previous is None:
+                os.environ.pop("WINGMAN_UPSTREAM_TIMEOUT", None)
+            else:
+                os.environ["WINGMAN_UPSTREAM_TIMEOUT"] = previous
+
+
 if __name__ == "__main__":
     unittest.main()

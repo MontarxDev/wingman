@@ -912,6 +912,8 @@ class HostScanRouteTests(unittest.TestCase):
         for line in dockerfile.splitlines():
             if "chmod" in line:
                 self.assertNotIn("/opt/wingman", line)
+        self.assertIn("find /opt/scanner -type d -exec chmod 0755", dockerfile)
+        self.assertIn("find /opt/scanner -type f -exec chmod 0644", dockerfile)
         self.assertIn("apt-get", dockerfile)
         self.assertIn("online bootstrap", dockerfile)
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
