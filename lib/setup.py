@@ -1154,7 +1154,23 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def open_without_redirect(url: str, timeout: int = 5, data: bytes | None = None, headers: dict | None = None, method: str | None = None):
-    opener = urllib.request.build_opener(_NoRedirect)
+    import http.client
+
+    from lib.dial import connect_first_reachable
+
+    class _Connection(http.client.HTTPConnection):
+        def connect(self) -> None:
+            self.sock = connect_first_reachable(self.host, self.port, self.timeout)
+            self.sock.settimeout(self.timeout)
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if self._tunnel_host:
+                self._tunnel()
+
+    class _Handler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(_Connection, req)
+
+    opener = urllib.request.build_opener(_Handler, _NoRedirect)
     request = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
     return opener.open(request, timeout=timeout)
 

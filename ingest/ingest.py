@@ -290,8 +290,8 @@ def scan_once(client: WebUI, state: dict) -> None:
         try:
             group = ensure_group(client, folder.name)
             knowledge = ensure_knowledge(client, group)
-        except (WebUIError, RuntimeError) as exc:
-            print(f"ingest: skipping {folder.name}: {exc}", flush=True)
+        except (WebUIError, RuntimeError, TimeoutError, OSError) as exc:
+            print(f"ingest: skipping {folder.name}: {BASE} {exc}", flush=True)
             continue
         from lib.security.files import iter_regular_files
 
@@ -346,9 +346,41 @@ def adopt_host_token(client: WebUI, token_path: Path, totp: str | None = None, *
     return {"token": current}
 
 
+def _probe_chat(base: str) -> None:
+    """One line per address. A later timeout can be matched to a connect failure."""
+    import socket
+    from urllib.parse import urlsplit
+
+    from lib.dial import ordered_addresses
+
+    parts = urlsplit(base)
+    host = parts.hostname or ""
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    print(f"ingest: chat {base}", flush=True)
+    infos = ordered_addresses(host, port)
+    if not infos:
+        print(f"ingest: resolve {host}: no addresses", flush=True)
+        return
+    for info in infos:
+        ip = info[4][0]
+        sock = socket.socket(info[0], info[1], info[2])
+        try:
+            sock.settimeout(3)
+            sock.connect(info[4])
+            print(f"ingest: connect {ip}:{port} ok", flush=True)
+        except OSError as exc:
+            print(f"ingest: connect {ip}:{port} {exc}", flush=True)
+        finally:
+            sock.close()
+
+
 def main() -> None:
     email = os.environ.get("WEBUI_ADMIN_EMAIL", "")
     token_path = Path(env_get("WINGMAN_WEBUI_TOKEN", "/state/webui-token"))
+    try:
+        _probe_chat(BASE)
+    except Exception as exc:
+        print(f"ingest: probe {exc}", flush=True)
     # No token_path on the client. WebUI forgets a 401 by unlinking that path,
     # which would erase the token the wizard just wrote.
     client = WebUI(BASE, email, "")

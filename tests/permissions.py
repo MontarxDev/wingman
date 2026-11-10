@@ -89,8 +89,17 @@ def handoff_report() -> str:
     base = ["docker", "compose", "--env-file", str(ENV_PATH), "-f", str(compose_dir / "docker-compose.yml")]
     lines.append("compose ls:")
     lines.append(_run(["docker", "compose", "ls"]))
+    lines.append("compose ps:")
+    lines.append(_run([*base, "ps", "-a", "--format", "{{.Service}} {{.Status}}"], compose_dir))
     lines.append("compose ps ingest:")
     lines.append(_run([*base, "ps", "ingest"], compose_dir))
+    lines.append("ingest chat url:")
+    lines.append(
+        _run(
+            [*base, "exec", "-T", "ingest", "python", "-c", "import os; print(os.environ.get('WINGMAN_WEBUI_INTERNAL', ''))"],
+            compose_dir,
+        )
+    )
     container = _run([*base, "ps", "-q", "ingest"], compose_dir).splitlines()
     cid = container[0].strip() if container and not container[0].startswith("(exit") else ""
     if cid:

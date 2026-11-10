@@ -567,7 +567,13 @@ class HostScanRouteTests(unittest.TestCase):
         scanned = subprocess.Popen([str(launcher), "scan", str(directory), "--format", "json", "--no-llm"])
         try:
             expected = [str(launcher), "scan", str(directory), "--format", "json", "--no-llm"]
-            observed = sidecar._observe_launch(scanned.pid, expected)
+            observed = ""
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                observed = sidecar._observe_launch(scanned.pid, expected)
+                if "interpreter=" in observed:
+                    break
+                time.sleep(0.02)
             interpreter = Path(os.readlink(f"/proc/{scanned.pid}/exe")).name
             self.assertNotIn("unestablished", observed)
             self.assertIn(f"interpreter={interpreter}", observed)
