@@ -214,6 +214,7 @@ services:
       - webui:/app/backend/data
       - ${WINGMAN_STATE_DIR}/ldap-ca.crt:/etc/wingman/ldap-ca.crt:ro
       - ${WINGMAN_INSTALL_DIR}/lib:/opt/wingman/lib:ro
+      - ${WINGMAN_INSTALL_DIR}/lib/e2e_sitecustomize.py:/opt/wingman/sitecustomize.py:ro
       - ${WINGMAN_INSTALL_DIR}/share/filters:/opt/wingman/share/filters:ro
       - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime:ro

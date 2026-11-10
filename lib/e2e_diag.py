@@ -14,13 +14,13 @@ import time
 import urllib.error
 import urllib.request
 
-# The wizard stores installer lines here and does not echo them to stdout,
-# so journalctl -u wingman-setup never contains the embed-warm lines.
+# The wizard InstallLog does not echo. setup.py also prints these lines to stderr,
+# which is what journalctl -u wingman-setup captures.
 EMBED_WARM_NOTE = (
     "diag: embed-warm: lib.embed_warm runs on an e2e install. "
     "setup.py skips it only when pull_only is set, not because WINGMAN_E2E=1. "
-    "The wizard InstallLog writes the lines to /etc/wingman/install.log with echo unset, "
-    "so they never reach the wingman-setup journal."
+    "The wizard InstallLog writes the lines to /etc/wingman/install.log. "
+    "setup.py also prints them to stderr so the wingman-setup journal gets them."
 )
 _SECRET_KEY = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|DATABASE_URL|PGVECTOR_DB_URL|JWT)", re.IGNORECASE)
 
@@ -29,6 +29,8 @@ PROBE_TIMEOUT = 140
 PROBE_NAME = "diag-probe"
 DIRECT_BASE = "http://127.0.0.1:8090"
 EMBED_URL = "http://ollama-proxy:11434/api/embed"
+# Short on purpose. A hang must show up as timeout, not hold the e2e job.
+AIO_TIMEOUT = 12
 
 
 def redact_env(text: str) -> str:
@@ -153,6 +155,80 @@ def direct_create(token: str, base: str = DIRECT_BASE, timeout: float = PROBE_TI
         _delete(base, ident, headers, min(timeout, 30))
 
 
+def aio_embed(urls: list[str], model: str, timeout: float = AIO_TIMEOUT) -> None:
+    """POST /api/embed the way Open WebUI does: aiohttp, trust_env, JSON input list.
+
+    One fresh session, then one session reused for two calls. Each call has a
+    hard timeout so a close-delimited chunked body cannot stall the job.
+    """
+    import asyncio
+
+    try:
+        import aiohttp
+    except ImportError as exc:
+        print(f"diag: aio-embed import failed {exc}", flush=True)
+        return
+    if not model or ":latest" in model:
+        print("diag: aio-embed -> error in 0.0s missing model", flush=True)
+        return
+    if not urls:
+        print("diag: aio-embed -> error in 0.0s missing url", flush=True)
+        return
+    payload = {"model": model, "input": ["warm"], "truncate": True}
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    key = (os.environ.get("OLLAMA_API_KEY") or os.environ.get("RAG_OLLAMA_API_KEY") or "").strip()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+
+    def _headers(response) -> str:
+        kept = []
+        for name, value in response.headers.items():
+            if name.lower() in {"content-type", "content-length", "transfer-encoding", "connection"}:
+                kept.append(f"{name}={value}")
+        return ", ".join(kept)
+
+    async def _once(session, url: str, label: str) -> None:
+        started = time.monotonic()
+        try:
+            async with session.post(url, headers=headers, json=payload) as response:
+                raw = await response.read()
+                elapsed = time.monotonic() - started
+                parsed = False
+                try:
+                    json.loads(raw)
+                    parsed = True
+                except json.JSONDecodeError:
+                    parsed = False
+                print(
+                    f"diag: aio-embed {label} {url} -> {response.status} in {elapsed:.3f}s "
+                    f"bytes {len(raw)} json {parsed} complete",
+                    flush=True,
+                )
+                print(f"diag: aio-embed headers {_headers(response)}", flush=True)
+                if not parsed:
+                    print(f"diag: aio-embed body {_snippet(raw[:80].decode('utf-8', 'replace'))}", flush=True)
+        except TimeoutError:
+            elapsed = time.monotonic() - started
+            print(f"diag: aio-embed {label} {url} -> timeout in {elapsed:.3f}s", flush=True)
+        except Exception as exc:
+            elapsed = time.monotonic() - started
+            print(
+                f"diag: aio-embed {label} {url} -> error in {elapsed:.3f}s {type(exc).__name__} {_snippet(str(exc))}",
+                flush=True,
+            )
+
+    async def _run() -> None:
+        client_timeout = aiohttp.ClientTimeout(total=timeout)
+        for url in urls:
+            async with aiohttp.ClientSession(trust_env=True, timeout=client_timeout) as session:
+                await _once(session, url, "oneshot")
+            async with aiohttp.ClientSession(trust_env=True, timeout=client_timeout) as session:
+                await _once(session, url, "keepalive-1")
+                await _once(session, url, "keepalive-2")
+
+    asyncio.run(_run())
+
+
 def embed_probe(model: str, url: str = EMBED_URL, timeout: float = PROBE_TIMEOUT) -> None:
     if not model or ":latest" in model:
         print("diag: embed via ollama-proxy -> error in 0.0s missing model", flush=True)
@@ -170,6 +246,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if mode == "embed":
         embed_probe(os.environ.get("RAG_EMBEDDING_MODEL", "").strip())
+        return
+    if mode == "aio":
+        aio_embed(args[2:], os.environ.get("RAG_EMBEDDING_MODEL", "").strip())
         return
     print("diag: unknown probe", flush=True)
 

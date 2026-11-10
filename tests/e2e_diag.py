@@ -8,6 +8,7 @@ The process always exits 0.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -170,6 +171,26 @@ def dump_pyspy(label: str) -> None:
             "diag: pyspy",
             f"{label} pid {pid} native-exit {native_code}\n{native}\nplain-exit {plain_code}\n{plain}",
         )
+    _signal_tasks(label, pids)
+
+
+def _signal_tasks(label: str, pids: list[int]) -> None:
+    """Ask the running loop to print pending tasks. Hard-bounded log read."""
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGUSR1)
+            print(f"diag: tasks signal {label} pid {pid}", flush=True)
+        except OSError as exc:
+            print(f"diag: tasks signal {label} pid {pid} failed {exc}", flush=True)
+    time.sleep(1.0)
+    code, text = _compose("logs", "--tail", "400", "open-webui", timeout=20)
+    text = scrub_secrets(text, _secrets())
+    matched = [line for line in text.splitlines() if "diag: tasks" in line]
+    if matched:
+        print("\n".join(matched[-80:]), flush=True)
+    else:
+        tail = "\n".join(text.splitlines()[-20:])
+        _emit("diag: tasks", f"{label} no diag: tasks lines exit {code}\n{tail}")
 
 
 def dump_pg() -> None:
@@ -362,6 +383,85 @@ def direct_with_dumps(token: str) -> None:
     dump_openwebui_logs()
 
 
+def _model() -> str:
+    try:
+        if ENV_PATH.is_file():
+            return parse_env(ENV_PATH.read_text()).get("RAG_EMBEDDING_MODEL", "").strip()
+    except OSError as exc:
+        print(f"diag: aio-embed model unreadable {exc}", flush=True)
+    return ""
+
+
+def run_aio_embed() -> None:
+    """Time aiohttp embeds from Open WebUI's netns, then straight to Ollama.
+
+    Open WebUI shares the guard network, which can see ollama-proxy and cannot
+    see the ollama container. The direct call runs in the proxy's network
+    namespace, where both 127.0.0.1:11434 and ollama:11434 exist.
+    """
+    print("diag: aio-embed begin", flush=True)
+    model = _model()
+    if not model or ":latest" in model:
+        print("diag: aio-embed skipped missing model", flush=True)
+        return
+    code, text = _compose(
+        "exec",
+        "-T",
+        "-e",
+        f"RAG_EMBEDDING_MODEL={model}",
+        "open-webui",
+        "python3",
+        "-m",
+        "lib.e2e_diag",
+        "aio",
+        "http://ollama-proxy:11434/api/embed",
+        timeout=50,
+    )
+    text = scrub_secrets(text, _secrets())
+    if text:
+        print(text, flush=True)
+    if code != 0 and "diag: aio-embed" not in text:
+        print(f"diag: aio-embed proxy -> error in 0.0s exit {code}", flush=True)
+    proxy_cid = _container_id("ollama-proxy")
+    webui_cid = _container_id("open-webui")
+    if not proxy_cid or not webui_cid:
+        print("diag: aio-embed direct skipped missing container", flush=True)
+        return
+    image_code, image = _run(["docker", "inspect", "-f", "{{.Config.Image}}", webui_cid], 15)
+    image = image.strip().splitlines()[-1].strip() if image else ""
+    probe = Path("/opt/wingman/lib/e2e_diag.py")
+    if image_code != 0 or not image or not probe.is_file():
+        print(f"diag: aio-embed direct skipped image {image or 'missing'}", flush=True)
+        return
+    direct_code, direct = _run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            f"container:{proxy_cid}",
+            "--entrypoint",
+            "python3",
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=1",
+            "-e",
+            f"RAG_EMBEDDING_MODEL={model}",
+            "-v",
+            f"{probe}:/probe.py:ro",
+            image,
+            "/probe.py",
+            "aio",
+            "http://ollama:11434/api/embed",
+        ],
+        50,
+    )
+    direct = scrub_secrets(direct, _secrets())
+    if direct:
+        print(direct, flush=True)
+    if direct_code != 0 and "diag: aio-embed" not in direct:
+        print(f"diag: aio-embed direct -> error in 0.0s exit {direct_code}", flush=True)
+
+
 def embed_probe() -> None:
     code, text = _compose("exec", "-T", "open-webui", "python3", "-m", "lib.e2e_diag", "embed", timeout=HARD_TIMEOUT)
     text = scrub_secrets(text, _secrets())
@@ -373,6 +473,12 @@ def embed_probe() -> None:
 
 def main() -> None:
     embed_warm_report()
+    print(
+        "diag: chroma-create skipped: a second Open WebUI is outside this probe's clock "
+        "and would risk the shared database. aio-embed compares the proxy with ollama directly.",
+        flush=True,
+    )
+    run_aio_embed()
     token = ""
     try:
         if TOKEN.is_file():

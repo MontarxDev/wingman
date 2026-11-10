@@ -1,9 +1,14 @@
 """E2E diagnostics stay out of production and do not decide the install."""
 
+import asyncio
+import io
 import json
+import os
+import signal
 import threading
 import time
 import unittest
+from contextlib import redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -26,9 +31,13 @@ class E2EDiagTests(unittest.TestCase):
             versions,
         )
         self.assertNotIn("GLOBAL_LOG_LEVEL", plain)
+        self.assertNotIn("WINGMAN_E2E_TASK_DUMP", plain)
         self.assertEqual(e2e["GLOBAL_LOG_LEVEL"], "DEBUG")
+        self.assertEqual(e2e["WINGMAN_E2E_TASK_DUMP"], "1")
         self.assertEqual(scoped_env(plain, "open-webui").get("GLOBAL_LOG_LEVEL"), None)
+        self.assertEqual(scoped_env(plain, "open-webui").get("WINGMAN_E2E_TASK_DUMP"), None)
         self.assertEqual(scoped_env(e2e, "open-webui")["GLOBAL_LOG_LEVEL"], "DEBUG")
+        self.assertEqual(scoped_env(e2e, "open-webui")["WINGMAN_E2E_TASK_DUMP"], "1")
 
     def test_direct_create_and_embed_print_times_and_remove_the_probe(self):
         from lib.e2e_diag import PROBE_NAME, PROBE_TIMEOUT, direct_create, embed_probe
@@ -139,6 +148,85 @@ class E2EDiagTests(unittest.TestCase):
         self.assertIn("install.log", EMBED_WARM_NOTE)
         self.assertIn("pull_only", EMBED_WARM_NOTE)
 
+    def test_task_dump_is_off_without_the_e2e_flag(self):
+        from lib import e2e_tasks
+
+        previous = signal.getsignal(signal.SIGUSR1)
+        os.environ.pop("WINGMAN_E2E_TASK_DUMP", None)
+        e2e_tasks._INSTALLED = False
+        try:
+            e2e_tasks.install()
+            self.assertIs(signal.getsignal(signal.SIGUSR1), previous)
+        finally:
+            e2e_tasks._INSTALLED = False
+
+    def test_task_dump_names_the_open_webui_await(self):
+        from lib.e2e_tasks import dump_tasks
+
+        class Code:
+            co_filename = "/app/backend/open_webui/retrieval/utils.py"
+            co_name = "agenerate_ollama_batch_embeddings"
+
+        class Frame:
+            f_lineno = 1064
+
+        class Coro:
+            cr_code = Code()
+            cr_frame = Frame()
+            cr_await = None
+
+        class Task:
+            def get_name(self):
+                return "knowledge-create"
+
+            def get_coro(self):
+                return Coro()
+
+            def print_stack(self, file, limit=None):
+                del limit
+                file.write(
+                    '  File "/usr/lib/python3.11/site-packages/aiohttp/client.py", line 100, in _request\n'
+                )
+
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            dump_tasks(tasks=[Task()])
+        text = buf.getvalue()
+        self.assertIn("diag: tasks count 1", text)
+        self.assertIn("diag: tasks await /app/backend/open_webui/retrieval/utils.py:1064:agenerate_ollama_batch_embeddings", text)
+        self.assertIn("diag: tasks stack", text)
+        self.assertIn("aiohttp/client.py", text)
+
+    def test_sigusr1_prints_pending_tasks(self):
+        from lib import e2e_tasks
+
+        previous = signal.getsignal(signal.SIGUSR1)
+        os.environ["WINGMAN_E2E_TASK_DUMP"] = "1"
+        e2e_tasks._INSTALLED = False
+
+        async def waiter():
+            await asyncio.sleep(30)
+
+        async def main():
+            asyncio.create_task(waiter())
+            await asyncio.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGUSR1)
+            await asyncio.sleep(0.3)
+
+        buf = io.StringIO()
+        try:
+            with redirect_stderr(buf):
+                e2e_tasks.install()
+                asyncio.run(main())
+            text = buf.getvalue()
+        finally:
+            signal.signal(signal.SIGUSR1, previous)
+            os.environ.pop("WINGMAN_E2E_TASK_DUMP", None)
+            e2e_tasks._INSTALLED = False
+        self.assertIn("diag: tasks handler installed", text)
+        self.assertIn("diag: tasks count", text)
+        self.assertIn("waiter", text)
+
     def test_the_runner_and_failure_dump_name_every_hop(self):
         script = (ROOT / "tests" / "e2e_deb.sh").read_text()
         runner = (ROOT / "tests" / "e2e_diag.py").read_text()
@@ -164,6 +252,13 @@ class E2EDiagTests(unittest.TestCase):
         self.assertIn('"-m", "lib.embed_warm"', setup)
         self.assertIn("if not pull_only:", setup)
         self.assertIn("127.0.0.1:8090", (ROOT / "lib" / "e2e_diag.py").read_text())
+        self.assertIn("diag: tasks", runner)
+        self.assertIn("diag: aio-embed", runner)
+        self.assertIn("diag: chroma-create skipped", runner)
+        self.assertIn("SIGUSR1", runner)
+        self.assertIn("file=sys.stderr", setup)
+        webui = (ROOT / "compose" / "docker-compose.yml").read_text().split("\n  open-webui:\n", 1)[1].split("\n  chat-gate:\n", 1)[0]
+        self.assertIn("e2e_sitecustomize.py:/opt/wingman/sitecustomize.py:ro", webui)
 
 
 if __name__ == "__main__":

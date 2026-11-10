@@ -34,7 +34,15 @@ _WEBUI_PREFIXES = (
     "ANONYMIZED_",
 )
 
-_NAMED = {"DATABASE_URL", "PGVECTOR_DB_URL", "VECTOR_DB", "JWT_EXPIRES_IN", "DO_NOT_TRACK", "GLOBAL_LOG_LEVEL"}
+_NAMED = {
+    "DATABASE_URL",
+    "PGVECTOR_DB_URL",
+    "VECTOR_DB",
+    "JWT_EXPIRES_IN",
+    "DO_NOT_TRACK",
+    "GLOBAL_LOG_LEVEL",
+    "WINGMAN_E2E_TASK_DUMP",
+}
 
 
 # The gate refreshes directory groups from the process environment. These are

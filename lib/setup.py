@@ -10,6 +10,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -274,6 +275,9 @@ def _run(
         if stripped and not hide_progress_line(raw):
             kept.append(stripped)
             del kept[:-20]
+            # install.log does not reach the setup journal. Embed-warm lines do.
+            if "embed warm" in stripped.lower():
+                print(stripped, file=sys.stderr, flush=True)
     process.stdout.close()
     code = process.wait()
     if code != 0 and check:
@@ -1024,7 +1028,9 @@ def _apply(raw: dict, log=log_print) -> dict:
     if not pull_only:
         # Direct to the proxy, not through the guard. The first call loads the
         # model. The second shows whether a later knowledge create is past that.
-        log(f"Loading the embedding model ({embed_pull}) before the first knowledge base.")
+        loading = f"Loading the embedding model ({embed_pull}) before the first knowledge base."
+        log(loading)
+        print(loading, file=sys.stderr, flush=True)
         _compose(env, log, "exec", "-T", "open-webui", "python3", "-m", "lib.embed_warm", embed_pull)
     if pull_only:
         if hold_updates:
