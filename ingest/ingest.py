@@ -28,6 +28,12 @@ SOURCES = Path(env_get("WINGMAN_SOURCES", "/sources"))
 STATE_PATH = Path(env_get("WINGMAN_INGEST_STATE", "/state/ingested.json"))
 INTERVAL = int(env_get("WINGMAN_INGEST_INTERVAL", "15"))
 BASE = env_get("WINGMAN_WEBUI_INTERNAL", "http://open-webui:8080")
+# A failed pass must not spin. The gate allows 120 requests a minute.
+BACKOFF_FLOOR = 15
+BACKOFF_CAP = 60
+RATE_WINDOW = 60
+# file id for a digest already uploaded in this process, so a retry does not upload again
+_pending_uploads: dict[str, str] = {}
 
 
 def load_state() -> dict:
@@ -142,6 +148,34 @@ def _note_catalog(document: dict) -> None:
     remember(Path(raw), document)
 
 
+def retry_delay(previous: float, *, failed: bool, limited: bool) -> float:
+    """Seconds before the next pass.
+
+    A clean pass keeps the configured interval. A failed pass grows from
+    BACKOFF_FLOOR and stops at BACKOFF_CAP. A 429 waits out the rate window.
+    """
+    if limited:
+        return float(RATE_WINDOW)
+    if not failed:
+        return float(INTERVAL)
+    if previous < BACKOFF_FLOOR:
+        return float(BACKOFF_FLOOR)
+    return float(min(BACKOFF_CAP, previous * 2))
+
+
+def _limited(exc: BaseException) -> bool:
+    return isinstance(exc, WebUIError) and exc.status == 429
+
+
+def _allow_groups(knowledge_name: str, allow_groups: list[str] | None) -> list[str]:
+    """The folder's own groups. Nothing wider."""
+    if allow_groups is not None:
+        return list(allow_groups)
+    if knowledge_name:
+        return [knowledge_name]
+    return []
+
+
 def _snippet(path: Path) -> str:
     try:
         return path.read_bytes()[:200_000].decode("utf-8")
@@ -170,8 +204,27 @@ def ingest_file(
     if citation is None:
         relative = path.relative_to(SHARED) if path.is_relative_to(SHARED) else Path(path.name)
         citation = citation_filename(str(relative))
-    uploaded = client.upload_file(path, citation)
-    uploaded_id = file_id(uploaded)
+    groups = _allow_groups(knowledge_name, allow_groups)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    cache_key = f"{knowledge_name}\n{citation or path.name}\n{digest}"
+    uploaded_id = _pending_uploads.get(cache_key, "")
+    if not uploaded_id:
+        uploaded = client.upload_file(path, citation)
+        uploaded_id = file_id(uploaded)
+        _pending_uploads[cache_key] = uploaded_id
+    # The gate allows GET /api/v1/files/<id> only after this catalog row exists.
+    # The status poll is the next call, so the row has to be written first.
+    if knowledge_name or groups:
+        _note_catalog(
+            {
+                "id": uploaded_id,
+                "knowledge": knowledge_name,
+                "kind": "file",
+                "name": citation or path.name,
+                "text": _snippet(path),
+                "allow_groups": groups,
+            }
+        )
     try:
         wait_until_processed(client, uploaded_id)
     except RuntimeError:
@@ -186,7 +239,7 @@ def ingest_file(
         )
         wait_until_processed(client, uploaded_id)
     client.request("POST", f"/api/v1/knowledge/{knowledge_id}/file/add", {"file_id": uploaded_id})
-    if knowledge_name:
+    if knowledge_name or groups:
         _note_catalog(
             {
                 "id": uploaded_id,
@@ -194,9 +247,10 @@ def ingest_file(
                 "kind": "file",
                 "name": citation or path.name,
                 "text": _snippet(path),
-                "allow_groups": list(allow_groups if allow_groups is not None else ([knowledge_name] if knowledge_name else [])),
+                "allow_groups": groups,
             }
         )
+    _pending_uploads.pop(cache_key, None)
 
 
 def source_mirrors(root: Path) -> list[tuple[Path, dict]]:
@@ -256,12 +310,16 @@ def ensure_source_knowledge(client: WebUI, meta: dict) -> dict:
     return created
 
 
-def scan_sources(client: WebUI, state: dict, root: Path | None = None) -> None:
+def scan_sources(client: WebUI, state: dict, root: Path | None = None) -> tuple[bool, bool]:
+    failed = False
+    limited = False
     for mirror, meta in source_mirrors(root or SOURCES):
         try:
             knowledge = ensure_source_knowledge(client, meta)
         except (WebUIError, RuntimeError, ValueError) as exc:
             print(f"ingest: skipping source {meta.get('name')}: {exc}", flush=True)
+            failed = True
+            limited = limited or _limited(exc)
             continue
         source_id = meta.get("id") or mirror.parent.name
         from lib.security.files import iter_regular_files
@@ -283,21 +341,28 @@ def scan_sources(client: WebUI, state: dict, root: Path | None = None) -> None:
                 )
             except (WebUIError, RuntimeError, TimeoutError, IngestBlocked) as exc:
                 print(f"ingest: {key} failed: {exc}", flush=True)
+                failed = True
+                limited = limited or _limited(exc)
                 continue
             state["files"][key] = digest
             save_state(state)
             print(f"ingest: indexed {key}", flush=True)
+    return failed, limited
 
 
-def scan_once(client: WebUI, state: dict) -> None:
+def scan_once(client: WebUI, state: dict) -> tuple[bool, bool]:
+    failed = False
+    limited = False
     if not SHARED.exists():
-        return
+        return scan_sources(client, state)
     for folder in sorted(path for path in SHARED.iterdir() if path.is_dir() and not path.name.startswith(".")):
         try:
             group = ensure_group(client, folder.name)
             knowledge = ensure_knowledge(client, group)
         except (WebUIError, RuntimeError, TimeoutError, OSError) as exc:
             print(f"ingest: skipping {folder.name}: {BASE} {exc}", flush=True)
+            failed = True
+            limited = limited or _limited(exc)
             continue
         from lib.security.files import iter_regular_files
 
@@ -310,11 +375,14 @@ def scan_once(client: WebUI, state: dict) -> None:
                 ingest_file(client, knowledge["id"], file_path, knowledge_name=folder.name)
             except (WebUIError, RuntimeError, TimeoutError, IngestBlocked) as exc:
                 print(f"ingest: {key} failed: {exc}", flush=True)
+                failed = True
+                limited = limited or _limited(exc)
                 continue
             state["files"][key] = digest
             save_state(state)
             print(f"ingest: indexed {key}", flush=True)
-    scan_sources(client, state)
+    source_failed, source_limited = scan_sources(client, state)
+    return failed or source_failed, limited or source_limited
 
 
 def refresh_host_token(client: WebUI, token_path: Path, seen: str) -> str:
@@ -400,17 +468,24 @@ def main() -> None:
     client.reauth = reauth
     seen = ""
     state = load_state()
+    delay = float(INTERVAL)
     while True:
         seen = refresh_host_token(client, token_path, seen)
+        failed = False
+        limited = False
         try:
-            scan_once(client, state)
+            failed, limited = scan_once(client, state)
         except WebUIError as exc:
             print(f"ingest: {exc}", flush=True)
+            failed = True
+            limited = exc.status == 429
             if exc.status == 401:
                 client.token = ""
         except Exception as exc:  # keep the watcher alive across WebUI restarts
             print(f"ingest: {exc}", flush=True)
-        time.sleep(INTERVAL)
+            failed = True
+        delay = retry_delay(delay, failed=failed, limited=limited)
+        time.sleep(delay)
 
 
 if __name__ == "__main__":
