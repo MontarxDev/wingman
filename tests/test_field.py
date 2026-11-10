@@ -127,22 +127,52 @@ class FieldTests(unittest.TestCase):
         self.assertIn("${WINGMAN_STATE_DIR}/runtime:/catalog", compose)
         self.assertNotIn("retrieval-catalog.json:/", compose)
 
+    def test_token_appears_after_ingest_starts(self):
+        """A host token written after startup is used on the next pass.
+
+        The old watcher loaded the file only while its memory was empty, and a
+        401 unlinked the path it owned. That left the later file gone.
+        """
+        from ingest.ingest import refresh_host_token
+        from lib.webui import WebUI
+
+        with tempfile.TemporaryDirectory() as tmp:
+            late = Path(tmp) / "webui-token"
+            waiting = WebUI("http://example.invalid", "ada@example.edu", "")
+            seen = refresh_host_token(waiting, late, "")
+            self.assertEqual(seen, "")
+            self.assertEqual(waiting.token, "")
+            late.write_text("fresh-token\n")
+            late.chmod(0o600)
+            self.assertEqual(late.stat().st_mode & 0o777, 0o600)
+            seen = refresh_host_token(waiting, late, seen)
+            self.assertEqual(waiting.token, "fresh-token")
+            waiting.token = ""
+            waiting._forget_token()
+            self.assertTrue(late.is_file())
+            self.assertEqual(late.read_text().strip(), "fresh-token")
+            seen = refresh_host_token(waiting, late, seen)
+            self.assertEqual(waiting.token, "fresh-token")
+            late.write_text("replaced\n")
+            seen = refresh_host_token(waiting, late, seen)
+            self.assertEqual(waiting.token, "replaced")
+            owned = WebUI("http://example.invalid", "ada@example.edu", "", token_path=late)
+            owned.token = "replaced"
+            owned._forget_token()
+            self.assertFalse(late.exists())
+        ingest = (ROOT / "ingest" / "ingest.py").read_text()
+        self.assertIn("WINGMAN_WEBUI_TOKEN", ingest)
+        self.assertIn("exc.status == 401", ingest)
+        self.assertNotIn("token_path=token_path", ingest)
+        self.assertNotIn("WEBUI_ADMIN_PASSWORD", ingest)
+        apply_access = (ROOT / "scripts" / "apply_access.py").read_text()
+        self.assertIn('restart", "ingest"', apply_access)
+        self.assertLess(apply_access.find("webui-token"), apply_access.rfind("restart_ingest("))
+
     def test_i_indexer_reuses_a_cached_token_and_cools_down(self):
         from lib.webui import WebUI, WebUIError
 
         with tempfile.TemporaryDirectory() as tmp:
-            from ingest.ingest import read_host_token
-
-            late = Path(tmp) / "late-token"
-            waiting = WebUI("http://example.invalid", "ada@example.edu", "")
-            read_host_token(waiting, late)
-            self.assertEqual(waiting.token, "")
-            late.write_text("fresh-token\n")
-            read_host_token(waiting, late)
-            self.assertEqual(waiting.token, "fresh-token")
-            late.write_text("replaced\n")
-            read_host_token(waiting, late)
-            self.assertEqual(waiting.token, "fresh-token")
             token_path = Path(tmp) / "webui-token"
             token_path.write_text("cached-token\n")
             client = WebUI("http://example.invalid", "ada@example.edu", "secret", token_path=token_path)
@@ -154,9 +184,6 @@ class FieldTests(unittest.TestCase):
             with self.assertRaises(WebUIError) as caught:
                 client.signin()
             self.assertEqual(caught.exception.status, 429)
-        ingest = (ROOT / "ingest" / "ingest.py").read_text()
-        self.assertIn("WINGMAN_WEBUI_TOKEN", ingest)
-        self.assertIn("exc.status == 401", ingest)
 
     def test_j_ten_gigabyte_card_fits_qwen3_and_install_does_not_rerun_setup(self):
         from lib.cli import cmd_models_install

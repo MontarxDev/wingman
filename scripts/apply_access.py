@@ -86,11 +86,28 @@ def rewrite_tool_grants(env: dict, by_name: dict[str, str]) -> bool:
     return changed
 
 
-def restart_webui(env_path: Path) -> None:
+def _compose(env_path: Path, *args: str) -> None:
+    """Same project the installer started, including the optional override files."""
     root = Path(env_get("WINGMAN_ROOT", "/opt/wingman"))
-    compose = root / "compose" / "docker-compose.yml"
-    command = ["docker", "compose", "--env-file", str(env_path), "-f", str(compose), "up", "-d", "open-webui"]
+    state = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
+    command = ["docker", "compose", "--env-file", str(env_path), "-f", str(root / "compose" / "docker-compose.yml")]
+    for name in ("gpu.yml", "memory-mount.yml", "model-direct.yml"):
+        extra = state / name
+        if extra.is_file():
+            command.extend(["-f", str(extra)])
+    if env_path.is_file() and str(parse_env(env_path.read_text()).get("MS365_DRAFTS", "")).lower() == "true":
+        command.extend(["-f", str(root / "compose" / "ms365-drafts.yml")])
+    command.extend(args)
     subprocess.run(command, check=True, cwd=root / "compose")
+
+
+def restart_webui(env_path: Path) -> None:
+    _compose(env_path, "up", "-d", "open-webui")
+
+
+def restart_ingest(env_path: Path) -> None:
+    """The watcher is already running. Restart it so it reads the token file."""
+    _compose(env_path, "restart", "ingest")
 
 
 def main() -> None:
@@ -106,8 +123,12 @@ def main() -> None:
     sign_in(client)
     token_path = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman")) / "ingest" / "webui-token"
     token_path.parent.mkdir(parents=True, exist_ok=True)
-    token_path.write_text(client.token + "\n")
-    token_path.chmod(0o600)
+    os.chmod(token_path.parent, 0o700)
+    # Rename onto the path the watcher reads. A direct write can be observed half-empty.
+    temporary = token_path.with_name(token_path.name + ".tmp")
+    temporary.write_text(client.token + "\n")
+    temporary.chmod(0o600)
+    temporary.replace(token_path)
     if "WINGMAN_MODEL_GROUPS" in env:
         raw_groups = env.get("WINGMAN_MODEL_GROUPS", "")
     else:
@@ -139,6 +160,7 @@ def main() -> None:
         env_path.chmod(0o600)
         restart_webui(env_path)
         print(f"tool access: {len(tool_names)} group(s)")
+    restart_ingest(env_path)
 
 
 if __name__ == "__main__":

@@ -379,6 +379,8 @@ services:
 
   ingest:
     <<: *lockdown
+    # Same uid that owns /etc/wingman/ingest/webui-token (mode 0600).
+    user: "0:0"
     image: ${PYTHON_IMAGE}
     restart: unless-stopped
     env_file:

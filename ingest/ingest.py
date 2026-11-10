@@ -311,14 +311,19 @@ def scan_once(client: WebUI, state: dict) -> None:
     scan_sources(client, state)
 
 
-def read_host_token(client: WebUI, token_path: Path) -> None:
-    """Load a token the host wrote after this process started. A held token stays."""
-    if client.token or not token_path.is_file():
-        return
+def refresh_host_token(client: WebUI, token_path: Path, seen: str) -> str:
+    """Load the host token when it appears or changes. Never deletes the file.
+
+    The wizard writes this file after ingest has started. A 401 only clears the
+    copy in memory; the next pass reads the file again.
+    """
     try:
-        client.token = token_path.read_text().strip()
+        current = token_path.read_text().strip() if token_path.is_file() else ""
     except OSError:
-        return
+        current = ""
+    if current != seen or client.token != current:
+        client.token = current
+    return current
 
 
 def _no_admin_secret(totp: str | None = None, *, force: bool = False) -> dict:
@@ -329,19 +334,20 @@ def _no_admin_secret(totp: str | None = None, *, force: bool = False) -> dict:
 def main() -> None:
     email = os.environ.get("WEBUI_ADMIN_EMAIL", "")
     token_path = Path(env_get("WINGMAN_WEBUI_TOKEN", "/state/webui-token"))
-    client = WebUI(BASE, email, "", token_path=token_path)
+    # No token_path on the client. WebUI forgets a 401 by unlinking that path,
+    # which would erase the token the wizard just wrote.
+    client = WebUI(BASE, email, "")
     client.reauth = _no_admin_secret
-    if token_path.is_file():
-        client.token = token_path.read_text().strip()
+    seen = ""
     state = load_state()
     while True:
-        read_host_token(client, token_path)
+        seen = refresh_host_token(client, token_path, seen)
         try:
             scan_once(client, state)
         except WebUIError as exc:
             print(f"ingest: {exc}", flush=True)
             if exc.status == 401:
-                client._forget_token()
+                client.token = ""
         except Exception as exc:  # keep the watcher alive across WebUI restarts
             print(f"ingest: {exc}", flush=True)
         time.sleep(INTERVAL)
