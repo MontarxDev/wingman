@@ -5,3 +5,9 @@ dist/
 .pytest_cache/
 playwright-report/
 test-results/
+supply/wheels/*.whl
+supply/wheels/*.part
+supply/wheels/.complete
+supply/host-wheels/
+sandbox/wheels/*.whl
+sandbox/wheels/.complete

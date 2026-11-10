@@ -4,9 +4,12 @@ import inspect
 import io
 import json
 import os
+import stat
 import tempfile
 import time
 import unittest
+import urllib.error
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -127,6 +130,141 @@ class FieldTests(unittest.TestCase):
         self.assertIn("${WINGMAN_STATE_DIR}/runtime:/catalog", compose)
         self.assertNotIn("retrieval-catalog.json:/", compose)
 
+    def test_token_appears_after_ingest_starts(self):
+        """A host token written after startup is used on the next pass.
+
+        The old watcher loaded the file only while its memory was empty, and a
+        401 unlinked the path it owned. That left the later file gone.
+        """
+        from ingest.ingest import refresh_host_token
+        from lib.webui import WebUI
+
+        with tempfile.TemporaryDirectory() as tmp:
+            late = Path(tmp) / "webui-token"
+            waiting = WebUI("http://example.invalid", "ada@example.edu", "")
+            seen = refresh_host_token(waiting, late, "")
+            self.assertEqual(seen, "")
+            self.assertEqual(waiting.token, "")
+            late.write_text("fresh-token\n")
+            late.chmod(0o600)
+            self.assertEqual(late.stat().st_mode & 0o777, 0o600)
+            seen = refresh_host_token(waiting, late, seen)
+            self.assertEqual(waiting.token, "fresh-token")
+            waiting.token = ""
+            waiting._forget_token()
+            self.assertTrue(late.is_file())
+            self.assertEqual(late.read_text().strip(), "fresh-token")
+            seen = refresh_host_token(waiting, late, seen)
+            self.assertEqual(waiting.token, "fresh-token")
+            late.write_text("replaced\n")
+            seen = refresh_host_token(waiting, late, seen)
+            self.assertEqual(waiting.token, "replaced")
+            owned = WebUI("http://example.invalid", "ada@example.edu", "", token_path=late)
+            owned.token = "replaced"
+            owned._forget_token()
+            self.assertFalse(late.exists())
+        ingest = (ROOT / "ingest" / "ingest.py").read_text()
+        self.assertIn("WINGMAN_WEBUI_TOKEN", ingest)
+        self.assertIn("exc.status == 401", ingest)
+        self.assertNotIn("token_path=token_path", ingest)
+        self.assertNotIn("WEBUI_ADMIN_PASSWORD", ingest)
+        apply_access = (ROOT / "scripts" / "apply_access.py").read_text()
+        self.assertIn('"--force-recreate", "--no-deps", "ingest"', apply_access)
+        self.assertLess(apply_access.find("webui-token"), apply_access.rfind("restart_ingest("))
+
+    def test_token_minted_before_webui_restart_is_replaced(self):
+        from scripts.apply_access import main, service_token_after_restart
+
+        self.assertEqual(service_token_after_restart("old-jwt", "new-jwt", restarted=True), "new-jwt")
+        self.assertEqual(service_token_after_restart("still-good", "still-good", restarted=False), "still-good")
+        with self.assertRaises(RuntimeError) as caught:
+            service_token_after_restart("old-jwt", "old-jwt", restarted=True)
+        self.assertIn("before WebUI restarted", str(caught.exception))
+        with self.assertRaises(RuntimeError):
+            service_token_after_restart("old-jwt", "", restarted=True)
+        source = inspect.getsource(main)
+        self.assertLess(source.find("restart_webui("), source.rfind("sign_in(client)"))
+        self.assertLess(source.rfind("sign_in(client)"), source.find("write_token_file("))
+        self.assertLess(source.find("write_token_file("), source.find("verify_service_token("))
+        self.assertLess(source.find("verify_service_token("), source.find("restart_ingest("))
+        self.assertLess(source.find("give_token_to_ingest("), source.find("restart_ingest("))
+
+    def test_token_path_follows_the_env_file_and_the_container_root(self):
+        from scripts.apply_access import host_ids_from_maps, state_directory
+
+        with patch.dict(os.environ, {"WINGMAN_STATE_DIR": "/tmp/process-state"}):
+            self.assertEqual(state_directory({"WINGMAN_STATE_DIR": "/etc/wingman"}), Path("/etc/wingman"))
+            self.assertEqual(state_directory({}), Path("/tmp/process-state"))
+        self.assertEqual(host_ids_from_maps("0 100000 65536\n", "0 100000 65536\n"), (100000, 100000))
+        self.assertEqual(host_ids_from_maps("0 0 4294967295\n", "0 0 4294967295\n"), (0, 0))
+
+    def test_token_file_is_never_wider_than_0600(self):
+        from scripts.apply_access import write_token_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "webui-token"
+            password = "admin-password-not-stored"
+            previous = os.umask(0)
+            try:
+                write_token_file(path, "service-token")
+            finally:
+                os.umask(previous)
+            mode = stat.S_IMODE(path.stat().st_mode)
+            self.assertEqual(mode, 0o600)
+            self.assertEqual(mode & ~0o600, 0)
+            self.assertEqual(path.read_text(), "service-token\n")
+            self.assertNotIn(password, path.read_text())
+            self.assertFalse(list(Path(tmp).glob(".webui-token.tmp")))
+        writer = inspect.getsource(write_token_file)
+        self.assertIn("O_EXCL", writer)
+        self.assertIn("0o600", writer)
+        self.assertNotIn("write_text", writer)
+
+    def test_ingest_sends_the_file_token_as_bearer(self):
+        from ingest.ingest import adopt_host_token
+        from lib.webui import WebUI
+
+        class Body(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "webui-token"
+            path.write_text("fresh-token\n")
+            path.chmod(0o600)
+            sent = []
+
+            def opener(url, timeout=5, data=None, headers=None, method=None):
+                del url, timeout, data, method
+                sent.append((headers or {}).get("Authorization"))
+                if len(sent) == 1:
+                    raise urllib.error.HTTPError(
+                        "http://example.invalid/api/v1/groups/",
+                        401,
+                        "denied",
+                        None,
+                        io.BytesIO(b'{"detail":"Sign in again."}'),
+                    )
+                response = Body(b"{}")
+                response.status = 200
+                return response
+
+            client = WebUI("http://example.invalid", "ada@example.edu", "")
+
+            def reauth(totp=None, *, force=False):
+                return adopt_host_token(client, path, totp, force=force)
+
+            client.reauth = reauth
+            with patch("lib.setup.open_without_redirect", opener):
+                client.request("GET", "/api/v1/groups/")
+            self.assertEqual(sent, ["Bearer fresh-token", "Bearer fresh-token"])
+            self.assertTrue(path.is_file())
+            self.assertEqual(path.read_text().strip(), "fresh-token")
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
     def test_i_indexer_reuses_a_cached_token_and_cools_down(self):
         from lib.webui import WebUI, WebUIError
 
@@ -142,9 +280,6 @@ class FieldTests(unittest.TestCase):
             with self.assertRaises(WebUIError) as caught:
                 client.signin()
             self.assertEqual(caught.exception.status, 429)
-        ingest = (ROOT / "ingest" / "ingest.py").read_text()
-        self.assertIn("WINGMAN_WEBUI_TOKEN", ingest)
-        self.assertIn("exc.status == 401", ingest)
 
     def test_j_ten_gigabyte_card_fits_qwen3_and_install_does_not_rerun_setup(self):
         from lib.cli import cmd_models_install
@@ -353,6 +488,85 @@ class FieldTests(unittest.TestCase):
         self.assertIn("tests/e2e_deb.sh", workflow)
         self.assertIn("WINGMAN_E2E=1", script)
         self.assertNotIn("self.fail(", (ROOT / "tests" / "test_security_p0.py").read_text())
+
+
+class ScannerHealthTests(unittest.TestCase):
+    def test_a_running_scanner_with_a_stable_restart_count_passes(self):
+        from tests.permissions import ingest_log_problems, parse_container_state, skillspector_problem
+
+        running = parse_container_state("running||false|0|1|none")
+        self.assertEqual(skillspector_problem(running, running), "")
+        crashed = parse_container_state("restarting|cannot open|false|2|4|none")
+        self.assertIn("exit 2", skillspector_problem(crashed, crashed))
+        moved = parse_container_state("running||false|0|5|none")
+        self.assertIn("restart count", skillspector_problem(running, moved))
+        self.assertEqual(parse_container_state("not-a-state")["Status"], "")
+        self.assertEqual(
+            ingest_log_problems("ingest: skipping finance: http://chat-gate:8080 timed out"),
+            ["Ingest logged that a call timed out."],
+        )
+        self.assertEqual(
+            ingest_log_problems("Ingest does not keep the admin password. Refresh the token on the host."),
+            ["Ingest logged that it does not keep the admin password."],
+        )
+        self.assertEqual(ingest_log_problems("webui-guard did not answer"), [])
+
+    def test_a_silent_chat_gate_upstream_returns_504_with_its_name(self):
+        import socket
+        import threading
+
+        from lib.chatgate import Gate
+
+        held = []
+        stop = threading.Event()
+        ready = threading.Event()
+        port_box: list[int] = []
+
+        def hang() -> None:
+            server = socket.socket()
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(4)
+            port_box.append(server.getsockname()[1])
+            ready.set()
+            while not stop.is_set():
+                server.settimeout(0.2)
+                try:
+                    client, _addr = server.accept()
+                except socket.timeout:
+                    continue
+                held.append(client)
+            for client in held:
+                client.close()
+            server.close()
+
+        thread = threading.Thread(target=hang, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        root = Path(tempfile.mkdtemp())
+        previous = os.environ.get("WINGMAN_UPSTREAM_TIMEOUT")
+        os.environ["WINGMAN_UPSTREAM_TIMEOUT"] = "0.4"
+        try:
+            gate = Gate(
+                upstream=f"http://127.0.0.1:{port_box[0]}",
+                policy_path=root / "access.yaml",
+                catalog_path=root / "catalog.json",
+                membership_path=root / "membership.json",
+                secrets_dir=root / "secrets",
+                sessions_path=root / "chat-sessions.json",
+            )
+            started = time.time()
+            status, _headers, raw = gate._proxy("GET", "/api/v1/groups/", {}, b"")
+            self.assertLess(time.time() - started, 2)
+            self.assertEqual(status, 504)
+            self.assertIn(b"127.0.0.1 did not answer", raw)
+            self.assertNotIn(b"timed out", raw)
+        finally:
+            stop.set()
+            if previous is None:
+                os.environ.pop("WINGMAN_UPSTREAM_TIMEOUT", None)
+            else:
+                os.environ["WINGMAN_UPSTREAM_TIMEOUT"] = previous
 
 
 if __name__ == "__main__":

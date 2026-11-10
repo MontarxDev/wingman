@@ -208,7 +208,7 @@ class ChatDeletionTests(unittest.TestCase):
             session,
         )
         self.assertIn("Postgres", erased["note"])
-        self.assertIn(":'wingman_email'", erased["statement"])
+        self.assertNotIn("statement", erased)
         self.assertFalse(erased["deleted"])
         self.assertEqual(erased["removed"], ["chat-1"])
         self.assertEqual(calls, [])
@@ -506,10 +506,19 @@ class MailTests(unittest.TestCase):
         previous = os.environ.get("PATH", "")
         os.environ["PATH"] = str(bindir) + os.pathsep + previous
         try:
-            with self.assertRaises(AgentError):
-                agent.dispatch("backups.run", {}, session)
+            started = agent.dispatch("backups.run", {}, session)
+            self.assertEqual(started["state"], "running")
+            deadline = time.time() + 5
+            payload = {}
+            while time.time() < deadline:
+                payload = agent.dispatch("jobs.get", {"id": started["job_id"]}, session)
+                if payload.get("state") in {"done", "error"}:
+                    break
+                time.sleep(0.02)
         finally:
             os.environ["PATH"] = previous
+        self.assertEqual(payload.get("state"), "error")
+        self.assertIn("did not finish", payload.get("error", "").lower())
         self.assertTrue(any("backup-failed" in item for item in sent))
         self.assertFalse(any("relay-secret-value" in item for item in sent))
 

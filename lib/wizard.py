@@ -68,7 +68,7 @@ class WizardState:
         self.sessions: set[str] = set()
         self.progress = {"lines": [], "done": False, "error": "", "result": None, "running": False}
         self.lock = threading.Lock()
-        self.attempts = 0
+        self.attempts = {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -124,6 +124,9 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self) -> None:
+        if not self._host_ok():
+            self._json(403, {"error": "Open this setup page on localhost."})
+            return
         path = urlparse(self.path).path
         if path in {"/", "/setup", "/settings"}:
             page = PAGE.read_bytes()
@@ -177,7 +180,28 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(404, {"error": "not found"})
 
+    def _client(self) -> str:
+        return self.client_address[0] if isinstance(self.client_address, tuple) else "unknown"
+
+    def _host_ok(self) -> bool:
+        host = (self.headers.get("Host") or "").split(",")[0].strip()
+        if host.startswith("["):
+            name = host[1:].split("]", 1)[0]
+        else:
+            name = host.rsplit(":", 1)[0]
+        return name.lower() in {"localhost", "127.0.0.1", "::1"}
+
+    def _too_many(self) -> bool:
+        peer = self._client()
+        with self.server.state.lock:
+            count = int(self.server.state.attempts.get(peer, 0)) + 1
+            self.server.state.attempts[peer] = count
+        return count > 8
+
     def do_POST(self) -> None:
+        if not self._host_ok():
+            self._json(403, {"error": "Open this setup page on localhost."})
+            return
         path = urlparse(self.path).path
         try:
             data = self._read_json()
@@ -222,9 +246,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _login(self, data: dict) -> None:
         state = self.server.state
-        state.attempts += 1
-        if state.attempts > 8:
-            self._json(429, {"error": "Too many attempts. Read the code again from the server console."})
+        host = (self.headers.get("Host") or "").split(",")[0].strip()
+        origin = self.headers.get("Origin") or ""
+        if origin and urlparse(origin).netloc != host:
+            self._json(403, {"error": "That request did not come from this setup page."})
+            return
+        if self._too_many():
+            self._json(429, {"error": "Too many attempts from this address. Read the code again from the server console."})
             return
         presented = data.get("code") or data.get("password") or ""
         if not hmac.compare_digest(str(presented), state.code):
@@ -300,7 +328,7 @@ def _setup_code(mode: str) -> str:
     path = STATE_DIR / "setup-code"
     if path.exists():
         return path.read_text().strip()
-    code = secrets.token_hex(4)
+    code = secrets.token_hex(16)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(STATE_DIR, 0o750)
     path.write_text(code + "\n")
@@ -329,7 +357,7 @@ def _announce(url: str, code: str) -> None:
     print(message, flush=True)
     url_path = STATE_DIR / "setup-url"
     url_path.write_text(url + "\n")
-    url_path.chmod(0o644)
+    url_path.chmod(0o600)
     try:
         subprocess.run(["wall"], input=message.encode(), check=False, timeout=5)
     except (OSError, subprocess.SubprocessError):

@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lib.compat import prefixed_value
+from lib.compat import env_get, prefixed_value
 from lib.security.auditlog import append_event
 from lib.security.controls import (
     deprovision_actions,
@@ -22,8 +22,8 @@ from lib.security.controls import (
 )
 from lib.security.malware import signature_status
 
-AUDIT = Path("/srv/wingman/audit")
-STATE = Path("/etc/wingman")
+AUDIT = Path(env_get("WINGMAN_AUDIT_DIR", "/srv/wingman/audit"))
+STATE = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
 
 
 def _note(event: str, fields: dict) -> None:

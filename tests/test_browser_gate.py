@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.admin.web import AdminHandler
-from lib.chatgate import Gate
+from lib.chatgate import BAD_CODE, Gate
 from lib.retrieval import enroll_totp
 from lib.security.controls import totp_code
 
@@ -79,6 +79,10 @@ class BrowserGateTests(unittest.TestCase):
         front = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler())
         front_port = front.server_address[1]
         threading.Thread(target=front.serve_forever, daemon=True).start()
+        allow = root / "admin-allowlist.txt"
+        allow.write_text("127.0.0.1\n::1\n")
+        previous_allow = os.environ.get("WINGMAN_ADMIN_ALLOWLIST")
+        os.environ["WINGMAN_ADMIN_ALLOWLIST"] = str(allow)
         admin = ThreadingHTTPServer(("127.0.0.1", 0), AdminHandler)
         admin_port = admin.server_address[1]
         threading.Thread(target=admin.serve_forever, daemon=True).start()
@@ -102,7 +106,7 @@ class BrowserGateTests(unittest.TestCase):
                 wrong = "000000" if current != "000000" else "111111"
                 page.locator("#totp").fill(wrong)
                 page.locator("#submit").click()
-                page.locator("#status").get_by_text("not valid").wait_for(timeout=10000)
+                page.locator("#status").get_by_text(BAD_CODE).wait_for(timeout=10000)
                 self.assertTrue(page.locator("#signin").is_visible())
                 page.locator("#totp").fill(totp_code(secret, int(__import__("time").time())))
                 page.locator("#submit").click()
@@ -148,6 +152,10 @@ class BrowserGateTests(unittest.TestCase):
                 self.assertIn("start empty", page.locator("#volume-reset").inner_text())
                 browser.close()
         finally:
+            if previous_allow is None:
+                os.environ.pop("WINGMAN_ADMIN_ALLOWLIST", None)
+            else:
+                os.environ["WINGMAN_ADMIN_ALLOWLIST"] = previous_allow
             front.shutdown()
             front.server_close()
             upstream.shutdown()

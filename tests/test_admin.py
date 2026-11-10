@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -120,12 +121,19 @@ class AdminTests(unittest.TestCase):
 
     def test_logout_and_revoke_drop_the_session(self):
         first = self.login()["session"]
-        second = self.login()["session"]
+        later = int(time.time()) + 60
+        with patch("lib.admin.agent.time.time", return_value=later), patch("tests.test_admin.time.time", return_value=later):
+            second = self.login()["session"]
         rows = self.agent.dispatch("sessions.list", {}, first)["sessions"]
         self.assertEqual(len(rows), 2)
+        book = json.loads((self.agent.state / "admin-sessions.json").read_text())
+        handle = book[second]["handle"]
+        self.assertNotEqual(handle, second)
+        self.assertIn(handle, [row["id"] for row in rows])
+        self.assertNotIn(second, [row["id"] for row in rows])
         with self.assertRaises(AgentError):
-            self.agent.dispatch("sessions.revoke", {"id": second}, first)
-        self.agent.dispatch("sessions.revoke", {"id": second, "confirm": second, "totp": totp_code(self.secret, int(time.time()))}, first)
+            self.agent.dispatch("sessions.revoke", {"id": handle}, first)
+        self.agent.dispatch("sessions.revoke", {"id": handle, "confirm": handle, "totp": totp_code(self.secret, int(time.time()))}, first)
         self.agent.dispatch("auth.logout", {}, first)
         with self.assertRaises(AgentError):
             self.agent.dispatch("health", {}, first)
@@ -172,6 +180,9 @@ class AdminTests(unittest.TestCase):
             self.agent.dispatch("logs.tail", {"service": "bash"}, session)
         live = AdminAgent(self.state, self.data, self.install, runner=self.runner, execute=True)
         live.dispatch("models.install", {"name": "qwen2.5:0.5b", "confirm": "qwen2.5:0.5b", "totp": totp_code(self.secret, int(time.time()))}, session)
+        deadline = time.time() + 5
+        while time.time() < deadline and not self.runner.calls:
+            time.sleep(0.02)
         self.assertEqual(
             self.runner.calls[-1],
             live._compose_argv("exec", "-T", "ollama", "ollama", "pull", "qwen2.5:0.5b"),
@@ -247,6 +258,9 @@ class AdminTests(unittest.TestCase):
             time.sleep(0.02)
         os.environ["WINGMAN_ADMIN_SOCKET"] = str(sock)
         os.environ["WINGMAN_ADMIN_TOKEN_FILE"] = str(self.state / "secrets" / "admin-agent.token")
+        allow = self.state / "admin-allowlist.txt"
+        allow.write_text("127.0.0.1\n::1\n")
+        os.environ["WINGMAN_ADMIN_ALLOWLIST"] = str(allow)
         server = ThreadingHTTPServer(("127.0.0.1", 0), AdminHandler)
         port = server.server_address[1]
         web = threading.Thread(target=server.serve_forever, daemon=True)
@@ -283,7 +297,11 @@ class AdminTests(unittest.TestCase):
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}{path}",
             data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json", "Cookie": cookie.split(";", 1)[0]},
+            headers={
+                "Content-Type": "application/json",
+                "Cookie": cookie.split(";", 1)[0],
+                "Origin": f"http://127.0.0.1:{port}",
+            },
             method="POST",
         )
         try:

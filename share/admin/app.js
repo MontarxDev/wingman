@@ -38,29 +38,44 @@ async function api(url, body) {
 
 function call(command, args) {
   const body = Object.assign({}, args || {});
+  const inline = document.getElementById("confirm-totp");
   const code = document.getElementById("reauth-code");
-  if (code && code.value.trim() && !body.totp) body.totp = code.value.trim();
+  const value = (inline && inline.value.trim()) || (code && code.value.trim()) || "";
+  if (value && !body.totp) body.totp = value;
   return api("/admin/api/call", { command: command, args: body });
 }
 
+function fillHelp(id) {
+  const row = HELP.get(id);
+  const panel = document.getElementById("help-panel");
+  const body = document.getElementById("help-body");
+  const title = document.getElementById("help-title");
+  if (!row || !panel || !body || !title) return;
+  title.textContent = row.title || "This setting";
+  clear(body);
+  if (row.what) body.appendChild(el("p", row.what));
+  if (row.recommended) body.appendChild(el("p", "Recommended for most.", "badge"));
+  if (row.pros && row.pros.length) {
+    body.appendChild(el("h3", "Pros"));
+    const pros = el("ul");
+    row.pros.forEach(function (line) { pros.appendChild(el("li", line)); });
+    body.appendChild(pros);
+  }
+  if (row.cons && row.cons.length) {
+    body.appendChild(el("h3", "Cons"));
+    const cons = el("ul");
+    row.cons.forEach(function (line) { cons.appendChild(el("li", line)); });
+    body.appendChild(cons);
+  }
+  panel.hidden = false;
+}
+
 function attachHelp(node) {
-  const row = HELP.get(node.getAttribute("data-help"));
-  if (!row) return;
-  const anchor = node.closest("label") || node;
-  if (anchor.nextElementSibling && anchor.nextElementSibling.classList.contains("help")) return;
-  const details = el("details", null, "help");
-  details.appendChild(el("summary", "What this does and the trade-offs"));
-  if (row.what) details.appendChild(el("p", row.what));
-  if (row.recommended) details.appendChild(el("p", "Recommended for most.", "badge"));
-  details.appendChild(el("h3", "Pros"));
-  const pros = el("ul");
-  row.pros.forEach(function (line) { pros.appendChild(el("li", line)); });
-  details.appendChild(pros);
-  details.appendChild(el("h3", "Cons"));
-  const cons = el("ul");
-  row.cons.forEach(function (line) { cons.appendChild(el("li", line)); });
-  details.appendChild(cons);
-  anchor.insertAdjacentElement("afterend", details);
+  if (!node || node.dataset.helpBound) return;
+  node.dataset.helpBound = "1";
+  function show() { fillHelp(node.getAttribute("data-help")); }
+  node.addEventListener("focus", show);
+  node.addEventListener("click", show);
 }
 
 function mountHelp() {
@@ -74,6 +89,8 @@ function askConfirm(phrase, text) {
   document.getElementById("confirm-title").textContent = "Type " + phrase + " to confirm";
   document.getElementById("confirm-text").textContent = text;
   input.value = "";
+  const totp = document.getElementById("confirm-totp");
+  if (totp) totp.value = "";
   document.getElementById("confirm-ok").disabled = true;
   dialog.showModal();
   input.focus();
@@ -88,11 +105,64 @@ function finishConfirm(accepted) {
   if (resolve) resolve(accepted);
 }
 
+function failedResult(result) {
+  if (!result || typeof result !== "object") return "";
+  const inner = result.result && typeof result.result === "object" ? result.result : result;
+  const outcome = typeof inner.result === "string" ? inner.result : "";
+  if (outcome === "rolled-back" || inner.state === "rolled-back") {
+    return inner.note || inner.error || "The change was rolled back.";
+  }
+  if (outcome === "backup-failed" || inner.state === "backup-failed") {
+    return inner.note || inner.error || "The backup failed, so nothing was changed.";
+  }
+  if (inner.ok === false || inner.ran === false || inner.error) {
+    return inner.note || inner.error || inner.message || "That did not finish.";
+  }
+  return "";
+}
+
+function jobIdOf(row) {
+  if (!row || typeof row !== "object") return "";
+  if (row.job_id) return row.job_id;
+  if (row.command && row.id && (row.state === "running" || row.state === "done" || row.state === "error")) return row.id;
+  return "";
+}
+
+function settle(result) {
+  let current = result;
+  let waits = 0;
+  function step() {
+    const id = jobIdOf(current);
+    if (!current || !id || current.state !== "running" || waits >= 450) {
+      if (current && current.state === "running") {
+        return Promise.resolve({ ok: false, error: "That is still running. Check again in a minute." });
+      }
+      if (current && current.state === "done") {
+        return Promise.resolve(current.result && typeof current.result === "object" ? current.result : current);
+      }
+      if (current && current.state === "error") {
+        return Promise.resolve({ ok: false, error: current.error || "That did not finish." });
+      }
+      return Promise.resolve(current);
+    }
+    waits += 1;
+    showStatus("Working on the server.", "ok");
+    return new Promise(function (resolve) { setTimeout(resolve, 2000); }).then(function () {
+      return call("jobs.get", { id: id });
+    }).then(function (next) {
+      current = next;
+      return step();
+    });
+  }
+  return step();
+}
+
 async function confirmed(phrase, text, action) {
   const accepted = await askConfirm(phrase, text);
   if (!accepted) return null;
-  const result = await action();
-  showStatus("Done.", "ok");
+  const result = await settle(await action());
+  const problem = failedResult(result);
+  showStatus(problem || "Done.", problem ? "bad" : "ok");
   return result;
 }
 
@@ -179,10 +249,37 @@ function setPageState(text, kind) {
   node.className = "page-state" + (kind ? " " + kind : "");
 }
 
+const PAGE_COPY = {
+  overview: ["Overview", "Whether the server is up, and what needs a person."],
+  alerts: ["Alerts", "Where this server sends a virus hit, a full disk, or a failed backup."],
+  access: ["People and sessions", "Who can see which documents, and who is signed in."],
+  sources: ["Knowledge sources", "Folders this server is allowed to read. It does not change the original."],
+  documents: ["Documents", "What has been indexed, per group."],
+  models: ["Models and engine", "The model everyone uses lives on this server. A change waits for replies already in progress."],
+  skills: ["Skills", "A skill is scanned before anyone else can use it."],
+  connections: ["Connections", "Accounts that stay on this server's network."],
+  copilot: ["Office and meetings", "Drafts and notes for the groups you name."],
+  audit: ["Audit log", "Who did what. The chain is checked on this server."],
+  settings: ["Retention and memory", "How long chats stay, and whether personal notes are allowed."],
+  compliance: ["Compliance evidence", "A zip of the policies that are actually on this server."],
+  updates: ["Updates and components", "Every bundled part, its version, and a sealed snapshot before a change."],
+  backups: ["Backups", "An encrypted copy you can restore."],
+  security: ["Security", "Certificate, firewall, and the last scan."],
+  antivirus: ["Antivirus", "ClamAV signatures and the quarantine."],
+  logs: ["Logs", "The latest lines from one service."],
+  branding: ["Branding", "The institution name on Wingman's own pages."]
+};
+
 function showPage(name) {
   document.querySelectorAll("[data-page-panel]").forEach(function (panel) {
     panel.hidden = panel.getAttribute("data-page-panel") !== name;
   });
+  const copy = PAGE_COPY[name];
+  if (copy) {
+    document.getElementById("app-title").textContent = copy[0];
+    const lede = document.querySelector(".topbar .lede");
+    if (lede) lede.textContent = copy[1];
+  }
   document.querySelectorAll("nav button").forEach(function (button) {
     if (button.getAttribute("data-page") === name) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -454,7 +551,7 @@ function renderSessions(rows) {
         return call("sessions.revoke", { id: row.id, confirm: row.id }).then(loadAccess);
       }).catch(function (error) { showStatus(error.message, "bad"); });
     });
-    card.appendChild(el("p", row.id, "note"));
+    card.appendChild(el("p", "Handle " + row.id, "note"));
     card.appendChild(button);
     attachHelp(button);
     node.appendChild(card);
@@ -465,10 +562,33 @@ function splitGroups(value) {
   return value.split(",").map(function (item) { return item.trim(); }).filter(Boolean);
 }
 
+function loadLibrary() {
+  return call("models.library", {
+    engine: document.getElementById("library-engine").value,
+    quant: document.getElementById("library-quant").value,
+    licence: document.getElementById("library-licence").value.trim(),
+    min_context: Number(document.getElementById("library-context").value || 0)
+  }).then(renderLibrary);
+}
+
 function loadModels() {
-  return Promise.all([call("models.status"), call("health")]).then(function (parts) {
+  return Promise.all([call("models.status"), call("health"), loadLibrary()]).then(function (parts) {
     const status = parts[0];
-    document.getElementById("engine-now").textContent = "Chat engine now: " + (status.engine || "ollama") + (status.model ? ". Selected model: " + status.model + "." : ".");
+    const swap = status.swap || {};
+    document.getElementById("engine-now").textContent = "Chat engine now: " + (status.engine || "ollama") + (status.model ? ". Selected model: " + status.model + "." : ".") + (status.quant ? " vLLM quant: " + status.quant + "." : "");
+    const groupNote = document.getElementById("model-default-group");
+    const accessNote = document.getElementById("default-group-note");
+    const groupLine = status.default_group
+      ? "New people are placed in " + status.default_group + ", which can use the default chat model. Remove them from that group, or take the group off the model, to restrict them."
+      : "No group can use the chat model, so new people see no models until you allow a group.";
+    if (groupNote) groupNote.textContent = groupLine;
+    if (accessNote) accessNote.textContent = groupLine;
+    const swapNode = document.getElementById("swap-state");
+    if (swapNode) {
+      swapNode.textContent = swap.phase === "draining"
+        ? "A model change is finishing " + (swap.inflight || 0) + " reply(ies) on " + (swap.active_model || "the previous model") + ". New messages wait, then use " + (swap.pending_model || "the new model") + "."
+        : "No model change is in progress.";
+    }
     document.querySelectorAll('input[name="engine"]').forEach(function (input) {
       input.checked = input.value === (status.engine || "ollama");
     });
@@ -700,19 +820,14 @@ function componentCard(row) {
   if (links.childNodes.length) card.appendChild(links);
   if (!isAdmin()) return card;
   const actions = el("div", null, "actions");
-  const check = el("button", "Check for updates");
-  check.type = "button";
-  check.className = "secondary";
-  check.addEventListener("click", function () {
-    call("components.check", { id: row.id }).then(loadUpdates).catch(function (error) { showStatus(error.message, "bad"); });
-  });
-  actions.appendChild(check);
   if (row.updatable && (row.status === "available" || row.kind === "signatures")) {
     const update = el("button", row.kind === "signatures" ? "Update signatures" : "Update");
     update.type = "button";
     update.addEventListener("click", function () {
       confirmed("UPDATE", "Back up and update " + row.name + " to the recorded pin. Type UPDATE.", function () {
-        return call("components.update", { id: row.id, confirm: "UPDATE" }).then(loadUpdates);
+        return call("components.update", { id: row.id, confirm: "UPDATE" });
+      }).then(function (result) {
+        if (result) return loadUpdates();
       }).catch(function (error) { showStatus(error.message, "bad"); });
     });
     actions.appendChild(update);
@@ -723,7 +838,9 @@ function componentCard(row) {
     revert.className = "secondary";
     revert.addEventListener("click", function () {
       confirmed("REVERT", "Restore the previous pin for " + row.name + ". Type REVERT.", function () {
-        return call("components.revert", { id: row.id, confirm: "REVERT" }).then(loadUpdates);
+        return call("components.revert", { id: row.id, confirm: "REVERT" });
+      }).then(function (result) {
+        if (result) return loadUpdates();
       }).catch(function (error) { showStatus(error.message, "bad"); });
     });
     actions.appendChild(revert);
@@ -736,8 +853,40 @@ function renderComponents(rows, history) {
   const list = document.getElementById("component-list");
   clear(list);
   componentGroups(rows || []).forEach(function (group) {
-    list.appendChild(el("h3", group.title));
-    group.rows.forEach(function (row) { list.appendChild(componentCard(row)); });
+    const table = el("table");
+    const head = el("tr");
+    ["Component", "Installed", "Latest", "Status", ""].forEach(function (name) { head.appendChild(el("th", name)); });
+    const thead = el("thead");
+    thead.appendChild(head);
+    table.appendChild(thead);
+    const body = el("tbody");
+    group.rows.forEach(function (row) {
+      const line = el("tr");
+      line.appendChild(el("td", row.name || row.id || ""));
+      line.appendChild(el("td", row.installed || "unknown"));
+      line.appendChild(el("td", row.latest || row.installed || "unknown"));
+      line.appendChild(el("td", row.status || ""));
+      const actions = el("td");
+      if (isAdmin()) {
+        const card = componentCard(row);
+        const buttons = card.querySelector(".actions");
+        if (buttons) actions.appendChild(buttons);
+      }
+      line.appendChild(actions);
+      body.appendChild(line);
+    });
+    table.appendChild(body);
+    if (group.title === "Libraries") {
+      const details = el("details");
+      details.open = false;
+      const summary = el("summary", "Libraries (" + group.rows.length + ")");
+      details.appendChild(summary);
+      details.appendChild(table);
+      list.appendChild(details);
+    } else {
+      list.appendChild(el("h3", group.title));
+      list.appendChild(table);
+    }
   });
   const log = document.getElementById("component-history");
   clear(log);
@@ -756,13 +905,24 @@ function renderComponents(rows, history) {
     line.appendChild(el("td", (row.result || "") + (row.before ? " " + row.before + " to " + (row.after || "") : "")));
     body.appendChild(line);
   });
-  if (!(history || []).length) body.appendChild(el("tr")).appendChild(el("td", "No component updates are recorded."));
+  if (!(history || []).length) {
+    const line = el("tr");
+    const cell = el("td", "No component updates are recorded.");
+    cell.colSpan = 4;
+    line.appendChild(cell);
+    body.appendChild(line);
+  }
   table.appendChild(body);
   log.appendChild(table);
 }
 
 function loadUpdates() {
   return call("updates.status").then(function (result) {
+    const product = result.product || {};
+    const line = document.getElementById("product-line");
+    if (line) {
+      line.textContent = "Wingman " + (product.version || "unknown") + " · git " + (product.commit || "unavailable");
+    }
     renderComponents(result.components || [], result.history || []);
     const node = document.getElementById("update-body");
     clear(node);
@@ -854,14 +1014,59 @@ function loadSettings() {
       holds.appendChild(el("p", name + " — " + (rows[name].reason || "")));
     });
     if (!Object.keys(rows).length) holds.appendChild(el("p", "No legal hold is in place.", "note"));
+    return call("memory.policy_get");
+  }).then(function (policy) {
+    if (!policy) return;
+    document.getElementById("memory-enabled").checked = !!policy.enabled;
+    document.getElementById("memory-toggle").checked = !!policy.user_can_toggle;
+    document.getElementById("memory-root").value = policy.storage_root || "";
+    document.getElementById("memory-state").textContent = policy.enabled
+      ? "Memory is allowed. Each person only sees their own notes."
+      : "Memory is off. Existing notes stay on disk and are not added to new chats.";
   });
 }
 
-document.getElementById("confirm-input").addEventListener("input", function (event) {
-  document.getElementById("confirm-ok").disabled = event.target.value !== confirmPhrase;
-});
+function renderLibrary(result) {
+  const node = document.getElementById("library-list");
+  clear(node);
+  const rows = (result && result.models) || [];
+  if (!rows.length) {
+    node.appendChild(el("p", "No catalog model matches those filters.", "note"));
+    return;
+  }
+  const table = el("table");
+  const head = el("tr");
+  ["Model", "Engine", "Quant", "Size", "Context", "Licence", "On server"].forEach(function (name) {
+    head.appendChild(el("th", name));
+  });
+  table.appendChild(el("thead", null)).appendChild(head);
+  const body = el("tbody");
+  rows.forEach(function (row) {
+    const line = el("tr");
+    line.appendChild(el("td", row.id || ""));
+    line.appendChild(el("td", row.engine || ""));
+    line.appendChild(el("td", row.quant || ""));
+    line.appendChild(el("td", (row.size_gb || "") + " GB"));
+    line.appendChild(el("td", String(row.context || "")));
+    line.appendChild(el("td", row.licence || ""));
+    line.appendChild(el("td", row.downloaded ? "Downloaded" : "Not downloaded"));
+    body.appendChild(line);
+  });
+  table.appendChild(body);
+  node.appendChild(table);
+}
+
+function confirmReady() {
+  const phrase = document.getElementById("confirm-input").value === confirmPhrase;
+  const code = (document.getElementById("confirm-totp").value || "").replace(/\s/g, "");
+  document.getElementById("confirm-ok").disabled = !(phrase && /^\d{6,8}$/.test(code));
+}
+
+document.getElementById("confirm-input").addEventListener("input", confirmReady);
+document.getElementById("confirm-totp").addEventListener("input", confirmReady);
 document.getElementById("confirm-ok").addEventListener("click", function () {
-  if (document.getElementById("confirm-input").value === confirmPhrase) finishConfirm(true);
+  const code = (document.getElementById("confirm-totp").value || "").replace(/\s/g, "");
+  if (document.getElementById("confirm-input").value === confirmPhrase && /^\d{6,8}$/.test(code)) finishConfirm(true);
 });
 document.getElementById("confirm-cancel").addEventListener("click", function () { finishConfirm(false); });
 document.getElementById("confirm").addEventListener("cancel", function (event) {
@@ -887,6 +1092,10 @@ document.getElementById("login-form").addEventListener("submit", function (event
   });
 });
 
+document.getElementById("nav-toggle").addEventListener("click", function () {
+  const nav = document.querySelector(".sidebar");
+  if (nav) nav.classList.toggle("open");
+});
 document.getElementById("logout").addEventListener("click", function () {
   api("/admin/api/logout", {}).then(function () { showLogin(); }).catch(function () { showLogin(); });
 });
@@ -920,11 +1129,14 @@ function applyBrand(view) {
   ["login-logo", "nav-logo"].forEach(function (id) {
     const img = document.getElementById(id);
     if (!img) return;
+    const mark = document.getElementById("login-mark");
     if (!logoUrl) {
       img.hidden = true;
       img.removeAttribute("src");
+      if (mark && id === "login-logo") mark.hidden = false;
       return;
     }
+    if (mark && id === "login-logo") mark.hidden = true;
     img.hidden = false;
     img.alt = view.organization_name || name;
     img.src = logoUrl;
@@ -968,6 +1180,17 @@ document.getElementById("source-save").addEventListener("click", function () {
   call("sources.save", sourcePayload()).then(function (saved) {
     document.getElementById("source-id").value = saved.id;
     showStatus("Saved " + saved.name + ".", "ok");
+    return loadSources();
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("source-resume").addEventListener("click", function () {
+  const id = document.getElementById("source-id").value.trim();
+  if (!id) {
+    showStatus("Choose a source first.", "bad");
+    return;
+  }
+  call("sources.pause", { id: id, paused: false }).then(function () {
+    showStatus("That source will be read again on the next sync.", "ok");
     return loadSources();
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
@@ -1150,14 +1373,40 @@ document.getElementById("model-recommend").addEventListener("click", function ()
     node.textContent = result.text || "";
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
-document.getElementById("model-test").addEventListener("click", function () {
-  call("models.test").then(function (result) { showStatus(result.note || "Recorded.", "ok"); }).catch(function (error) { showStatus(error.message, "bad"); });
+document.getElementById("model-test").addEventListener("click", async function () {
+  try {
+    const result = await settle(await call("models.test"));
+    const problem = failedResult(result);
+    const failed = Boolean(problem) || result.ok === false;
+    showStatus(problem || result.note || (failed ? "The model did not answer." : "The model answered."), failed ? "bad" : "ok");
+  } catch (error) {
+    showStatus(error.message, "bad");
+  }
 });
 document.getElementById("model-install").addEventListener("click", function () {
   const name = document.getElementById("model-name").value;
   confirmed(name, "This downloads " + name + " onto this server. Type the model name.", function () {
     return call("models.install", { name: name, confirm: name });
   }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("model-default").addEventListener("click", function () {
+  const name = document.getElementById("model-name").value;
+  const engine = selected("engine");
+  confirmed(name, "New chats will use " + name + " after replies already running finish. Type the model name.", function () {
+    return call("models.default", { name: name, engine: engine, confirm: name }).then(function (result) {
+      const phase = (result.swap || {}).phase || "steady";
+      showStatus(phase === "draining" ? "Replies in progress will finish on the old model. New ones wait." : "This is now the model for everyone.", "ok");
+      return loadModels();
+    });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("library-filter").addEventListener("click", function () {
+  call("models.library", {
+    engine: document.getElementById("library-engine").value,
+    quant: document.getElementById("library-quant").value,
+    licence: document.getElementById("library-licence").value.trim(),
+    min_context: Number(document.getElementById("library-context").value || 0)
+  }).then(renderLibrary).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("model-remove").addEventListener("click", function () {
   const name = document.getElementById("model-name").value;
@@ -1167,6 +1416,10 @@ document.getElementById("model-remove").addEventListener("click", function () {
 });
 document.getElementById("docs-reindex").addEventListener("click", function () {
   const path = document.getElementById("reindex-path").value.trim();
+  if (!path) {
+    showStatus("Type the file path before reindexing.", "bad");
+    return;
+  }
   confirmed(path, "The next pass will read this file again. Type the path.", function () {
     return call("docs.reindex", { path: path, confirm: path }).then(loadDocs);
   }).catch(function (error) { showStatus(error.message, "bad"); });
@@ -1179,7 +1432,9 @@ document.getElementById("components-check").addEventListener("click", function (
 });
 document.getElementById("components-update-all").addEventListener("click", function () {
   confirmed("UPDATE ALL", "Back up once, then apply every recorded digest. A failed check restores the set. Type UPDATE ALL.", function () {
-    return call("components.update_all", { confirm: "UPDATE ALL" }).then(loadUpdates);
+    return call("components.update_all", { confirm: "UPDATE ALL" });
+  }).then(function (result) {
+    if (result) return loadUpdates();
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("updates-apply").addEventListener("click", function () {
@@ -1188,9 +1443,10 @@ document.getElementById("updates-apply").addEventListener("click", function () {
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("backups-run").addEventListener("click", function () {
-  call("backups.run").then(function (result) {
-    if (!result.ran) {
-      showStatus(result.note || "The backup did not run.", "bad");
+  call("backups.run").then(settle).then(function (result) {
+    const problem = failedResult(result);
+    if (problem || !result || result.ran === false) {
+      showStatus(problem || (result && result.note) || "The backup did not run.", "bad");
       return null;
     }
     showStatus("Backup finished.", "ok");
@@ -1200,12 +1456,7 @@ document.getElementById("backups-run").addEventListener("click", function () {
 document.getElementById("backups-restore").addEventListener("click", function () {
   const snapshot = document.getElementById("snapshot").value.trim();
   confirmed("RESTORE", "This stops the assistant, replaces the database and files from snapshot " + snapshot + ", and starts the assistant again. Type RESTORE.", function () {
-    return call("backups.restore", { snapshot: snapshot, confirm: "RESTORE" }).then(function (result) {
-      if (!result.ran) {
-        throw new Error(result.note || "The restore did not run.");
-      }
-      return result;
-    });
+    return call("backups.restore", { snapshot: snapshot, confirm: "RESTORE" });
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("alerts-save").addEventListener("click", function () {
@@ -1244,6 +1495,32 @@ document.getElementById("retention-save").addEventListener("click", function () 
     }).then(loadSettings);
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
+document.getElementById("memory-save").addEventListener("click", function () {
+  confirmed("SAVE", "This changes whether people can keep a private note. Type SAVE.", function () {
+    return call("memory.policy_save", {
+      enabled: document.getElementById("memory-enabled").checked,
+      user_can_toggle: document.getElementById("memory-toggle").checked,
+      storage_root: document.getElementById("memory-root").value.trim(),
+      confirm: "SAVE",
+    }).then(loadSettings);
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("privacy-export").addEventListener("click", function () {
+  const email = document.getElementById("privacy-email").value.trim();
+  call("privacy.export", { email: email }).then(function (result) {
+    showStatus("Record for " + (result.email || email) + ". Chat text is not in this export.", "ok");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("privacy-erase").addEventListener("click", function () {
+  const email = document.getElementById("privacy-email").value.trim();
+  if (!email || email.indexOf("@") < 0) {
+    showStatus("Type the person's email before erasing.", "bad");
+    return;
+  }
+  confirmed(email, "This deletes that person's chats, including ones still inside the retention window. Type the email.", function () {
+    return call("privacy.erase", { email: email, confirm: email, reason: "Erased from the admin console" });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
 document.getElementById("privacy-purge").addEventListener("click", function () {
   confirmed("PURGE", "This deletes chats older than the retention window, except legal holds. Type PURGE.", function () {
     return call("privacy.purge", { confirm: "PURGE" }).then(function (result) {
@@ -1261,6 +1538,10 @@ document.getElementById("hold-place").addEventListener("click", function () {
 });
 document.getElementById("hold-release").addEventListener("click", function () {
   const target = document.getElementById("hold-target").value.trim();
+  if (!target) {
+    showStatus("Type the person, group, or collection before releasing the hold.", "bad");
+    return;
+  }
   confirmed(target, "Releasing a hold lets retention delete matching chats again. Type the name.", function () {
     return call("holds.release", {
       target: target,
@@ -1645,7 +1926,9 @@ document.getElementById("copilot-save").addEventListener("click", function () {
         m365_drafts: document.getElementById("copilot-drafts").checked,
         confirm: "SAVE",
       });
-    }).then(loadCopilot).catch(function (error) { showStatus(error.message, "bad"); });
+    }).then(loadCopilot).then(function () {
+      showStatus("Saved office, meeting, mail, and spreadsheet access for " + group + ".", "ok");
+    }).catch(function (error) { showStatus(error.message, "bad"); });
   });
 });
 

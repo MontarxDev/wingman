@@ -32,6 +32,20 @@ class Step:
     usual_minutes: int
 
 
+# A stalled model pull can report a multi-day ETA (2617h). That number is not
+# useful, so the status line and the wizard leave it out.
+MAX_SHOWN_ETA_SECONDS = 24 * 3600
+
+
+def shown_eta(seconds: float | None) -> float | None:
+    if seconds is None:
+        return None
+    value = float(seconds)
+    if value <= 0 or value >= MAX_SHOWN_ETA_SECONDS:
+        return None
+    return value
+
+
 def format_duration(seconds: float | None) -> str:
     if seconds is None:
         return "unknown"
@@ -120,13 +134,30 @@ def parse_transfer(line: str) -> dict | None:
     return None
 
 
+def _secret(text: str) -> bool:
+    low = text.lower()
+    return any(word in low for word in ("password=", "client_secret", "secret_key", "token="))
+
+
 def plain_why(exc: BaseException, step_name: str) -> str:
-    text = " ".join(str(exc).split())
+    raw = str(exc).strip()
+    text = " ".join(raw.split())
     if getattr(exc, "choice", "") == "volumes" and text:
         return text
-    low = text.lower()
-    if any(word in low for word in ("password=", "client_secret", "secret_key", "token=")):
+    if _secret(raw):
         return "A required command stopped. The detail was withheld because it looked like a secret."
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    if lines and lines[0].lower().startswith("command failed"):
+        extra = lines[1:]
+        if extra:
+            shown = "\n".join(extra[-12:])
+            if len(shown) > 900:
+                shown = shown[-900:]
+            return shown
+        return f"A required command stopped during {step_name.lower()}."
+    low = text.lower()
+    if "skillspector download failed" in low:
+        return raw if len(raw) <= 500 else raw[:500]
     if isinstance(exc, TimeoutError) or "timed out" in low:
         return f"{step_name} ran longer than expected and was stopped."
     if "no space" in low:
@@ -186,6 +217,7 @@ class InstallLog:
         self._prev_done = None
         self._prev_at = None
         self._beats = 0
+        self._percent_floor = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="wingman-progress", daemon=True)
@@ -312,22 +344,31 @@ class InstallLog:
             elapsed = max(0.0, now - self.started)
             step_elapsed = max(0.0, now - self.step_started)
             download = dict(self.download) if self.download else None
-            fraction = min(0.9, step_elapsed / (usual * 60))
+            if download is not None:
+                download["eta_seconds"] = shown_eta(download.get("eta_seconds"))
+            usual_seconds = usual * 60
+            if step_elapsed <= usual_seconds:
+                fraction = step_elapsed / usual_seconds
+            else:
+                # Keep moving after the usual time instead of freezing near 90%.
+                fraction = 1 - (0.15 * usual_seconds / (usual_seconds + (step_elapsed - usual_seconds)))
             if download and download.get("percent") is not None:
                 fraction = max(fraction, min(0.99, float(download["percent"]) / 100))
+            fraction = min(0.99, max(0.0, fraction))
             percent = int(round(100 * (done_weight + weights[index] * fraction) / weight_sum))
             percent = max(0, min(99, percent))
-            remaining = 0.0
+            # A new layer reporting 0% must not pull the bar backwards.
+            percent = max(self._percent_floor, percent)
+            self._percent_floor = percent
+            planned = 0.0
             for position, item in enumerate(self.steps or [step]):
                 if position < index:
                     continue
-                if position == index:
-                    if download and download.get("eta_seconds"):
-                        remaining += float(download["eta_seconds"])
-                    else:
-                        remaining += max(0.0, item.usual_minutes * 60 - step_elapsed)
-                else:
-                    remaining += item.usual_minutes * 60
+                planned += item.usual_minutes * 60
+            # Count down with the clock. A download line that reports ETA 0 used to
+            # pin this at the sum of the later steps (34 minutes on the image and
+            # model steps) for the whole step.
+            remaining = max(0.0, planned - step_elapsed)
             if not self.steps:
                 remaining = 0.0
             note = f"Still working, this step usually takes ~{usual} min."
@@ -415,6 +456,7 @@ class InstallLog:
                 eta = max(0.0, (float(total) - float(done)) / float(speed))
             elif not known:
                 eta = item.get("eta_seconds")
+            eta = shown_eta(eta)
             self.download = {
                 "label": label,
                 "done_mb": None if done is None else round(float(done), 2),

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -74,21 +75,29 @@ class HostOsTests(unittest.TestCase):
         self.assertIn("$(ARCH)", mint.stdout)
         self.assertIn("ubuntu noble main", mint.stdout)
 
-    def test_debian_and_non_noble_derivatives_are_rejected(self):
+    def test_debian_bookworm_and_ubuntu_jammy_are_accepted(self):
         script = """
         set -euo pipefail
         source scripts/host_setup.sh
-        if wingman_os_supported; then exit 0; else exit 7; fi
+        wingman_os_supported
+        wingman_docker_repo_line amd64
         """
-        debian = _bash(script, {"VERSION_ID": "12", "ID_LIKE": "debian", "UBUNTU_CODENAME": "", "WINGMAN_ALLOW_OTHER_OS": ""})
-        self.assertEqual(debian.returncode, 7)
+        debian = _bash(
+            script,
+            {"ID": "debian", "VERSION_ID": "12", "VERSION_CODENAME": "bookworm", "ID_LIKE": "", "UBUNTU_CODENAME": ""},
+        )
+        self.assertEqual(debian.returncode, 0, debian.stderr)
+        self.assertIn("debian bookworm stable", debian.stdout)
         jammy = _bash(
             script,
-            {"VERSION_ID": "22.04", "ID_LIKE": "ubuntu debian", "UBUNTU_CODENAME": "jammy", "WINGMAN_ALLOW_OTHER_OS": ""},
+            {"ID": "ubuntu", "VERSION_ID": "22.04", "VERSION_CODENAME": "jammy", "ID_LIKE": "debian", "UBUNTU_CODENAME": "jammy"},
         )
-        self.assertEqual(jammy.returncode, 7)
-        bypass = _bash(script, {"VERSION_ID": "12", "ID_LIKE": "debian", "WINGMAN_ALLOW_OTHER_OS": "1"})
-        self.assertEqual(bypass.returncode, 0)
+        self.assertEqual(jammy.returncode, 0, jammy.stderr)
+        self.assertIn("ubuntu jammy stable", jammy.stdout)
+        unknown = _bash(script, {"ID": "fedora", "VERSION_ID": "40", "ID_LIKE": "", "UBUNTU_CODENAME": "", "VERSION_CODENAME": ""})
+        self.assertNotEqual(unknown.returncode, 0)
+        bypass = _bash(script, {"ID": "fedora", "VERSION_ID": "40", "WINGMAN_ALLOW_OTHER_OS": "1", "VERSION_CODENAME": ""})
+        self.assertEqual(bypass.returncode, 0, bypass.stderr)
 
 
 class GpuDoclingTests(unittest.TestCase):
@@ -384,6 +393,67 @@ class ToolProxyTests(unittest.TestCase):
                 urllib.request.urlopen(blocked, timeout=5)
             self.assertEqual(caught.exception.code, 403)
             self.assertIn(b"closed", caught.exception.read())
+        finally:
+            server.shutdown()
+            server.server_close()
+            upstream.shutdown()
+            upstream.server_close()
+
+    def test_chunked_keepalive_embed_is_a_complete_json_body(self):
+        """A chunked upstream that stays open must still finish the JSON body.
+
+        fp.read1 copies the chunk-size line and then waits for TCP close.
+        urllib and aiohttp both time out on that. response.read() ends at the
+        chunk terminator, so this returns well under the 1s client timeout.
+        """
+        proxy = _proxy_module()
+        body = b'{"embeddings":[[0.25,0.5]]}'
+
+        class Upstream(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):
+                del fmt, args
+
+            def do_POST(self):  # noqa: N802
+                size = int(self.headers.get("Content-Length", "0") or 0)
+                if size:
+                    self.rfile.read(size)
+                self.close_connection = False
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(f"{len(body):x}\r\n".encode() + body + b"\r\n0\r\n\r\n")
+                self.wfile.flush()
+                # Stay open after the chunk terminator. The old raw-socket copy
+                # blocks here until this returns. The decoded copy must not.
+                time.sleep(1.5)
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        host, port = upstream.server_address
+        server = proxy.serve(f"http://{host}:{port}", ("127.0.0.1", 0))
+        proxy_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        proxy_thread.start()
+        try:
+            proxy_host, proxy_port = server.server_address
+            url = f"http://{proxy_host}:{proxy_port}/api/embed"
+            for _ in range(2):
+                started = time.monotonic()
+                request = urllib.request.Request(
+                    url,
+                    data=b'{"model":"m","input":["warm"]}',
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=1) as response:
+                    raw = response.read()
+                    self.assertEqual(response.status, 200)
+                elapsed = time.monotonic() - started
+                self.assertLess(elapsed, 1.0)
+                self.assertEqual(json.loads(raw.decode())["embeddings"], [[0.25, 0.5]])
         finally:
             server.shutdown()
             server.server_close()

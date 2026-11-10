@@ -1,0 +1,90 @@
+"""Per-service environment slices. Containers do not receive the whole install file."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+_DENY = {
+    "WINGMAN_SMTP_PASSWORD",
+    "POSTGRES_PASSWORD",
+    "LDAP_BIND_PASSWORD",
+    "ENTRA_CLIENT_SECRET",
+}
+
+_WEBUI_PREFIXES = (
+    "WEBUI_",
+    "ENABLE_",
+    "OAUTH_",
+    "MICROSOFT_",
+    "LDAP_",
+    "RAG_",
+    "OLLAMA_",
+    "OPENAI_",
+    "USER_PERMISSIONS_",
+    "AUDIT_",
+    "DEFAULT_",
+    "PGVECTOR_",
+    "BYPASS_",
+    "CONTENT_EXTRACTION_",
+    "DOCLING_",
+    "WEB_SEARCH_",
+    "SEARXNG_",
+    "HF_HUB_",
+    "SCARF_",
+    "ANONYMIZED_",
+)
+
+_NAMED = {
+    "DATABASE_URL",
+    "PGVECTOR_DB_URL",
+    "VECTOR_DB",
+    "JWT_EXPIRES_IN",
+    "DO_NOT_TRACK",
+    "GLOBAL_LOG_LEVEL",
+    "WINGMAN_E2E_TASK_DUMP",
+}
+
+
+# The gate refreshes directory groups from the process environment. These are
+# the keys that code reads. The rest of the install file stays off the container.
+_CHAT_GATE_KEYS = (
+    "WEBUI_ADMIN_EMAIL",
+    "WINGMAN_AUTH",
+    "LDAP_SERVER_HOST",
+    "LDAP_ATTRIBUTE_FOR_MAIL",
+    "LDAP_APP_DN",
+    "LDAP_SEARCH_BASE",
+    "LDAP_APP_PASSWORD",
+    "MICROSOFT_CLIENT_TENANT_ID",
+    "MICROSOFT_CLIENT_ID",
+    "MICROSOFT_CLIENT_SECRET",
+)
+
+
+def scoped_env(env: dict, service: str) -> dict:
+    if service == "chat-gate":
+        return {key: env[key] for key in _CHAT_GATE_KEYS if key in env}
+    if service == "ingest":
+        keys = ("WEBUI_ADMIN_EMAIL", "WINGMAN_PUBLIC_GROUPS", "WINGMAN_INGEST_INTERVAL")
+        return {key: env[key] for key in keys if key in env}
+    if service == "open-webui":
+        kept = {}
+        for key, value in env.items():
+            if key in _DENY:
+                continue
+            if key in _NAMED or key.startswith(_WEBUI_PREFIXES):
+                kept[key] = value
+        return kept
+    return {}
+
+
+def write_service_envs(env: dict, directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for service in ("open-webui", "chat-gate", "ingest"):
+        lines = [f"{key}={value}" for key, value in scoped_env(env, service).items()]
+        path = directory / service
+        path.write_text("\n".join(lines) + ("\n" if lines else ""))
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass

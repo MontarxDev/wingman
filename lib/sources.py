@@ -99,8 +99,8 @@ def _location(kind: str, raw: dict) -> dict:
     data = dict(raw or {})
     if kind == "local":
         path = str(data.get("path") or "").strip()
-        if not path.startswith("/") or ".." in path.split("/"):
-            raise SourceError("A local source needs an absolute folder on this server.")
+        if not _local_path_ok(path):
+            raise SourceError("A local source needs an absolute folder that is not a system path.")
         return {"path": path}
     if kind == "smb":
         host = str(data.get("host") or "").strip()
@@ -111,8 +111,8 @@ def _location(kind: str, raw: dict) -> dict:
     if kind == "nfs":
         host = str(data.get("host") or "").strip()
         export = str(data.get("export") or "").strip()
-        if not host or not export.startswith("/"):
-            raise SourceError("NFS needs a server and an export path that starts with /.")
+        if not _nfs_ok(host, export):
+            raise SourceError("NFS needs a server and an export path that starts with /, with no mount options.")
         return {"host": host, "export": export}
     if kind == "sharepoint":
         site = str(data.get("site") or "").strip().strip("/")
@@ -129,12 +129,22 @@ def _location(kind: str, raw: dict) -> dict:
         url = str(data.get("url") or "").strip()
         if not url.startswith("https://"):
             raise SourceError("WebDAV needs an https address.")
+        from lib.security.ssrf import unsafe_url
+
+        reason = unsafe_url(url, resolve=True)
+        if reason:
+            raise SourceError(reason)
         return {"url": url.rstrip("/")}
     if kind == "s3":
         endpoint = str(data.get("endpoint") or "").strip().rstrip("/")
         bucket = str(data.get("bucket") or "").strip()
         if not endpoint.startswith("https://") or not bucket or "/" in bucket:
             raise SourceError("S3 needs an https endpoint and a bucket name.")
+        from lib.security.ssrf import unsafe_url
+
+        reason = unsafe_url(endpoint)
+        if reason:
+            raise SourceError(reason)
         return {
             "endpoint": endpoint,
             "bucket": bucket,
@@ -334,8 +344,31 @@ def smb_argv(source: dict, mountpoint: str, credentials: str) -> list[str]:
 
 def nfs_argv(source: dict, mountpoint: str) -> list[str]:
     location = source["location"]
+    if not _nfs_ok(str(location.get("host") or ""), str(location.get("export") or "")):
+        raise SourceError("NFS options are fixed to a read-only mount.")
     remote = f"{location['host']}:{location['export']}"
     return ["mount", "-t", "nfs", "-o", "ro,nosuid,nodev", remote, mountpoint]
+
+
+def _local_path_ok(path: str) -> bool:
+    if not path.startswith("/") or ".." in path.split("/"):
+        return False
+    denied = ("/etc", "/root", "/proc", "/sys", "/dev", "/boot", "/run", "/home", "/opt", "/var/lib/wingman/secrets")
+    normalized = path.rstrip("/") or "/"
+    for prefix in denied:
+        if normalized == prefix or normalized.startswith(prefix + "/"):
+            return False
+    return True
+
+
+def _nfs_ok(host: str, export: str) -> bool:
+    if not host or host.startswith("-") or not export.startswith("/"):
+        return False
+    if any(char in host for char in " ,;|`$()\\"):
+        return False
+    if any(char in export for char in " ,;|`$()\\"):
+        return False
+    return True
 
 
 class Store:
@@ -454,12 +487,15 @@ class Store:
             mountpoint.mkdir(parents=True, exist_ok=True)
             if source["type"] == "smb":
                 self._write_cifs(source_id)
-            completed = self.runner(plan["argv"])
-            code = getattr(completed, "returncode", 1)
-            output = ((getattr(completed, "stdout", "") or "") + (getattr(completed, "stderr", "") or "")).lower()
-            ok = code == 0 or "already mounted" in output
-            message = plan["message"] if ok else "The read-only mount did not succeed."
-            self.runner(["umount", str(mountpoint)])
+            try:
+                completed = self.runner(plan["argv"])
+                code = getattr(completed, "returncode", 1)
+                output = ((getattr(completed, "stdout", "") or "") + (getattr(completed, "stderr", "") or "")).lower()
+                ok = code == 0 or "already mounted" in output
+                message = plan["message"] if ok else "The read-only mount did not succeed."
+                self.runner(["umount", str(mountpoint)])
+            finally:
+                self._drop_cifs(source_id)
         source["status"]["last_test"] = _now()
         source["status"]["message"] = message
         self._write_public(source)
@@ -521,7 +557,10 @@ class Store:
             remote.mkdir(parents=True, exist_ok=True)
             if source["type"] == "smb":
                 self._write_cifs(source_id)
-            completed = self.runner(plan["argv"])
+            try:
+                completed = self.runner(plan["argv"])
+            finally:
+                self._drop_cifs(source_id)
             if getattr(completed, "returncode", 1) != 0:
                 errors.append("The read-only mount did not succeed.")
                 root = None
@@ -573,7 +612,9 @@ class Store:
 
     def _copy_tree(self, root: Path, mirror: Path, source: dict, errors: list[str]) -> int:
         found = 0
-        for path in sorted(item for item in root.rglob("*") if item.is_file()):
+        from lib.security.files import iter_regular_files
+
+        for path in iter_regular_files(root):
             relative = str(path.relative_to(root))
             if not matches(relative, source["include"], source["exclude"], source["file_types"]):
                 continue
@@ -646,6 +687,13 @@ class Store:
         domain = secrets.get("domain", "").replace("\n", "")
         path.write_text(f"username={username}\npassword={password}\ndomain={domain}\n")
         os.chmod(path, 0o600)
+
+    def _drop_cifs(self, source_id: str) -> None:
+        path = self.secret_dir / f"{source_id}.cifs"
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 def gdrive_assertion(client_email: str, private_key_pem: str, *, now: int | None = None) -> str:

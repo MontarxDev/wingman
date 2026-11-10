@@ -530,6 +530,8 @@ class GateRevokeTests(unittest.TestCase):
         self.assertIn("disabled", raw.lower())
         self.assertEqual(len([item for item in self.upstream.seen if item[1] == "/api/v1/auths/signin"]), seen)
         book.enable("staff.user@example.edu", actor="admin@example.edu", reason="Rejoined the department", now=self.moment["now"])
+        # The disabled attempt already used this authenticator step.
+        self.moment["now"] = self.moment["now"] + timedelta(seconds=31)
         status, raw = self._signin("staff.user@example.edu")
         self.assertEqual(status, 200, raw)
 
@@ -540,7 +542,7 @@ class GateRevokeTests(unittest.TestCase):
         status, body, _headers = _call(self.port, "GET", "/api/v1/auths/", None, token)
         self.assertEqual(status, 401, body)
         self.assertIn("idle", body.lower())
-        self.moment["now"] = NOW
+        self.moment["now"] = NOW + timedelta(seconds=31)
         status, raw = self._signin("staff.user@example.edu")
         self.assertEqual(status, 200, raw)
         token = json.loads(raw)["token"]
@@ -558,6 +560,7 @@ class GateRevokeTests(unittest.TestCase):
                 "POST",
                 "/api/v1/auths/signin",
                 {"email": "staff.user@example.edu", "password": "wrong-password-here", "totp": bad},
+                headers={"X-Forwarded-For": "10.1.2.3"},
             )
             self.assertEqual(status, 401, raw)
             self.assertNotIn("locked", raw.lower())
@@ -772,6 +775,17 @@ def _events(root: Path, name: str) -> list[dict]:
             if row.get("event") == name:
                 rows.append(row)
     return rows
+
+
+class FreshTotpDelayTests(unittest.TestCase):
+    def test_the_wait_lands_in_the_next_authenticator_step(self):
+        from tests.permissions import seconds_until_fresh_totp
+
+        for now in (0.0, 1.0, 29.2, 30.0, 59.9):
+            delay = seconds_until_fresh_totp(now)
+            landed = now + delay
+            self.assertGreaterEqual(landed, ((int(now) // 30 + 1) * 30) + 1)
+            self.assertLessEqual(delay, 31)
 
 
 if __name__ == "__main__":

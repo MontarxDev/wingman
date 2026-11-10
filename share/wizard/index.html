@@ -49,11 +49,17 @@
       width: 100%; font: inherit; color: inherit; background: white;
       border: 1px solid #b7b0a4; border-radius: 8px; padding: 0.55rem 0.65rem;
     }
+    label.check {
+      font-weight: 400; font-size: 1rem; line-height: 1.45;
+    }
+    label.check input {
+      width: 1.15rem; height: 1.15rem; min-width: 1.15rem; flex: 0 0 1.15rem;
+      padding: 0; margin-top: 0.2rem;
+    }
     textarea { min-height: 6rem; }
     input:focus, select:focus, textarea:focus, button:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
     .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
-    .check { display: flex; gap: 0.55rem; align-items: flex-start; font-weight: 500; margin: 0.7rem 0; }
-    .check input { width: 1.15rem; height: 1.15rem; margin-top: 0.2rem; }
+    .check { display: flex; gap: 0.55rem; align-items: flex-start; margin: 0.7rem 0; }
     fieldset { border: 1px solid var(--line); border-radius: 12px; margin: 0.8rem 0; }
     legend { font-weight: 700; padding: 0 0.3rem; }
     button, .button {
@@ -148,6 +154,7 @@
         <label class="check"><input type="radio" name="engine" value="ollama" checked> Ollama — GGUF 4-bit (Q4_K_M and similar). Fits a few people at a time.</label>
         <label class="check"><input type="radio" name="engine" value="vllm"> vLLM — AWQ or GPTQ 4-bit. Better when many people send messages at the same time.</label>
         <label class="check"><input type="radio" name="engine" value="both"> Both — keep Ollama and vLLM. Switch later without reinstalling or losing chats.</label>
+        <p id="docling-note" class="note" hidden></p>
       </fieldset>
       <div class="guide" data-guide="engine"></div>
       <div class="guide" data-guide="quantization"></div>
@@ -173,6 +180,40 @@
       <h3 class="quiet" id="rejected-title" hidden>Not suggested</h3>
       <ul id="rejected" class="alts"></ul>
       <p class="note" id="embed-note"></p>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-preset" hidden>
+      <h2>Industry preset</h2>
+      <p class="note">A preset fills retention, memory, and groups. It is a starting point, not a compliance certificate. If on, those values are applied. If off, you keep the choices on the later screens.</p>
+      <fieldset data-setting="preset">
+        <legend>Preset</legend>
+        <label class="check"><input type="radio" name="preset" value="" checked> No preset — I will choose each setting</label>
+        <label class="check"><input type="radio" name="preset" value="schools"> Schools — a school year of chats, memory off. If on: chats kept 365 days and groups staff and students. If off: nothing industry-specific is applied.</label>
+        <label class="check"><input type="radio" name="preset" value="finance"> Finance — long retention, memory off. If on: chats kept 2555 days. If off: you pick retention yourself.</label>
+        <label class="check"><input type="radio" name="preset" value="small-business"> Small business — memory people can turn on. If on: memory starts on. If off: memory stays off until you enable it.</label>
+        <label class="check"><input type="radio" name="preset" value="email-contract"> Email and contracts — memory off so one matter does not leak into the next.</label>
+      </fieldset>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-memory" hidden>
+      <h2>Personal memory</h2>
+      <fieldset data-setting="memory">
+        <legend>Memory</legend>
+        <label class="check"><input type="radio" name="memory" value="off" checked> Memory off. If on, you would be keeping a private note per person. If off, the assistant starts from the current conversation only.</label>
+        <label class="check"><input type="radio" name="memory" value="on"> Memory on, and each person can turn it off. If on, notes stay in that person's folder. If off, people re-explain preferences each time.</label>
+      </fieldset>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-storage" hidden>
+      <h2>Storage path</h2>
+      <div data-setting="storage">
+        <label for="storage-root">Optional storage path</label>
+        <input id="storage-root" placeholder="/mnt/nas/wingman">
+        <p class="note">Leave blank to keep files on this server. If on, an absolute path such as a mounted NAS is used with the same per-person rules. If off, the local folders stay.</p>
+      </div>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
@@ -491,8 +532,8 @@
     </section>
   </main>
   <script>
-    const steps = ["welcome", "hardware", "org", "branding", "auth", "groups", "m365", "addons", "security", "review"];
-    const labels = ["Welcome", "Hardware", "Organization", "Branding", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Security", "Review"];
+    const steps = ["welcome", "hardware", "preset", "memory", "storage", "org", "branding", "auth", "groups", "m365", "addons", "security", "review"];
+    const labels = ["Welcome", "Hardware", "Preset", "Memory", "Storage", "Organization", "Branding", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Security", "Review"];
     const brandFiles = { logo_light: "", logo_dark: "", favicon: "" };
     const BRAND_ATTEST = "I attest that end users with direct access will not exceed 50 in any rolling 30 days.";
     let index = 0;
@@ -518,15 +559,163 @@
       document.querySelectorAll("main > section").forEach((node) => { node.hidden = node.id !== id; });
     }
 
+    function paneize(sectionId) {
+      const section = document.getElementById(sectionId);
+      if (!section || section.dataset.paned) return;
+      const actions = section.querySelector(":scope > .actions");
+      const pieces = [];
+      function attach(node, when) {
+        const last = pieces[pieces.length - 1];
+        if (last && last.when === when) {
+          last.nodes.push(node);
+          last.loose = false;
+          return;
+        }
+        pieces.push({ nodes: [node], when: when, loose: true });
+      }
+      function walk(node, when) {
+        if (!node || node === actions || node.tagName === "H2") return;
+        const localWhen = when
+          || (node.id === "entra-fields" ? "entra" : "")
+          || (node.id === "ldap-fields" ? "ldap" : "")
+          || (node.id === "smtp-fields" ? "smtp" : "")
+          || (node.dataset && node.dataset.when)
+          || "";
+        if (node.dataset && node.dataset.setting) {
+          pieces.push({ nodes: [node], when: localWhen, loose: false, own: true });
+          return;
+        }
+        if (node.tagName === "FIELDSET" || node.tagName === "LABEL") {
+          pieces.push({ nodes: [node], when: localWhen, loose: false });
+          return;
+        }
+        if (node.classList && (node.classList.contains("guide") || node.classList.contains("stat"))) {
+          pieces.push({ nodes: [node], when: localWhen, loose: true });
+          return;
+        }
+        if (node.id === "brand-preview" || node.id === "model-tradeoff") {
+          attach(node, localWhen);
+          return;
+        }
+        if (node.classList && node.classList.contains("row")) {
+          [...node.children].forEach((child) => walk(child, localWhen));
+          return;
+        }
+        if (node.tagName === "DIV" && (node.querySelector("label, fieldset, input, select, textarea") || node.id)) {
+          [...node.children].forEach((child) => walk(child, localWhen));
+          return;
+        }
+        if (["INPUT", "SELECT", "TEXTAREA", "P", "BUTTON", "UL", "H3"].includes(node.tagName)) {
+          attach(node, localWhen);
+          return;
+        }
+        if (node.tagName === "DIV") {
+          [...node.children].forEach((child) => walk(child, localWhen));
+          return;
+        }
+        attach(node, localWhen);
+      }
+      [...section.children].forEach((node) => {
+        if (node !== actions && node.tagName !== "H2") walk(node, "");
+      });
+      const folded = [];
+      let pending = [];
+      function meaningful(nodes) {
+        return nodes.some((node) => node.matches("fieldset, label, input, select, textarea") || node.querySelector("fieldset, label, input, select, textarea"));
+      }
+      pieces.forEach((piece) => {
+        if (!meaningful(piece.nodes)) {
+          pending.push(...piece.nodes);
+          return;
+        }
+        piece.nodes = pending.concat(piece.nodes);
+        pending = [];
+        folded.push(piece);
+      });
+      if (pending.length && folded.length) folded[folded.length - 1].nodes.push(...pending);
+      function hasControl(node) {
+        return node.matches("input, select, textarea") || !!node.querySelector("input, select, textarea");
+      }
+      folded.forEach((piece, index) => {
+        const owned = piece.nodes.find((node) => node.dataset && node.dataset.setting);
+        if (owned) {
+          const wrap = document.createElement("div");
+          wrap.dataset.setting = owned.dataset.setting;
+          if (owned.removeAttribute) owned.removeAttribute("data-setting");
+          else delete owned.dataset.setting;
+          piece.nodes.forEach((node) => {
+            if (node !== owned) wrap.appendChild(node);
+          });
+          wrap.appendChild(owned);
+          wrap.hidden = true;
+          if (piece.when) wrap.dataset.when = piece.when;
+          section.insertBefore(wrap, actions);
+          return;
+        }
+        if (!piece.nodes.some(hasControl)) return;
+        const wrap = document.createElement("div");
+        wrap.dataset.setting = sectionId + "-" + index;
+        wrap.hidden = true;
+        if (piece.when) wrap.dataset.when = piece.when;
+        piece.nodes.forEach((node) => wrap.appendChild(node));
+        section.insertBefore(wrap, actions);
+      });
+      section.dataset.paned = "1";
+    }
+
+    function settingVisible(node) {
+      const when = node.dataset.when || "";
+      if (when === "entra" && authMode() !== "entra") return false;
+      if (when === "ldap" && authMode() !== "ldap") return false;
+      if (when === "smtp" && picked("alerts") !== "smtp") return false;
+      if (when === "vllm" && engineMode() === "ollama") return false;
+      return true;
+    }
+
+    function screenHasControl(node) {
+      return !!node.querySelector("input, select, textarea");
+    }
+
+    function screens() {
+      const settings = [...document.querySelectorAll("[data-setting]")].filter((node) => {
+        const parentPane = node.parentElement && node.parentElement.closest("[data-setting]");
+        if (parentPane) return false;
+        if (!screenHasControl(node)) return false;
+        return settingVisible(node);
+      });
+      const welcome = document.getElementById("step-welcome");
+      const review = document.getElementById("step-review");
+      return [welcome, ...settings, review].filter(Boolean);
+    }
+
+    function showScreen(node) {
+      document.querySelectorAll("main > section").forEach((section) => { section.hidden = true; });
+      document.querySelectorAll("[data-setting]").forEach((pane) => { pane.hidden = true; });
+      if (!node) return;
+      if (node.dataset.setting) {
+        node.hidden = false;
+        const parent = node.closest("section");
+        if (parent) parent.hidden = false;
+      } else {
+        node.hidden = false;
+      }
+    }
+
     function paintSteps() {
       const list = $("step-list");
       list.replaceChildren();
-      labels.forEach((label, position) => {
-        const item = document.createElement("li");
-        item.textContent = label;
-        if (position === index) item.setAttribute("aria-current", "step");
-        list.append(item);
-      });
+      const all = screens();
+      const current = all[index];
+      const settings = all.filter((node) => node.dataset && node.dataset.setting);
+      const item = document.createElement("li");
+      let label = "Review";
+      if (current && current.id === "step-welcome") label = "Welcome";
+      else if (current && current.dataset && current.dataset.setting) {
+        label = "Setting " + (settings.indexOf(current) + 1) + " of " + settings.length;
+      }
+      item.textContent = label;
+      item.setAttribute("aria-current", "step");
+      list.append(item);
     }
 
     function authMode() {
@@ -623,9 +812,14 @@
       if (hardware.concurrency_note) $("concurrency-note").textContent = hardware.concurrency_note;
       const cpuNote = $("cpu-note");
       if (cpuNote) {
-        const parts = [hardware.vllm_warning, hardware.speed_note, hardware.docling_note].filter(Boolean);
+        const parts = [hardware.vllm_warning, hardware.speed_note].filter(Boolean);
         cpuNote.hidden = parts.length === 0;
         cpuNote.textContent = parts.join(" ");
+      }
+      const docling = $("docling-note");
+      if (docling) {
+        docling.hidden = !hardware.docling_note;
+        docling.textContent = hardware.docling_note || "";
       }
       const engine = hardware.engine || "ollama";
       const radio = document.querySelector('input[name="engine"][value="' + engine + '"]');
@@ -737,6 +931,10 @@
         tool_groups: $("m365-groups").value.split(",").map((part) => part.trim()).filter(Boolean),
         model: $("model").value,
         engine: engineMode(),
+        preset: picked("preset"),
+        memory_enabled: picked("memory") === "on",
+        memory_user_toggle: picked("memory") === "on",
+        storage_root: ($("storage-root").value || "").trim(),
         concurrent_users: Number($("users").value || "4"),
         vision: $("vision").checked,
         addons,
@@ -924,51 +1122,80 @@
     }
 
     function go(next) {
-      if (next > index && !validate(steps[index])) return;
+      const list = screens();
+      if (!list.length) return;
+      if (next < 0) next = 0;
+      if (next >= list.length) next = list.length - 1;
+      if (next > index && !validate(list[index])) return;
       index = next;
       paintSteps();
-      if (steps[index] === "branding") paintBrand();
-      if (steps[index] === "review") {
+      const node = list[index];
+      if (node && (node.id === "step-branding" || (node.dataset.setting || "").startsWith("step-branding"))) paintBrand();
+      if (node && node.id === "step-review") {
         review();
         loadVolumeNote();
       }
-      show("step-" + steps[index]);
-      const heading = document.querySelector("#step-" + steps[index] + " h2");
+      showScreen(node);
+      const heading = node && (node.querySelector("h2") || node.closest("section") && node.closest("section").querySelector("h2"));
       if (heading) {
         heading.setAttribute("tabindex", "-1");
         heading.focus();
       }
     }
 
-    function validate(step) {
-      if (step === "branding" && (!colorOk($("brand-accent").value.trim()) || !colorOk($("brand-primary").value.trim()))) {
+    function onScreen(node, id) {
+      const field = document.getElementById(id);
+      return !!(field && node && node.contains(field));
+    }
+
+    function validate(node) {
+      if (onScreen(node, "brand-accent") && !colorOk($("brand-accent").value.trim())) {
         $("brand-accent").focus();
         paintBrand();
         return false;
       }
-      if (step === "branding" && brandException() === "written_permission" && $("brand-reference").value.trim().split(/\s+/).length < 2) {
-        $("brand-reference").focus();
+      if (onScreen(node, "brand-primary") && !colorOk($("brand-primary").value.trim())) {
+        $("brand-primary").focus();
+        paintBrand();
         return false;
       }
-      if (step === "branding" && brandException() === "enterprise" && $("brand-reference").value.trim().split(/\s+/).length < 2) {
-        $("brand-reference").focus();
+      if (onScreen(node, "brand-reference") && (brandException() === "written_permission" || brandException() === "enterprise")) {
+        if ($("brand-reference").value.trim().split(/\s+/).length < 2) {
+          $("brand-reference").focus();
+          return false;
+        }
+      }
+      if (onScreen(node, "org-name") && !$("org-name").value.trim()) {
+        $("org-name").focus();
         return false;
       }
-      if (step === "org" && (!$("org-name").value.trim() || !$("admin-email").value.includes("@"))) {
+      if (onScreen(node, "admin-email") && !$("admin-email").value.includes("@")) {
         $("admin-email").focus();
         return false;
       }
-      if (step === "hardware" && (!$("model").value || Number($("users").value) < 1)) {
+      if (onScreen(node, "users") && Number($("users").value) < 1) {
+        $("users").focus();
+        return false;
+      }
+      if (onScreen(node, "model") && !$("model").value) {
         $("model").focus();
         return false;
       }
-      if (step === "groups" && !$("groups").value.trim()) {
+      if (onScreen(node, "groups") && !$("groups").value.trim()) {
         $("groups").focus();
         return false;
       }
-      if (step === "security" && picked("alerts") === "smtp") {
-        if (!$("smtp-host").value.trim() || !$("smtp-from").value.includes("@") || !$("smtp-to").value.includes("@")) {
+      if (picked("alerts") === "smtp") {
+        if (onScreen(node, "smtp-host") && !$("smtp-host").value.trim()) {
           $("smtp-host").focus();
+          return false;
+        }
+        if (onScreen(node, "smtp-from") && !$("smtp-from").value.includes("@")) {
+          $("smtp-from").focus();
+          return false;
+        }
+        if (onScreen(node, "smtp-to") && !$("smtp-to").value.includes("@")) {
+          $("smtp-to").focus();
           return false;
         }
       }
@@ -1010,7 +1237,9 @@
         if (state.answers.org_name) $("org-name").value = state.answers.org_name;
         if (state.answers.admin_email) $("admin-email").value = state.answers.admin_email;
         if (state.answers.groups) $("groups").value = state.answers.groups.join("\n");
-        show("step-welcome");
+        ["step-hardware", "step-preset", "step-memory", "step-storage", "step-org", "step-branding", "step-auth", "step-groups", "step-m365", "step-addons", "step-security"].forEach(paneize);
+        index = 0;
+        go(0);
         paintSteps();
       } catch (error) {
         banner($("gate-error"), false, error.message);
@@ -1167,6 +1396,11 @@
       }
     });
 
+    window.wingmanPaneize = paneize;
+    window.wingmanScreens = screens;
+    window.wingmanGo = go;
+    window.wingmanIndex = () => index;
+    window.wingmanScreens = screens;
     window.wingmanPaintProgress = paintProgress;
     window.wingmanShowFailure = showFailure;
     window.localdeskPaintProgress = paintProgress;

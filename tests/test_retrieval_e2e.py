@@ -362,7 +362,7 @@ class RetrievalGateTests(unittest.TestCase):
         before = len([item for item in self.upstream.seen if item[1] == "/api/v1/auths/signin"])
         status, raw = self._signin("staff.user@example.edu", self.staff_secret, totp="")
         self.assertEqual(status, 401, raw)
-        self.assertIn("authenticator", raw.lower())
+        self.assertIn("not accepted", raw.lower())
         status, raw = self._signin("staff.user@example.edu", self.staff_secret, totp="000000")
         self.assertEqual(status, 401, raw)
         after = len([item for item in self.upstream.seen if item[1] == "/api/v1/auths/signin"])

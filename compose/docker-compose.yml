@@ -11,7 +11,18 @@ networks:
   web:
   private:
     internal: true
+  # Chat gate and the guard. Open WebUI is not on this network.
+  webui:
+    internal: true
+  # Open WebUI and the services it calls. The chat gate is not on this network.
+  webui_origin:
+    internal: true
   egress:
+    name: localdesk_egress
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24
+          gateway: 172.30.80.1
   sandbox:
     internal: true
   automation:
@@ -27,6 +38,16 @@ volumes:
   hf-cache:
   kuma:
   skillspector:
+
+# Model pulls leave through the hostname proxy on the egress gateway.
+# Internal names stay direct. The proxy is not on 0.0.0.0.
+x-model-proxy: &model-proxy
+  HTTP_PROXY: http://172.30.80.1:15080
+  HTTPS_PROXY: http://172.30.80.1:15080
+  http_proxy: http://172.30.80.1:15080
+  https_proxy: http://172.30.80.1:15080
+  NO_PROXY: 0.0.0.0,localhost,127.0.0.1,::1,ollama,db,ollama-proxy,vllm,open-webui,chat-gate,webui-guard,docling,caddy,admin,ingest,ms365
+  no_proxy: 0.0.0.0,localhost,127.0.0.1,::1,ollama,db,ollama-proxy,vllm,open-webui,chat-gate,webui-guard,docling,caddy,admin,ingest,ms365
 
 x-lockdown: &lockdown
   security_opt:
@@ -51,6 +72,8 @@ services:
       ACME_EMAIL: ${WEBUI_ADMIN_EMAIL}
     volumes:
       - ${WINGMAN_STATE_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${WINGMAN_STATE_DIR}/tls/localhost.crt:/etc/caddy/localhost.crt:ro
+      - ${WINGMAN_STATE_DIR}/tls/localhost.key:/etc/caddy/localhost.key:ro
       - caddy-data:/data
       - caddy-config:/config
       - ${WINGMAN_STATE_DIR}/caddy-log:/var/log/caddy
@@ -131,7 +154,7 @@ services:
       retries: 30
     mem_limit: 1g
     pids_limit: 128
-    networks: [private]
+    networks: [private, webui_origin]
 
   ollama:
     <<: *lockdown
@@ -140,6 +163,7 @@ services:
     env_file:
       - ./telemetry.env
     environment:
+      <<: *model-proxy
       OLLAMA_NO_CLOUD: "1"
       OLLAMA_HOST: 0.0.0.0:11434
     volumes:
@@ -175,7 +199,7 @@ services:
     command: ["python", "-u", "/opt/wingman/ollama_proxy.py"]
     mem_limit: 128m
     pids_limit: 64
-    networks: [private]
+    networks: [private, webui_origin]
     depends_on:
       - ollama
 
@@ -184,18 +208,20 @@ services:
     image: ${OPEN_WEBUI_IMAGE}
     restart: unless-stopped
     env_file:
-      - ${WINGMAN_ENV_FILE}
+      - ${WINGMAN_STATE_DIR}/env.d/open-webui
       - ./telemetry.env
     volumes:
       - webui:/app/backend/data
       - ${WINGMAN_STATE_DIR}/ldap-ca.crt:/etc/wingman/ldap-ca.crt:ro
       - ${WINGMAN_INSTALL_DIR}/lib:/opt/wingman/lib:ro
+      - ${WINGMAN_INSTALL_DIR}/lib/e2e_sitecustomize.py:/opt/wingman/sitecustomize.py:ro
       - ${WINGMAN_INSTALL_DIR}/share/filters:/opt/wingman/share/filters:ro
       - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime:ro
     environment:
-      # Container-only listener. This service publishes no host port.
-      PORT: "8080"
+      # Listener is only for the guard on webui_origin. No host port.
+      PORT: "8090"
+      HOST: "127.0.0.1"
       PYTHONPATH: /opt/wingman
       WINGMAN_ACCESS: /etc/wingman/access.yaml
       WINGMAN_CATALOG: /etc/wingman/runtime/retrieval-catalog.json
@@ -209,15 +235,18 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # Not on the sandbox network. User code must not open a connection to port 8080.
-    networks: [private]
+      webui-guard:
+        condition: service_started
+    # Shares the guard's network namespace and listens on loopback only,
+    # so nothing else on webui_origin can open the chat service directly.
+    network_mode: "service:webui-guard"
     healthcheck:
       test:
         [
           "CMD",
           "python3",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=4)",
         ]
       interval: 10s
       timeout: 5s
@@ -226,16 +255,22 @@ services:
 
   chat-gate:
     <<: *lockdown
+    # cap_drop ALL removes DAC override, so root cannot walk a 0750 directory
+    # owned by the scanner group. This supplementary group is that access.
+    group_add:
+      - "65532"
     image: ${PYTHON_IMAGE}
     restart: unless-stopped
     env_file:
-      - ${WINGMAN_ENV_FILE}
+      - ${WINGMAN_STATE_DIR}/env.d/chat-gate
       - ./telemetry.env
     environment:
       PYTHONPATH: /opt/wingman
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
-      WINGMAN_UPSTREAM: http://open-webui:8080
+      WEBUI_ADMIN_EMAIL: ${WEBUI_ADMIN_EMAIL}
+      WINGMAN_UPSTREAM: http://webui-guard:8080
+      WINGMAN_GATE_SECRET_FILE: /run/secrets/webui-gate
       WINGMAN_ACCESS: /etc/wingman/access.yaml
       WINGMAN_CATALOG: /etc/wingman/runtime/retrieval-catalog.json
       WINGMAN_MEMBERSHIP: /etc/wingman/runtime/membership.json
@@ -251,7 +286,9 @@ services:
     volumes:
       - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
       - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
-      - ${WINGMAN_STATE_DIR}/secrets:/etc/wingman/secrets:ro
+      - ${WINGMAN_STATE_DIR}/secrets/totp:/etc/wingman/secrets/totp:ro
+      - ${WINGMAN_STATE_DIR}/secrets/breakglass.totp:/etc/wingman/secrets/breakglass.totp:ro
+      - ${WINGMAN_STATE_DIR}/secrets/webui-gate:/run/secrets/webui-gate:ro
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime
       - /srv/wingman/audit:/audit
       - /run/clamav:/run/clamav:ro
@@ -262,10 +299,47 @@ services:
     command: ["python", "-u", "/opt/wingman/compose/chat_gate.py"]
     mem_limit: 256m
     pids_limit: 64
-    networks: [web, private]
+    networks: [web, webui]
     depends_on:
+      webui-guard:
+        condition: service_healthy
       open-webui:
         condition: service_healthy
+
+  webui-guard:
+    <<: *lockdown
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    environment:
+      PYTHONPATH: /opt/wingman
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      PORT: "8080"
+      WINGMAN_UPSTREAM: http://127.0.0.1:8090
+      WINGMAN_GUARD_LISTEN: 0.0.0.0:8080
+      WINGMAN_GATE_SECRET_FILE: /run/secrets/webui-gate
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+      - ${WINGMAN_STATE_DIR}/secrets/webui-gate:/run/secrets/webui-gate:ro
+    tmpfs:
+      - /tmp
+      - /run
+    command: ["python", "-u", "/opt/wingman/compose/webui_guard.py"]
+    mem_limit: 128m
+    pids_limit: 64
+    networks: [webui, webui_origin]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
 
   skillspector:
     <<: *lockdown
@@ -277,33 +351,46 @@ services:
         PYTHON_IMAGE: ${PYTHON_IMAGE}
     network_mode: "none"
     restart: unless-stopped
+    # Root only for the entrypoint, which chowns the socket volume and then
+    # setuid(65532). cap_drop ALL plus these three lets that handoff happen;
+    # the unprivileged process keeps none of them. The install tree is not mounted.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
     environment:
-      PYTHONPATH: /opt/wingman
+      PYTHONPATH: /opt/scanner
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
       WINGMAN_SKILLSPECTOR_ISOLATED: "1"
       WINGMAN_SKILLSPECTOR: /opt/skillspector-venv/bin/skillspector
       WINGMAN_SKILLSPECTOR_LISTEN: /skillspector/skillspector.sock
+      WINGMAN_SKILLSPECTOR_UID: "65532"
+      WINGMAN_SKILLSPECTOR_GID: "65532"
+      WINGMAN_SKILLSPECTOR_SIDECAR: /opt/scanner/compose/skillspector_sidecar.py
     volumes:
-      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
       - skillspector:/skillspector
     tmpfs:
-      - /tmp
-    command: ["python", "-u", "/opt/wingman/compose/skillspector_sidecar.py"]
+      - /tmp:uid=65532,gid=65532,mode=0700
+    entrypoint: ["python", "-u", "/opt/scanner/skillspector-entrypoint.py"]
     mem_limit: 512m
     pids_limit: 64
 
   ingest:
     <<: *lockdown
+    # Same uid that owns /etc/wingman/ingest/webui-token (mode 0600).
+    user: "0:0"
     image: ${PYTHON_IMAGE}
     restart: unless-stopped
     env_file:
-      - ${WINGMAN_ENV_FILE}
+      - ${WINGMAN_STATE_DIR}/env.d/ingest
       - ./telemetry.env
     environment:
       WINGMAN_SHARED: /shared
       WINGMAN_INGEST_STATE: /state/ingested.json
-      WINGMAN_WEBUI_INTERNAL: http://open-webui:8080
+      WINGMAN_WEBUI_INTERNAL: http://chat-gate:8080
       CLAMD_HOST: ${CLAMD_HOST}
       CLAMD_SOCKET: ${CLAMD_SOCKET:-/run/clamav/clamd.ctl}
       CLAMD_REQUIRED: ${CLAMD_REQUIRED}
@@ -330,11 +417,11 @@ services:
       - /run
     command: ["python", "/opt/wingman/ingest/ingest.py"]
     depends_on:
-      open-webui:
-        condition: service_healthy
+      chat-gate:
+        condition: service_started
     mem_limit: 1g
     pids_limit: 128
-    networks: [private]
+    networks: [web]
 
   docling:
     <<: *lockdown
@@ -356,7 +443,7 @@ services:
       - /run
     mem_limit: 4g
     pids_limit: 256
-    networks: [private]
+    networks: [private, webui_origin]
 
   code-runner:
     <<: *lockdown
@@ -607,7 +694,7 @@ services:
       - /run
     mem_limit: 256m
     pids_limit: 64
-    networks: [private, egress]
+    networks: [private, egress, webui_origin]
 
   vllm:
     <<: *lockdown
@@ -617,6 +704,7 @@ services:
     env_file:
       - ./telemetry.env
     environment:
+      <<: *model-proxy
       HF_HUB_DISABLE_TELEMETRY: "1"
       HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
       VLLM_NO_USAGE_STATS: "1"
@@ -646,7 +734,7 @@ services:
       - /tmp
       - /run
     shm_size: 8gb
-    networks: [private, egress]
+    networks: [private, egress, webui_origin]
     deploy:
       resources:
         reservations:

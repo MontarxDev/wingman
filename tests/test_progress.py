@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lib.progress import InstallLog, failure_text, parse_transfer
+from lib.progress import MAX_SHOWN_ETA_SECONDS, InstallLog, Step, failure_text, parse_transfer, plain_why
 from lib.setup import hide_progress_line, install_steps
 
 
@@ -81,8 +81,93 @@ class ProgressTests(unittest.TestCase):
             self.assertIn("Downloading the chat model", info["text"])
             self.assertIn("Why:", info["text"])
             self.assertIn("required command stopped", info["why"].lower())
+            detail = plain_why(
+                RuntimeError(
+                    "Command failed (1): docker compose build\n"
+                    "SkillSpector download failed within 30 seconds.\n"
+                    "urlopen error timed out"
+                ),
+                "Downloading container images",
+            )
+            self.assertIn("SkillSpector download failed within 30 seconds.", detail)
+            self.assertIn("urlopen error timed out", detail)
+            self.assertNotIn("required command stopped", detail.lower())
             self.assertIn("sudo wingman install --config /etc/wingman/answers.json", info["retry"])
             self.assertEqual(info["text"], failure_text(info["step"], info["steps"], info["step_name"], info["why"], info["retry"]))
+        finally:
+            log.close()
+
+    def test_time_left_keeps_counting_down(self):
+        class Clock:
+            def __init__(self):
+                self.now = 1000.0
+
+            def __call__(self):
+                return self.now
+
+        clock = Clock()
+        log = InstallLog(
+            [Step("chat", "Downloading the chat model", 15), Step("embed", "Embedding", 4), Step("ready", "Finishing", 15)],
+            clock=clock,
+            interval=60,
+        )
+        try:
+            log.begin("chat")
+            log.download = {"eta_seconds": 0, "percent": 1}
+            first = log.snapshot()["remaining_seconds"]
+            self.assertEqual(first, 34 * 60)
+            clock.now += 180
+            second = log.snapshot()["remaining_seconds"]
+            self.assertEqual(second, first - 180)
+            log.download = {"eta_seconds": 3600, "percent": 10}
+            stuck = log.snapshot()["remaining_seconds"]
+            self.assertLessEqual(stuck, second)
+            clock.now += 20 * 60
+            later = log.snapshot()["remaining_seconds"]
+            self.assertLess(later, second)
+            log.download = {"eta_seconds": 0, "percent": 90}
+            high = log.snapshot()["percent"]
+            log.download = {"eta_seconds": 0, "percent": 5}
+            self.assertGreaterEqual(log.snapshot()["percent"], high)
+        finally:
+            log.close()
+
+    def test_download_percent_cannot_move_the_bar_backwards(self):
+        class Clock:
+            def __init__(self):
+                self.now = 0.0
+
+            def __call__(self):
+                return self.now
+
+        log = InstallLog(
+            [Step("images", "Downloading container images", 20), Step("chat", "Downloading the chat model", 15)],
+            clock=Clock(),
+            interval=60,
+        )
+        try:
+            log.begin("images")
+            log.download = {"percent": 80, "eta_seconds": 0}
+            high = log.snapshot()["percent"]
+            self.assertGreater(high, 20)
+            log.download = {"percent": 5, "eta_seconds": 0}
+            self.assertGreaterEqual(log.snapshot()["percent"], high)
+        finally:
+            log.close()
+
+    def test_absurd_model_eta_is_hidden(self):
+        parsed = parse_transfer("pulling abc 1% ▕▏ 12 MB/4.0 GB 0.4 KB/s 2617h16m4s")
+        self.assertGreater(parsed["eta_seconds"], MAX_SHOWN_ETA_SECONDS)
+        log = InstallLog([Step("chat", "Downloading the chat model", 15)], interval=60)
+        try:
+            log.begin("chat")
+            log.feed("pulling abc 1% ▕▏ 12 MB/4.0 GB 0.4 KB/s 2617h16m4s")
+            self.assertIsNone(log.snapshot()["download"]["eta_seconds"])
+            self.assertNotIn("2617h", log.status_line())
+            self.assertNotIn("ETA", log.status_line())
+            log.feed("pulling abc 45% ▕██▏ 120 MB/1.0 GB 8.2 MB/s 1m45s")
+            self.assertEqual(log.snapshot()["download"]["eta_seconds"], 105)
+            self.assertIn("ETA 1m 45s", log.status_line())
         finally:
             log.close()
 

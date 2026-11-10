@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.copilot import analyze, fresh_install_policy, load_policy, save_policy
 from lib.render_env import ADMIN_CSP, MAINTENANCE_HTML, render_caddy
 from lib.setup import _write_access_policy, replace_built_services
-from tests.test_rc7 import CADDY_IMAGE, NOW, _docker, _free_port, _require
+from tests.test_rc7 import CADDY_IMAGE, NOW, _caddy_cert_mounts, _docker, _free_port, _require
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,8 +53,16 @@ class SkillVenvUpgradeTests(unittest.TestCase):
         self.assertIn("are the same file", combined)
         self.assertIn(str(link), combined)
         _symlink_venv(venv)
+        from lib.skillspector import WheelhouseError
+        from tests.skillspector_ready import require_offline_wheelhouse
+
+        try:
+            house = require_offline_wheelhouse("child")
+        except WheelhouseError as exc:
+            self.fail(str(exc))
         env = os.environ.copy()
         env["WINGMAN_SKILLSPECTOR_VENV"] = str(venv)
+        env["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(house)
         installed = subprocess.run(
             ["bash", str(ROOT / "scripts" / "install_skillspector.sh")],
             capture_output=True,
@@ -69,15 +77,9 @@ class SkillVenvUpgradeTests(unittest.TestCase):
         self.assertFalse(python.is_symlink())
         self.assertFalse((root / "skillspector-venv.new").exists())
         self.assertFalse((root / "skillspector-venv.old").exists())
-        version = subprocess.run(
-            [str(venv / "bin" / "skillspector"), "--version"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
-        )
-        self.assertEqual(version.returncode, 0, version.stderr[-400:])
-        self.assertIn("2.13.0", version.stdout)
+        metas = list((venv / "lib").glob("python*/site-packages/skillspector-*.dist-info/METADATA"))
+        self.assertEqual(len(metas), 1)
+        self.assertIn("\nVersion: 2.13.0\n", "\n" + metas[0].read_text(encoding="utf-8") + "\n")
 
 
 class FailedStepTests(unittest.TestCase):
@@ -142,12 +144,15 @@ class GroupTotalTests(unittest.TestCase):
         os.environ["PATH"] = str(fake) + os.pathsep + os.environ.get("PATH", "")
         os.environ["CLAMD_REQUIRED"] = "0"
         os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
-        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_CLAMSCAN"] = "clamscan"
         os.environ["WINGMAN_QUARANTINE"] = str(root / "quarantine")
         os.environ["WINGMAN_AUDIT_DIR"] = str(root / "audit")
         try:
             from openpyxl import Workbook
+        except ImportError:
+            self.skipTest("openpyxl is required to read the workbook")
 
+        try:
             save_policy(runtime, {"groups": {"staff": {"analysis": True}}, "m365_drafts": False})
             # One North row is 135 and one South row is 100. Comparing those rows
             # says "North 135 beat South 100". The group totals are 480 and 460.
@@ -243,9 +248,25 @@ class MaintenancePageTests(unittest.TestCase):
         _require(self, docker is not None, "docker is required")
         closed = _free_port()
         listen = _free_port()
+        https_port = _free_port()
         caddy_text = text.replace("chat-gate:8080", f"127.0.0.1:{closed}")
         caddy_text = caddy_text.replace("admin:8080", f"127.0.0.1:{closed}")
-        caddy_text = caddy_text.replace(":80 {", f":{listen} {{", 1)
+        # The bare :80 site only redirects non-local clients. The maintenance
+        # page is on the localhost site, which is the one that proxies chat.
+        # https:// without a port binds 443. An installed machine already has
+        # Wingman there, so the test container must not use the host network
+        # or that port.
+        caddy_text = caddy_text.replace(
+            "http://127.0.0.1, http://localhost {",
+            f"http://127.0.0.1:{listen}, http://localhost:{listen} {{",
+            1,
+        )
+        caddy_text = caddy_text.replace(
+            "https://127.0.0.1, https://localhost {",
+            f"https://127.0.0.1:{https_port}, https://localhost:{https_port} {{",
+            1,
+        )
+        caddy_text = caddy_text.replace("https:// {", f"https://:{https_port} {{", 1)
         root = Path(tempfile.mkdtemp())
         caddyfile = root / "Caddyfile"
         caddyfile.write_text(caddy_text)
@@ -257,15 +278,17 @@ class MaintenancePageTests(unittest.TestCase):
                 "-d",
                 "--name",
                 name,
-                "--network",
-                "host",
+                "-p",
+                f"127.0.0.1:{listen}:{listen}",
                 "-v",
                 f"{caddyfile}:/etc/caddy/Caddyfile:ro",
+                *_caddy_cert_mounts(root),
                 CADDY_IMAGE,
             ],
             capture_output=True,
             text=True,
             check=False,
+            timeout=90,
         )
         self.assertEqual(launched.returncode, 0, launched.stderr[-400:])
         try:

@@ -38,14 +38,15 @@ from lib.skills import SkillError, create as create_skill
 from lib.skills import list_visible, submit as submit_skill, update as update_skill, use as use_skill, write_notice
 from lib.skillspector import audit_fields
 from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
-from lib.security.lockout import locked, note_failure, note_success
+from lib.security.lockout import internal_client, locked, note_failure, note_success
+from lib.security.gate_secret import load_secret, stamp
 from lib.security.ratelimit import RateWindow
 from lib.sessions import SessionBook, SessionError, client_ip, device_label
 
 DENIED_KNOWLEDGE = "You are not allowed to open this knowledge base."
 DENIED_FILE = "You are not allowed to open this file."
-NEED_CODE = "Sign-in needs an authenticator code."
-BAD_CODE = "That authenticator code is not valid."
+NEED_CODE = "That sign-in was not accepted."
+BAD_CODE = "That sign-in was not accepted."
 NEED_MFA = "Microsoft sign-in needs multi-factor authentication."
 NEED_SESSION = "Sign-in needs a second factor."
 PAUSED = "The directory could not be reached. Chat is paused until it answers. You stay signed in."
@@ -145,6 +146,119 @@ def _when(value) -> datetime | None:
     return parsed
 
 
+def _oauth_callback(target: str) -> bool:
+    """Only /oauth/<provider>/callback. A longer path must not match."""
+    parts = (target or "").split("/")
+    return len(parts) == 4 and parts[0] == "" and parts[1] == "oauth" and parts[2] and parts[3] == "callback"
+
+
+def _websocket_path(path: str) -> bool:
+    """Only the chat socket. Dot segments, encoded or not, are refused."""
+    from urllib.parse import unquote
+
+    raw = (path or "").split("?", 1)[0]
+    decoded = raw
+    for _ in range(3):
+        if ".." in decoded or "%2e" in decoded.lower():
+            return False
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if ".." in decoded:
+        return False
+    return decoded.startswith("/ws/socket.io")
+
+
+def _lock_key(email: str, client: str) -> str:
+    return f"{email.strip().lower()}|{client.strip() or 'unknown'}"
+
+
+def _setup_retry(headers: dict, client: str) -> bool:
+    if not internal_client(client):
+        return False
+    for key, value in headers.items():
+        if str(key).lower() == "x-wingman-setup" and str(value).strip() == "1":
+            return True
+    return False
+
+
+class _LiveStream:
+    """Upstream event stream. The caller writes each chunk as it arrives."""
+
+    def __init__(self, status: int, headers: list, response, connection) -> None:
+        self.status = status
+        self.headers = headers
+        self._response = response
+        self._connection = connection
+        self.on_close = None
+        self._closed = False
+
+    def read(self, size: int = 512) -> bytes:
+        # read() fills until the declared length or the socket closes, so the
+        # first token waits for the last. read1 returns bytes already here.
+        response = self._response
+        remaining = getattr(response, "length", None)
+        if remaining == 0:
+            return b""
+        fp = getattr(response, "fp", None)
+        if fp is None:
+            return b""
+        amount = size if remaining is None else min(size, remaining)
+        reader = getattr(fp, "read1", None) or fp.read
+        chunk = reader(amount)
+        if remaining is not None:
+            response.length = max(0, remaining - len(chunk))
+        return chunk
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._connection.close()
+        finally:
+            done = self.on_close
+            self.on_close = None
+            if done:
+                done()
+
+
+def _upstream_timeout() -> float:
+    """How long one call to webui-guard may sit before a 504.
+
+    The guard gives up a little sooner and names open-webui. Ingest's own
+    client stops at 120 seconds, so this one try stays inside that.
+    """
+    raw = os.environ.get("WINGMAN_UPSTREAM_TIMEOUT", "60")
+    try:
+        value = float(raw)
+    except ValueError:
+        return 60.0
+    if value <= 0:
+        return 60.0
+    return value
+
+
+def _call_budget(method: str, path: str) -> float:
+    """Knowledge create waits on an embedding call. Other calls keep the short budget.
+
+    The guard allows that route 100 seconds and then names open-webui. This
+    side waits 110, still inside ingest's 120 second client.
+    """
+    target = path.split("?", 1)[0].rstrip("/")
+    if method.upper() != "POST" or target != "/api/v1/knowledge/create":
+        return _upstream_timeout()
+    raw = os.environ.get("WINGMAN_KNOWLEDGE_TIMEOUT", "110")
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 110.0
+    if value <= 0:
+        value = 110.0
+    return min(value, 110.0)
+
+
 class Gate:
     def __init__(
         self,
@@ -172,11 +286,15 @@ class Gate:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.audit_dir = audit_dir
         self.transport = transport
+        self.gate_secret = load_secret(env_get("WINGMAN_GATE_SECRET_FILE", ""))
         self.refresher = None
         self.sessions_path = sessions_path or (membership_path.parent / "runtime" / "chat-sessions.json")
         self.lockouts = self.sessions_path.parent / "lockouts.json"
         self.lockdown_path = self.sessions_path.parent / "lockdown"
         self.rates = RateWindow()
+        self.upstream_attempts = 0
+        self.signin_rates = RateWindow(limit=10, window_seconds=900)
+        self._used_totp: set[str] = set()
         self.book = SessionBook(self.sessions_path)
         self.sessions: dict[str, str] = {}
 
@@ -184,6 +302,7 @@ class Gate:
         gate = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
             server_version = "WingmanChat"
 
             def log_message(self, fmt: str, *args) -> None:
@@ -202,12 +321,39 @@ class Gate:
                 self._go("DELETE")
 
             def _go(self, method: str) -> None:
-                if "websocket" in (self.headers.get("Upgrade") or "").lower():
+                upgrade = (self.headers.get("Upgrade") or "").strip()
+                target = self.path.split("?", 1)[0]
+                if upgrade:
+                    # Exact token only. "websocketx" and a knowledge URL must not
+                    # skip the access checks by looking a bit like a socket.
+                    if upgrade.lower() != "websocket" or not _websocket_path(target):
+                        message = b'{"detail":"This upgrade is not accepted."}'
+                        self.send_response(400)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(message)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(message)
+                        return
                     gate._relay_websocket(self)
                     return
-                length = int(self.headers.get("Content-Length") or 0)
+                raw_length = self.headers.get("Content-Length")
+                try:
+                    length = int(raw_length) if raw_length not in (None, "") else 0
+                except ValueError:
+                    length = -1
+                if length < 0:
+                    message = b'{"detail":"That content length is not accepted."}'
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(message)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(message)
+                    return
                 body = self.rfile.read(length) if length else b""
                 client = self.client_address[0] if isinstance(self.client_address, tuple) else ""
+                started = time.monotonic()
                 status, headers, raw = gate.serve(
                     method,
                     self.path,
@@ -215,14 +361,46 @@ class Gate:
                     body,
                     client,
                 )
+                if target.rstrip("/") == "/api/v1/knowledge/create":
+                    gate._note(f"{method} {target} -> {status} in {time.monotonic() - started:.1f}s")
+                elif target not in {"/health", "/healthz"}:
+                    gate._note(f"{method} {target} -> {status}")
                 self.send_response(status)
                 # Upstream responses are already decoded. Forwarding
                 # Transfer-Encoding: chunked makes the browser read the
                 # event stream as chunk sizes, so the model reply never appears.
+                # A live event stream is written as the bytes arrive, with no
+                # Content-Length, so the first token is not held for the last.
+                streaming = isinstance(raw, _LiveStream)
                 for key, value in headers:
                     if key.lower() in {"transfer-encoding", "content-length"}:
                         continue
                     self.send_header(key, value)
+                if streaming:
+                    self.send_header("Cache-Control", "no-cache, no-transform")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.close_connection = True
+                    try:
+                        import socket
+
+                        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    except OSError:
+                        pass
+                    self.end_headers()
+                    self.wfile.flush()
+                    try:
+                        while True:
+                            chunk = raw.read(512)
+                            if not chunk:
+                                break
+                            # wfile is buffered. sendall puts this token on
+                            # the socket before the next one is read.
+                            self.connection.sendall(chunk)
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                        self.close_connection = True
+                    finally:
+                        raw.close()
+                    return
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
@@ -295,6 +473,7 @@ class Gate:
         self._save_member(email, member)
 
     def serve(self, method: str, path: str, headers: dict, body: bytes, client: str = "") -> tuple[int, list[tuple[str, str]], bytes]:
+        client = client_ip(headers, client)
         target = path.split("?", 1)[0]
         if method == "GET" and target in _SKILL_PAGES:
             return self._skill_file(target)
@@ -318,7 +497,7 @@ class Gate:
             return self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."})
         if method == "POST" and target == "/api/v1/auths/signin":
             return self._signin(body, headers, client)
-        if target.startswith("/oauth/") and target.endswith("/callback"):
+        if _oauth_callback(target):
             return self._oauth(method, path, headers, body, client)
         if target in {"/health", "/healthz"}:
             return self._proxy(method, path, headers, body)
@@ -332,7 +511,7 @@ class Gate:
         if action == "end":
             self._note(f"refused {method} {target}: directory rejected the account")
             return self._end(DIRECTORY_END)
-        user = {"email": email, "groups": groups, "checked_at": self.clock().isoformat()}
+        user = {"email": email, "groups": groups, "checked_at": self._retrieval_clock(email, action)}
         if self._locked_down() and not self._break_glass(email):
             self._note(f"refused {method} {target}: lockdown")
             return self._json(403, {"detail": LOCKDOWN})
@@ -343,6 +522,14 @@ class Gate:
         if action == "pause" and (self._content_path(target) or self._upgrade(headers)):
             self._note(f"paused {method} {target}: directory unreachable")
             return self._pause()
+        if target.startswith("/api/wingman/memory") or target.startswith("/api/wingman/history"):
+            return self._memory_api(method, target, user, body)
+        if method in {"POST", "PUT", "PATCH", "DELETE"} and (
+            target.startswith("/api/v1/knowledge") or target.startswith("/api/v1/files")
+        ):
+            refused = self._refuse_mutation(method, target, user)
+            if refused:
+                return refused
         if method == "GET" and self._knowledge_id(target):
             return self._knowledge_get(target, user, method, path, headers, body)
         if method == "GET" and self._file_id(target):
@@ -350,9 +537,24 @@ class Gate:
         if method == "GET" and target.rstrip("/") == "/api/v1/knowledge":
             return self._knowledge_list(user, method, path, headers, body)
         outbound = body
+        ticket = {"id": ""}
         if method == "POST" and target in {"/api/chat/completions", "/api/v1/chat/completions"}:
-            outbound = self._chat_request(body, user)
-        status, response_headers, raw = self._proxy(method, path, headers, outbound, token=self._bearer(headers))
+            ticket = self._begin_model_turn()
+            if ticket.get("action") == "hold":
+                ticket = self._swap_board().await_turn(ticket)
+            if ticket.get("action") == "hold":
+                self._note("held chat: model drain")
+                return self._json(503, {"detail": ticket.get("message") or "The model is changing. Try again in a few seconds."})
+            outbound = self._chat_request(body, user, model=str(ticket.get("model") or ""))
+        try:
+            status, response_headers, raw = self._proxy(method, path, headers, outbound, token=self._bearer(headers))
+        except Exception:
+            self._end_model_turn(ticket)
+            raise
+        if isinstance(raw, _LiveStream):
+            raw.on_close = lambda: self._end_model_turn(ticket)
+            return status, response_headers, raw
+        self._end_model_turn(ticket)
         if status >= 400 or not raw:
             return status, response_headers, raw
         if not self._content_path(target):
@@ -454,7 +656,7 @@ class Gate:
         self._audit("dlp.warning", {"user": email, "labels": labels, "outcome": "warn"})
         return status, list(headers) + [("X-Wingman-DLP", ",".join(labels))], raw
 
-    def _chat_request(self, body: bytes, user: dict) -> bytes:
+    def _chat_request(self, body: bytes, user: dict, model: str = "") -> bytes:
         try:
             payload = json.loads(body.decode() or "{}")
         except json.JSONDecodeError:
@@ -462,7 +664,127 @@ class Gate:
         if not isinstance(payload, dict):
             return body
         filtered = filter_chat_body(payload, self._policy(), user, self._catalog(), self.clock())
+        if model:
+            filtered["model"] = model
+        note = self._memory_note(str(user.get("email") or ""))
+        messages = filtered.get("messages")
+        if note and isinstance(messages, list):
+            filtered["messages"] = [{"role": "system", "content": note}, *messages]
         return json.dumps(filtered).encode()
+
+    def _retrieval_clock(self, email: str, action: str) -> str:
+        """When the directory groups were actually confirmed.
+
+        A grace window extends the last known groups on purpose. Outside that
+        window, a recent failed attempt must not make a days-old check look fresh.
+        """
+        from lib.security.controls import membership_stale
+
+        member = self._member(email)
+        now = self.clock()
+        if action == "grace" or member.get("directory_state") == "grace":
+            if not self._grace_over(member, now, int(self.book.settings()["grace_minutes"])):
+                return now.isoformat()
+        if action == "refresh":
+            return now.isoformat()
+        succeeded = _when(member.get("succeeded_at"))
+        if succeeded is None:
+            return "1970-01-01T00:00:00+00:00"
+        if membership_stale(succeeded, now) and member.get("directory_state") not in {"ok", ""}:
+            return succeeded.isoformat()
+        if membership_stale(succeeded, now) and action == "keep":
+            # Refresh was skipped because a recent attempt exists, but the last
+            # success is older than the window. Retrieval has to see that age.
+            return succeeded.isoformat()
+        return succeeded.isoformat()
+
+    def _swap_board(self):
+        from lib.engine_swap import SwapBoard
+
+        return SwapBoard(self.sessions_path.parent / "engine-swap.json")
+
+    def _begin_model_turn(self) -> dict:
+        try:
+            return self._swap_board().start()
+        except OSError:
+            return {"action": "serve", "model": "", "id": "", "passthrough": True}
+
+    def _end_model_turn(self, ticket: dict) -> None:
+        ident = str((ticket or {}).get("id") or "")
+        if not ident:
+            return
+        try:
+            self._swap_board().finish(ident)
+        except OSError:
+            return
+
+    def _memory_store(self):
+        from lib.memory import MemoryStore
+
+        return MemoryStore(self.sessions_path.parent / "memory")
+
+    def _memory_note(self, email: str) -> str:
+        if not email:
+            return ""
+        try:
+            return self._memory_store().prompt_note(email)
+        except Exception:
+            return ""
+
+    def _memory_api(self, method: str, target: str, user: dict, body: bytes):
+        from lib.memory import MemoryError, MemoryStore
+
+        email = str(user.get("email") or "")
+        store = MemoryStore(self.sessions_path.parent / "memory")
+        try:
+            payload = json.loads(body.decode() or "{}") if body else {}
+        except json.JSONDecodeError:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        try:
+            if target.startswith("/api/wingman/memory"):
+                if method == "GET":
+                    return self._json(200, {"policy": store.policy(), "memory": store.record(email)})
+                if method == "POST":
+                    saved = store.save_record(
+                        email,
+                        text=payload.get("text") if "text" in payload else None,
+                        enabled=payload.get("enabled") if "enabled" in payload else None,
+                    )
+                    return self._json(200, {"memory": saved})
+            if target.startswith("/api/wingman/history"):
+                if method == "GET":
+                    chat_id = str(payload.get("id") or "")
+                    if chat_id:
+                        return self._json(200, {"chat": store.read_chat(email, chat_id)})
+                    return self._json(200, {"chats": store.list_chats(email)})
+                if method == "POST":
+                    saved = store.save_chat(email, str(payload.get("id") or ""), payload.get("messages") or [])
+                    return self._json(200, saved)
+        except MemoryError as exc:
+            return self._json(400, {"detail": str(exc)})
+        return self._json(404, {"detail": "That page is not part of Wingman."})
+
+    def _refuse_mutation(self, method: str, target: str, user: dict):
+        from lib.retrieval import keep_item
+
+        ident = self._knowledge_id(target) or self._file_id(target)
+        if self._break_glass(str(user.get("email") or "")):
+            return None
+        if ident:
+            kind = "collection" if "/api/v1/knowledge/" in target else "file"
+            probe = {"id": ident, "type": kind}
+            if not keep_item(probe, self._policy(), user, self._catalog(), self.clock()):
+                self._note(f"refused {method} {target}")
+                detail = DENIED_KNOWLEDGE if kind == "collection" else DENIED_FILE
+                return self._json(403, {"detail": detail})
+            return None
+        bare = target.split("?", 1)[0].rstrip("/")
+        if bare in {"/api/v1/knowledge", "/api/v1/knowledge/create"}:
+            self._note(f"refused {method} {target}: knowledge create")
+            return self._json(403, {"detail": "Knowledge bases are created by an administrator."})
+        return None
 
     def _signin(self, body: bytes, headers: dict, client: str):
         try:
@@ -473,7 +795,17 @@ class Gate:
             return self._json(400, {"detail": "Sign-in needs an email and a password."})
         email = str(payload.get("email") or "").strip()
         code = str(payload.get("totp") or "").strip()
-        if email and locked(self.lockouts, email, self.clock()):
+        # The installer signs in from this host, often several times while a step
+        # is retried. Those attempts must not lock the break-glass admin.
+        # A lock on the email alone lets anyone who can guess the address
+        # freeze that person out. Count this address together with the email.
+        # The installer sends X-Wingman-Setup from localhost and is not counted.
+        setup_retry = _setup_retry(headers, client)
+        lock = _lock_key(email, client)
+        if client and not setup_retry and not self.signin_rates.allow(client, self.clock()):
+            self._note("refused sign-in: too many attempts from this address")
+            return self._json(429, {"detail": "Too many sign-in attempts from this address. Wait and try again."})
+        if email and not setup_retry and locked(self.lockouts, lock, self.clock()):
             self._note("refused sign-in: account locked")
             return self._json(429, {"detail": LOCKED_ACCOUNT})
         if email and self._locked_down() and not self._break_glass(email):
@@ -481,22 +813,23 @@ class Gate:
             return self._json(403, {"detail": LOCKDOWN})
         if not email or not code:
             self._note("refused sign-in: authenticator code missing")
-            return self._json(401, {"detail": NEED_CODE})
+            return self._json(401, {"detail": BAD_CODE})
         secret = totp_secret(self.secrets_dir, email, self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", ""))
-        if not secret or not self._code_ok(secret, code):
-            if email:
-                note_failure(self.lockouts, email, self.clock())
+        if not secret or not self._code_ok(secret, email, code):
+            if email and not setup_retry:
+                note_failure(self.lockouts, lock, self.clock())
             self._note("refused sign-in: authenticator code rejected")
-            return self._json(401, {"detail": BAD_CODE if secret else NEED_CODE})
+            return self._json(401, {"detail": BAD_CODE})
         if self.book.disabled(email):
             self._note("refused sign-in: account disabled by an administrator")
             return self._end(DISABLED_ACCOUNT)
         forward = {key: value for key, value in payload.items() if key != "totp"}
         status, _headers, raw = self._proxy("POST", "/api/v1/auths/signin", {}, json.dumps(forward).encode())
         if status != 200:
-            note_failure(self.lockouts, email, self.clock())
+            if not setup_retry:
+                note_failure(self.lockouts, lock, self.clock())
             self._note("refused sign-in: directory rejected the password")
-            return status, [("Content-Type", "application/json")], raw
+            return self._json(401, {"detail": BAD_CODE})
         try:
             parsed = json.loads(raw.decode() or "{}")
         except json.JSONDecodeError:
@@ -504,7 +837,7 @@ class Gate:
         token = str(parsed.get("token") or "")
         if not token:
             return self._json(502, {"detail": "Sign-in did not finish."})
-        note_success(self.lockouts, email)
+        note_success(self.lockouts, lock, self.clock())
         try:
             self._remember(token, email, headers, client)
         except Exception as exc:
@@ -518,21 +851,34 @@ class Gate:
         self._note("accepted sign-in")
         # The browser session is this cookie. Returning only the JSON token leaves
         # Open WebUI on the splash: later calls have no session and come back 401.
-        cookie = f"token={token}; Path=/; HttpOnly; SameSite=Lax"
+        cookie = f"token={token}; Path=/{self._cookie_flags(headers)}"
         response_headers = [("Content-Type", "application/json"), ("Set-Cookie", cookie)]
         for key, value in _headers:
             if key.lower() == "set-cookie" and not value.lower().startswith("token="):
                 response_headers.append((key, value))
         return 200, response_headers, raw
 
-    def _code_ok(self, secret: str, code: str) -> bool:
+    def _code_ok(self, secret: str, email: str, code: str) -> bool:
         import hmac
 
         moment = int(self.clock().timestamp())
         for offset in (0, -30, 30):
-            if hmac.compare_digest(code, totp_code(secret, moment + offset)):
-                return True
+            if not hmac.compare_digest(code, totp_code(secret, moment + offset)):
+                continue
+            step = (moment + offset) // 30
+            mark = f"{email.strip().lower()}:{step}"
+            if mark in self._used_totp:
+                return False
+            self._used_totp.add(mark)
+            if len(self._used_totp) > 256:
+                self._used_totp = set(list(self._used_totp)[-128:])
+            return True
         return False
+
+    def _cookie_flags(self, headers: dict) -> str:
+        proto = self._header(headers, "x-forwarded-proto").split(",")[0].strip().lower()
+        secure = "; Secure" if proto == "https" else ""
+        return f"; HttpOnly; SameSite=Lax{secure}"
 
     def _oauth(self, method, path, headers, body, client: str = ""):
         status, response_headers, raw = self._proxy(method, path, headers, body)
@@ -559,7 +905,7 @@ class Gate:
             self._touch(email)
         kept = [("Content-Type", "application/json")]
         if token_cookie and sso_mfa_ok(claims):
-            kept.append(("Set-Cookie", f"token={token_cookie}; Path=/; HttpOnly"))
+            kept.append(("Set-Cookie", f"token={token_cookie}; Path=/{self._cookie_flags(headers)}"))
         return status, kept, raw
 
     def _remember(self, token: str, email: str, headers: dict, client: str) -> None:
@@ -928,29 +1274,44 @@ class Gate:
         import socket
 
         headers = {key: value for key, value in handler.headers.items()}
-        client = handler.client_address[0] if isinstance(handler.client_address, tuple) else ""
+        peer = handler.client_address[0] if isinstance(handler.client_address, tuple) else ""
+        client = client_ip(headers, peer)
         if client and not self.rates.allow(client, self.clock()):
             self._note("refused: rate limit")
             self._write_handler(handler, *self._json(429, {"detail": "Too many requests from this address. Wait a minute and try again."}))
             return
-        _email, failure = self._authenticate(headers, touch=False)
+        email, failure = self._authenticate(headers, touch=False)
         if failure:
             self._write_handler(handler, *failure)
             return
+        action, _groups = self._directory(email, headers)
+        if action == "end":
+            self._write_handler(handler, *self._end(DIRECTORY_END))
+            return
+        if self._locked_down() and not self._break_glass(email):
+            self._write_handler(handler, *self._json(403, {"detail": LOCKDOWN}))
+            return
+        if action == "pause":
+            self._write_handler(handler, *self._pause())
+            return
         parts = urlsplit(self.upstream)
+        self.upstream_attempts += 1
         try:
             upstream = socket.create_connection((parts.hostname, parts.port or 80), timeout=30)
         except OSError:
-            self._write_handler(handler, *self._json(502, {"detail": "The chat service did not answer."}))
+            self._write_handler(handler, *self._json(502, {"detail": "webui-guard did not answer"}))
             return
         lines = [f"GET {handler.path} HTTP/1.1", f"Host: {parts.hostname}:{parts.port or 80}"]
         for key, value in headers.items():
-            if key.lower() in {"host", "content-length"} or "\r" in value or "\n" in value:
+            if key.lower() in {"host", "content-length", "upgrade", "x-wingman-gate"} or "\r" in value or "\n" in value:
                 continue
             lines.append(f"{key}: {value}")
+        lines.append("Upgrade: websocket")
         token = self._bearer(headers)
         if token and not any(key.lower() == "authorization" for key in headers):
             lines.append(f"Authorization: Bearer {token}")
+        if self.gate_secret:
+            lines.append(f"X-Wingman-Gate: {self.gate_secret}")
         try:
             upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
             data = b""
@@ -974,8 +1335,8 @@ class Gate:
                 return
             left = handler.connection
             right = upstream
-            left.settimeout(None)
-            right.settimeout(None)
+            left.settimeout(60)
+            right.settimeout(60)
             pair = [left, right]
             while True:
                 # A chat socket stays open for the whole visit. Re-read the
@@ -1020,6 +1381,7 @@ class Gate:
         handler.wfile.write(raw)
 
     def _proxy(self, method: str, path: str, headers: dict, body: bytes, token: str = ""):
+        self.upstream_attempts += 1
         parts = urlsplit(self.upstream)
         outbound = {}
         for key, value in headers.items():
@@ -1028,31 +1390,52 @@ class Gate:
         session = token or self._bearer(headers)
         if session and not any(key.lower() == "authorization" for key in outbound):
             outbound["Authorization"] = f"Bearer {session}"
+        outbound = stamp(outbound, self.gate_secret)
         if body and "Content-Type" not in outbound and "content-type" not in {key.lower() for key in outbound}:
             outbound["Content-Type"] = "application/json"
         target = path.split("?", 1)[0]
         retry_status = method == "GET" or target in {"/api/chat/completions", "/api/v1/chat/completions"}
-        # The first chat after the assistant has been idle often dies on the
-        # opening connection. Try again before telling the browser it failed.
-        for attempt in range(3):
-            connection = HTTPConnection(parts.hostname, parts.port or 80, timeout=60)
+        # Ingest gives up at 120s. Three 60s tries never answer it. One refused
+        # connection is retried. A silent upstream returns immediately.
+        budget = _call_budget(method, path)
+        name = parts.hostname or "webui-guard"
+        refused = json.dumps({"detail": f"{name} did not answer"}).encode()
+        for attempt in range(2):
+            connection = HTTPConnection(parts.hostname, parts.port or 80, timeout=budget)
+            live = None
             try:
                 connection.request(method, path, body=body or None, headers=outbound)
                 response = connection.getresponse()
+                content_type = (response.getheader("Content-Type") or "").lower()
+                if "text/event-stream" in content_type:
+                    try:
+                        connection.sock.settimeout(300)
+                    except (OSError, AttributeError):
+                        pass
+                    response_headers = [(key, value) for key, value in response.getheaders()]
+                    live = _LiveStream(response.status, response_headers, response, connection)
+                    return response.status, response_headers, live
                 raw = response.read()
                 response_headers = [(key, value) for key, value in response.getheaders()]
-                if response.status in {502, 503, 504} and retry_status and attempt < 2:
+                if response.status in {502, 503} and retry_status and attempt < 1:
                     time.sleep(0.05 * (attempt + 1))
                     continue
                 return response.status, response_headers, raw
+            except TimeoutError:
+                self._note(f"upstream timeout {method} {path}: {name}")
+                return 504, [("Content-Type", "application/json")], refused
             except OSError:
-                if attempt < 2:
+                if live is not None:
+                    live.close()
+                if attempt < 1 and live is None:
                     time.sleep(0.05 * (attempt + 1))
                     continue
-                return 502, [("Content-Type", "application/json")], json.dumps({"detail": "The chat service did not answer."}).encode()
+                self._note(f"upstream error {method} {path}: {name}")
+                return 502, [("Content-Type", "application/json")], refused
             finally:
-                connection.close()
-        return 502, [("Content-Type", "application/json")], json.dumps({"detail": "The chat service did not answer."}).encode()
+                if live is None:
+                    connection.close()
+        return 502, [("Content-Type", "application/json")], refused
 
     def _json(self, status: int, payload: dict):
         return status, [("Content-Type", "application/json")], json.dumps(payload).encode()

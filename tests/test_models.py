@@ -187,6 +187,8 @@ class RankTests(unittest.TestCase):
         self.assertFalse(grade("json", {"message": {"content": "not json"}})[0])
         self.assertTrue(grade("doc", {"message": {"content": "# Weekly report\n\nStaffing is steady."}})[0])
         self.assertTrue(grade("rag", {"message": {"content": "The code is STAFF-CANARY-9421.\nSource: office-notes"}})[0])
+        self.assertTrue(grade("rag", {"message": {"content": "", "thinking": "STAFF-CANARY-9421\nSource: office-notes"}})[0])
+        self.assertFalse(probe_body("rag", "qwen2.5:0.5b", "ollama")["think"])
         self.assertFalse(grade("rag", {"message": {"content": "I do not know."}})[0])
 
         def chat(kind):

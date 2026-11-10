@@ -19,14 +19,48 @@ from lib.guide import render_index, render_topic
 from lib.models import engine_status_lines, format_report, mapped_model_id, rank, try_refresh
 from lib.models import detect_hardware
 from lib.render_env import parse_env
-from lib.webui import WebUI
+from lib.webui import WebUI, join_default_chat_group
+
+
+class _SplitTty:
+    """Read and write ends of a terminal. Python 3.14 refuses r+ on /dev/tty."""
+
+    def __init__(self, reader, writer):
+        self._reader = reader
+        self._writer = writer
+
+    def read(self, size: int = -1) -> str:
+        return self._reader.read(size)
+
+    def readline(self) -> str:
+        return self._reader.readline()
+
+    def write(self, text: str) -> int:
+        return self._writer.write(text)
+
+    def flush(self) -> None:
+        self._writer.flush()
+
+    def fileno(self) -> int:
+        return self._reader.fileno()
+
+    def isatty(self) -> bool:
+        return True
 
 
 def _tty():
     try:
-        return open("/dev/tty", "r+", encoding="utf-8")
-    except OSError:
+        reader = open("/dev/tty", "r", encoding="utf-8", errors="replace")
+        writer = open("/dev/tty", "w", encoding="utf-8", errors="replace")
+        return _SplitTty(reader, writer)
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            return _SplitTty(sys.stdin, sys.stdout)
+    except (OSError, ValueError, AttributeError):
         return None
+    return None
 
 
 def _ask(tty, prompt: str, default: str = "", secret: bool = False) -> str:
@@ -105,8 +139,10 @@ def cmd_install(args) -> None:
         raise SystemExit("Run as root: sudo wingman install")
     if args.config:
         raw = json.loads(Path(args.config).read_text())
-    else:
+    elif getattr(args, "classic", False):
         raw = prompt_answers()
+    else:
+        raw = _run_tui()
     if getattr(args, "pull_only", False):
         raw["pull_only"] = True
     if getattr(args, "reset_volumes", False):
@@ -123,6 +159,9 @@ def cmd_install(args) -> None:
     if result.get("pull_only"):
         print(result["message"])
         return
+    from lib.memory import apply_answers
+
+    apply_answers(setup.STATE / "runtime" / "memory", raw)
     print(f"\nOpen {result['url']}")
     print(f"Break-glass admin: {result['admin_email']}")
     print(f"Password file (not printed): {result['credentials_file']}")
@@ -149,6 +188,9 @@ def _compose(*args: str) -> None:
     gpu = setup.STATE / "gpu.yml"
     if gpu.exists():
         command.extend(["-f", str(gpu)])
+    memory = setup.STATE / "memory-mount.yml"
+    if memory.exists():
+        command.extend(["-f", str(memory)])
     values = parse_env(env.read_text())
     for name in setup.profiles_for(values):
         command.extend(["--profile", name])
@@ -328,8 +370,13 @@ def cmd_add_user(args) -> None:
         "/api/v1/auths/add",
         {"name": args.name or args.email.split("@")[0], "email": args.email, "password": password, "role": "user"},
     )
+    group = join_default_chat_group(client, env, args.email)
     print(f"Created {args.email}")
     print(f"One-time password (shown once): {password}")
+    if group:
+        print(f"Placed in {group}, which can use the default chat model. An admin can remove them from that group.")
+    else:
+        print("No default chat group is configured, so this person will not see a model until an admin adds them to one.")
 
 
 def cmd_group(args) -> None:
@@ -428,9 +475,52 @@ def _load_answers() -> dict:
     return json.loads(path.read_text())
 
 
+def _run_tui() -> dict:
+    from lib.models import detect_hardware
+    from lib.tui import RawTerminalError, build_installer, run_installer
+
+    tty = _tty()
+    if tty is None:
+        raise SystemExit("No terminal is available. Re-run with --config answers.json")
+    existing = {}
+    saved = setup.STATE / "answers.json"
+    if saved.is_file():
+        try:
+            existing = json.loads(saved.read_text())
+        except json.JSONDecodeError:
+            existing = {}
+    installer = build_installer(detect_hardware(), existing=existing if isinstance(existing, dict) else {})
+    print("Wingman setup. One question at a time. Up and down choose. Left goes back. Right goes on.")
+    try:
+        return run_installer(installer, input_stream=tty, output_stream=tty)
+    except RawTerminalError:
+        tty.write("\r\nThe full-screen setup needs the terminal in the foreground. Continuing with one question at a time.\r\n")
+        tty.flush()
+        return prompt_answers()
+
+
+def cmd_tui(_args) -> None:
+    _require_root("tui")
+    raw = _run_tui()
+    from lib.progress import InstallLog
+
+    tracker = InstallLog(path=setup.STATE / "install.log", echo=print, tty=sys.stderr)
+    try:
+        result = setup.apply(raw, tracker)
+    except Exception:
+        raise SystemExit(1) from None
+    finally:
+        tracker.close()
+    from lib.memory import apply_answers
+
+    apply_answers(setup.STATE / "runtime" / "memory", raw)
+    print(f"\nOpen {result['url']}")
+
+
 def cmd_engine_set(args) -> None:
     _require_root("engine set")
     answers = _load_answers()
+    previous = str(answers.get("engine") or "ollama")
     answers["engine"] = args.name
     if answers.get("model"):
         mapped = mapped_model_id(answers["model"], args.name)
@@ -439,7 +529,18 @@ def cmd_engine_set(args) -> None:
         else:
             answers.pop("model", None)
             print(f"{args.name} has no build of the current model. Wingman will pick one that fits.")
+    from lib.engine_swap import SwapBoard, engine_steps
+
+    board = SwapBoard(setup.STATE / "runtime" / "engine-swap.json")
+    model = str(answers.get("model") or "")
+    if model:
+        status = board.request(model=model, engine=args.name)
+        print(f"Model swap: {status['phase']}. In flight on the previous model: {status['inflight']}.")
+    for step in engine_steps(previous, args.name):
+        print(step)
     # apply() runs compose up -d. It does not delete volumes.
+    # In-flight replies were counted above. New turns already target the new model
+    # once the drain reaches zero. apply restarts containers after that record is written.
     result = setup.apply(answers)
     print(f"Engine is {args.name}. Open {result['url']}")
 
@@ -472,6 +573,17 @@ def cmd_models_install(args) -> None:
 
     if find_candidate(args.name) is None:
         raise SystemExit(f"{args.name} is not in the Wingman catalog.")
+    from lib.models import plan_model_fetch
+
+    engine = getattr(args, "engine", None) or "ollama"
+    try:
+        plan = plan_model_fetch(args.name, engine, four_bit=True, preference="awq")
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if engine == "vllm":
+        print("Pinned vLLM download (stays on this server): " + " ".join(plan))
+        print("The weights are fetched when the vLLM service starts. Nothing is pushed off this machine.")
+        return
     subprocess.run(
         [
             "docker",
@@ -760,6 +872,11 @@ def cmd_uninstall(args) -> None:
         raise SystemExit("Refusing to uninstall without --yes")
     from lib.units import stop_command
 
+    subprocess.run(
+        ["bash", str(setup.ROOT / "scripts" / "egress.sh")],
+        env={**os.environ, "WINGMAN_EGRESS_ROLLBACK": "1"},
+        check=False,
+    )
     subprocess.run(stop_command(), check=False)
     subprocess.run(["systemctl", "daemon-reload"], check=False)
     try:
@@ -795,7 +912,9 @@ def main() -> None:
         action="store_true",
         help="Delete leftover localdesk_* and wingman_* Docker volumes and start with an empty database.",
     )
+    install.add_argument("--classic", action="store_true", help="Line-by-line questions instead of the arrow-key installer")
     install.set_defaults(func=cmd_install)
+    sub.add_parser("tui").set_defaults(func=cmd_tui)
     mfa = sub.add_parser("mfa")
     mfa_sub = mfa.add_subparsers(dest="mfa_command", required=True)
     enroll = mfa_sub.add_parser("enroll")

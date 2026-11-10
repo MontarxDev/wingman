@@ -15,12 +15,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.compat import env_get
 
-from lib.access import grants_for_groups
+from lib.access import access_model_ids, grants_for_groups
 from lib.render_env import format_env, parse_env
 from lib.webui import WebUI, WebUIError
 
 
 def sign_in(client: WebUI) -> None:
+    # A previous failed install can leave the break-glass admin locked. This
+    # step is the installer itself, so clear that lock before trying again.
+    from lib.security.lockout import note_success
+
+    note_success(Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman")) / "runtime" / "lockouts.json", client.email)
     last = None
     for attempt in range(30):
         try:
@@ -81,19 +86,195 @@ def rewrite_tool_grants(env: dict, by_name: dict[str, str]) -> bool:
     return changed
 
 
-def restart_webui(env_path: Path) -> None:
+def state_directory(env: dict) -> Path:
+    """Directory Compose interpolates. The process environment is only a fallback."""
+    raw = str(env.get("WINGMAN_STATE_DIR") or env_get("WINGMAN_STATE_DIR", "/etc/wingman")).strip()
+    return Path(raw or "/etc/wingman")
+
+
+def host_ids_from_maps(uid_map: str, gid_map: str) -> tuple[int, int]:
+    """Host ids for uid 0 and gid 0 inside the container. 0 means no remap."""
+
+    def mapped(text: str) -> int:
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == "0":
+                return int(parts[1])
+        return 0
+
+    return mapped(uid_map), mapped(gid_map)
+
+
+def _compose_command(env_path: Path, *args: str) -> tuple[list[str], Path]:
+    """Same project the installer started, including profiles and override files."""
     root = Path(env_get("WINGMAN_ROOT", "/opt/wingman"))
-    compose = root / "compose" / "docker-compose.yml"
-    command = ["docker", "compose", "--env-file", str(env_path), "-f", str(compose), "up", "-d", "open-webui"]
-    subprocess.run(command, check=True, cwd=root / "compose")
+    env = parse_env(env_path.read_text()) if env_path.is_file() else {}
+    state = state_directory(env)
+    command = ["docker", "compose", "--env-file", str(env_path), "-f", str(root / "compose" / "docker-compose.yml")]
+    for name in ("gpu.yml", "memory-mount.yml", "model-direct.yml"):
+        extra = state / name
+        if extra.is_file():
+            command.extend(["-f", str(extra)])
+    if str(env.get("MS365_DRAFTS", "")).lower() == "true":
+        command.extend(["-f", str(root / "compose" / "ms365-drafts.yml")])
+    from lib.setup import profiles_for
+
+    for name in profiles_for(env):
+        command.extend(["--profile", name])
+    command.extend(args)
+    return command, root / "compose"
+
+
+def _compose(env_path: Path, *args: str) -> None:
+    command, cwd = _compose_command(env_path, *args)
+    subprocess.run(command, check=True, cwd=cwd)
+
+
+def _compose_text(env_path: Path, *args: str) -> str:
+    command, cwd = _compose_command(env_path, *args)
+    completed = subprocess.run(command, cwd=cwd, text=True, capture_output=True, check=False)
+    if completed.returncode != 0:
+        raise RuntimeError((completed.stderr or completed.stdout or "compose failed").strip())
+    return completed.stdout
+
+
+def restart_webui(env_path: Path) -> None:
+    _compose(env_path, "up", "-d", "--wait", "open-webui")
+
+
+def running_ingest_host_ids(env_path: Path) -> tuple[int, int]:
+    """Host uid/gid that the ingest process calls 0. cap_drop removes DAC override."""
+    try:
+        container = _compose_text(env_path, "ps", "-q", "ingest").strip().splitlines()
+    except (OSError, RuntimeError):
+        return 0, 0
+    if not container or not container[0]:
+        return 0, 0
+    inspect = subprocess.run(
+        ["docker", "inspect", "-f", "{{.State.Pid}}", container[0]],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if inspect.returncode != 0:
+        return 0, 0
+    pid = inspect.stdout.strip()
+    if not pid or pid == "0":
+        return 0, 0
+    try:
+        uid_map = Path(f"/proc/{pid}/uid_map").read_text()
+        gid_map = Path(f"/proc/{pid}/gid_map").read_text()
+    except OSError:
+        return 0, 0
+    return host_ids_from_maps(uid_map, gid_map)
+
+
+def give_token_to_ingest(path: Path, uid: int, gid: int) -> None:
+    """0600 owned by the container's root. Other host users still cannot read it."""
+    os.chown(path.parent, uid, gid)
+    os.chown(path, uid, gid)
+    os.chmod(path.parent, 0o700)
+    os.chmod(path, 0o600)
+
+
+def restart_ingest(env_path: Path) -> None:
+    """Recreate the watcher so it starts with the token file already in place."""
+    _compose(env_path, "up", "-d", "--force-recreate", "--no-deps", "ingest")
+
+
+def service_token_after_restart(before: str, after: str, *, restarted: bool) -> str:
+    """Keep a token only if it was minted after the last WebUI restart."""
+    if restarted and (not after or after == before):
+        raise RuntimeError("The service token was minted before WebUI restarted.")
+    chosen = after if restarted else before
+    if not chosen:
+        raise RuntimeError("The service token was empty.")
+    return chosen
+
+
+def wait_for_new_authenticator_step() -> None:
+    """The gate rejects a second sign-in that reuses the current 30s code."""
+    now = time.time()
+    time.sleep(max(0.0, ((int(now) // 30) + 1) * 30 + 1 - now))
+
+
+def write_token_file(path: Path, token: str) -> None:
+    """Publish the service token as mode 0600. The admin password is not written."""
+    if not token or any(char in token for char in "\r\n"):
+        raise RuntimeError("The service token was empty.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    temporary = path.with_name("." + path.name + ".tmp")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    fd = -1
+    try:
+        try:
+            fd = os.open(temporary, flags, 0o600)
+        except FileExistsError:
+            os.unlink(temporary)
+            fd = os.open(temporary, flags, 0o600)
+        os.fchmod(fd, 0o600)
+        os.write(fd, (token + "\n").encode())
+        os.fsync(fd)
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+            fd = -1
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def verify_service_token(base: str, token: str) -> None:
+    """One authenticated call. Fail the install if this token cannot be used."""
+    if not token:
+        raise RuntimeError("The service token was empty.")
+    request = urllib.request.Request(
+        base.rstrip("/") + "/api/v1/auths/",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            raw = response.read().decode()
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"The service token was rejected by the chat service ({exc.code}).") from None
+    except (OSError, TimeoutError) as exc:
+        raise RuntimeError(f"The service token could not be checked: {exc}") from None
+    if status != 200:
+        raise RuntimeError(f"The service token was rejected by the chat service ({status}).")
+    try:
+        payload = json.loads(raw or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("The service token check did not return an account.") from exc
+    if not isinstance(payload, dict) or not (payload.get("id") or payload.get("email")):
+        raise RuntimeError("The service token check did not return an account.")
 
 
 def main() -> None:
     env_path = Path(env_get("WINGMAN_ENV", "/etc/wingman/env"))
     env = parse_env(env_path.read_text())
     base = env_get("WINGMAN_WEBUI", "http://127.0.0.1")
-    client = WebUI(base, env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    client = WebUI(
+        base,
+        env["WEBUI_ADMIN_EMAIL"],
+        env["WEBUI_ADMIN_PASSWORD"],
+        headers={"X-Wingman-Setup": "1"},
+    )
     sign_in(client)
+    minted_before_restart = client.token
     if "WINGMAN_MODEL_GROUPS" in env:
         raw_groups = env.get("WINGMAN_MODEL_GROUPS", "")
     else:
@@ -110,10 +291,7 @@ def main() -> None:
         )
         by_name[name] = created["id"]
     grants = grants_for_groups([by_name[name] for name in wanted])
-    targets = model_ids(base, client.token)
-    preferred = env.get("WINGMAN_MODEL", "")
-    if preferred and preferred not in targets and f"{preferred}:latest" not in targets:
-        targets.append(preferred)
+    targets = access_model_ids(model_ids(base, client.token), env.get("WINGMAN_MODEL", ""))
     for model_id in targets:
         client.request(
             "POST",
@@ -123,11 +301,26 @@ def main() -> None:
         print(f"model {model_id}: {len(wanted)} group(s)")
     if not wanted:
         print("models are admin-only (no group grants)")
+    restarted = False
     if rewrite_tool_grants(env, by_name):
         env_path.write_text(format_env(env))
         env_path.chmod(0o600)
         restart_webui(env_path)
+        restarted = True
         print(f"tool access: {len(tool_names)} group(s)")
+    if restarted:
+        # The restart drops the JWT minted above. Sign in again, then store that token.
+        client.token = ""
+        wait_for_new_authenticator_step()
+        sign_in(client)
+    token = service_token_after_restart(minted_before_restart, client.token, restarted=restarted)
+    token_path = state_directory(env) / "ingest" / "webui-token"
+    write_token_file(token_path, token)
+    uid, gid = running_ingest_host_ids(env_path)
+    give_token_to_ingest(token_path, uid, gid)
+    verify_service_token(base, token)
+    print(f"ingest token: state={state_directory(env)} path={token_path} owner={uid}:{gid}")
+    restart_ingest(env_path)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -263,15 +264,30 @@ def _run(
         process.stdin.write(input_text)
         process.stdin.close()
     assert process.stdout is not None
+    kept: list[str] = []
     for line in process.stdout:
         raw = line.rstrip("\n")
         if hasattr(log, "feed"):
             log.feed(raw)
         elif not hide_progress_line(raw):
             log(raw)
+        stripped = raw.strip()
+        if stripped and not hide_progress_line(raw):
+            kept.append(stripped)
+            del kept[:-20]
+            # install.log does not reach the setup journal. Embed-warm lines do.
+            if "embed warm" in stripped.lower():
+                print(stripped, file=sys.stderr, flush=True)
+    process.stdout.close()
     code = process.wait()
     if code != 0 and check:
-        raise RuntimeError(f"Command failed ({code}): {' '.join(command[:4])}")
+        shown = " ".join(command)
+        if len(shown) > 240:
+            shown = shown[:240] + "..."
+        message = f"Command failed ({code}): {shown}"
+        if kept:
+            message = message + "\n" + "\n".join(kept[-20:])
+        raise RuntimeError(message)
     return code
 
 
@@ -317,6 +333,8 @@ def ensure_postgres_tls(folder: Path) -> None:
     cert = folder / "server.crt"
     key = folder / "server.key"
     if cert.is_file() and key.is_file() and cert.stat().st_size > 0 and key.stat().st_size > 0:
+        os.chmod(cert, 0o644)
+        os.chmod(key, 0o600)
         return
     if shutil.which("openssl") is None:
         raise RuntimeError("openssl is required to create the database certificate.")
@@ -343,7 +361,7 @@ def ensure_postgres_tls(folder: Path) -> None:
         capture_output=True,
     )
     os.chmod(cert, 0o644)
-    os.chmod(key, 0o640)
+    os.chmod(key, 0o600)
 
 
 def profiles_for(env: dict) -> list[str]:
@@ -438,6 +456,32 @@ def code_runner_health(compose_text: str | None = None) -> str:
     )
 
 
+MODEL_DIRECT = """services:
+  ollama:
+    environment:
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+  vllm:
+    environment:
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+"""
+
+
+def write_model_proxy_file(state: Path, use_proxy: bool) -> None:
+    """Drop the model proxy env when this run is not starting the proxy."""
+    path = state / "model-direct.yml"
+    if use_proxy:
+        path.unlink(missing_ok=True)
+        return
+    path.write_text(MODEL_DIRECT)
+    path.chmod(0o644)
+
+
 def _compose(
     env: dict,
     log,
@@ -452,6 +496,14 @@ def _compose(
     gpu = STATE / "gpu.yml"
     if gpu.exists():
         command.extend(["-f", str(gpu)])
+    memory = STATE / "memory-mount.yml"
+    if memory.exists():
+        command.extend(["-f", str(memory)])
+    # Present only when this run did not start the egress proxy. Ollama and
+    # vLLM otherwise keep calling 172.30.80.1:15080 and the pull is refused.
+    direct = STATE / "model-direct.yml"
+    if direct.exists():
+        command.extend(["-f", str(direct)])
     if str(env.get("MS365_DRAFTS", "")).lower() == "true":
         command.extend(["-f", str(ROOT / "compose" / "ms365-drafts.yml")])
     for extra in extra_files:
@@ -486,6 +538,27 @@ def _write_gpu_override(info: dict, versions: dict | None = None) -> None:
         )
     elif path.exists():
         path.unlink()
+
+
+def write_memory_mount(storage_root: str) -> None:
+    """Bind the NAS path into the chat gate at the same path the policy names.
+
+    The chat gate root filesystem is read-only. Without this mount a personal
+    note written to the share fails with errno 30.
+    """
+    path = STATE / "memory-mount.yml"
+    root = (storage_root or "").strip()
+    if not root:
+        path.unlink(missing_ok=True)
+        return
+    if "\n" in root or '"' in root:
+        raise ValueError("The storage path cannot contain quotes or newlines.")
+    path.write_text(
+        "services:\n"
+        "  chat-gate:\n"
+        "    volumes:\n"
+        f'      - "{root}:{root}"\n'
+    )
 
 
 # Rounded planning figures, not registry byte counts. A real pull can differ.
@@ -676,8 +749,60 @@ def install_skillspector(answers: dict, log, run=None) -> bool:
         log("SkillSpector download skipped for this run.")
         return False
     script = ROOT / "scripts" / "install_skillspector.sh"
-    (run or _run)(["bash", str(script)], log)
+    if run is None:
+        from lib.skillspector import stage_locked_wheelhouse
+
+        house = stage_locked_wheelhouse()
+        env = os.environ.copy()
+        env["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(house)
+        _run(["bash", str(script)], log, env=env)
+    else:
+        run(["bash", str(script)], log)
     return True
+
+
+def _previous_install(state: Path) -> bool:
+    """True when an earlier install already wrote its settings."""
+    return (state / "env").is_file() or (state / "answers.json").is_file()
+
+
+def snapshot_previous_egress() -> None:
+    """Save EGRESS and PUBLISH before this run replaces them.
+
+    egress.sh takes its own snapshot later. The held file tells that call to
+    keep this copy, which is the rules the running install is using.
+    """
+    script = ROOT / "scripts" / "egress.sh"
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail\n'
+            'source "$1"\n'
+            'snapshot_wingman_egress\n'
+            'dir="${WINGMAN_EGRESS_SNAPSHOT_DIR:-/run/wingman-egress-snapshot}"\n'
+            'touch "${dir}/held"\n',
+            "bash",
+            str(script),
+        ],
+        env={**os.environ, "WINGMAN_EGRESS_LIB": "1", "WINGMAN_EGRESS_SNAPSHOT_REFRESH": "1"},
+        check=False,
+    )
+
+
+def rollback_failed_egress(previous: bool) -> None:
+    """Put the previous rules back, or remove rules from a failed first install.
+
+    WINGMAN_EGRESS_ROLLBACK only deletes. A reinstall that dies on a later step
+    must restore the saved EGRESS and PUBLISH chains or the old containers can
+    reach the internet.
+    """
+    flag = "WINGMAN_EGRESS_RESTORE" if previous else "WINGMAN_EGRESS_ROLLBACK"
+    subprocess.run(
+        ["bash", str(ROOT / "scripts" / "egress.sh")],
+        env={**os.environ, flag: "1"},
+        check=False,
+    )
 
 
 def apply(raw: dict, log=log_print) -> dict:
@@ -685,9 +810,14 @@ def apply(raw: dict, log=log_print) -> dict:
 
     tracker = log if isinstance(log, InstallLog) else InstallLog(echo=log, path=STATE / "install.log")
     owns = tracker is not log
+    previous = _previous_install(STATE)
+    if previous:
+        snapshot_previous_egress()
     try:
         return _apply(raw, tracker)
     except Exception as exc:
+        # A failed install must not leave WINGMAN-EGRESS in default deny.
+        rollback_failed_egress(previous)
         if tracker.failure is None:
             tracker.fail(exc)
         tracker.write_failure()
@@ -772,9 +902,13 @@ def _apply(raw: dict, log=log_print) -> dict:
     env_path = STATE / "env"
     env_path.write_text(format_env(env))
     env_path.chmod(0o600)
+    from lib.env_scope import write_service_envs
+
+    write_service_envs(env, env_path.parent / "env.d")
     from lib.security.mail import write_alert_config
 
     write_alert_config(STATE, answers)
+    write_localhost_cert(STATE / "tls")
     (STATE / "Caddyfile").write_text(render_caddy(env))
     log_dir = STATE / "caddy-log"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -794,6 +928,7 @@ def _apply(raw: dict, log=log_print) -> dict:
         os.chmod(folder, 0o2770)
     gpu_present = info.vram_gb > 0 and bool(shutil.which("nvidia-smi"))
     _write_gpu_override({"gpu_vram_gb": info.vram_gb}, versions)
+    write_memory_mount(str(answers.get("storage_root") or ""))
     for line in download_plan_lines(env, gpu=gpu_present):
         log(line)
     if pull_only:
@@ -803,6 +938,9 @@ def _apply(raw: dict, log=log_print) -> dict:
             log.begin("laya")
         _ensure_laya(env, log)
     hold_updates = not answers.get("e2e") and not answers.get("skip_firewall")
+    # The compose file always names the proxy. Skip that name when this run
+    # does not start it, so the model download uses the container network.
+    write_model_proxy_file(STATE, use_proxy=hold_updates)
     online = STATE / "hf-online.yml"
     updates = STATE / "egress-updates-open"
     if hold_updates:
@@ -827,7 +965,21 @@ def _apply(raw: dict, log=log_print) -> dict:
         if "code" in profiles_for(env):
             built.insert(0, "code-runner")
         log("Building the code runner and SkillSpector before replacing the copies that are running.")
-        _compose(env, log, "build", *built)
+        if not answers.get("e2e") and not answers.get("skip_supply"):
+            from lib.image_wheels import CODE_RUNNER_REQUIREMENTS, ensure_wheels, wheel_platforms
+            from lib.skillspector import stage_locked_wheelhouse
+
+            stage_locked_wheelhouse()
+            log("SkillSpector wheelhouse matches the locked hashes. Dependencies were not resolved.")
+            if "code-runner" in built:
+                runner_wheels = ROOT / "sandbox" / "wheels"
+                stamp = " ".join(CODE_RUNNER_REQUIREMENTS) + " " + ",".join(wheel_platforms())
+                ensure_wheels(runner_wheels, list(CODE_RUNNER_REQUIREMENTS), stamp)
+                log("Code runner wheels are in the build. The image build does not use the network.")
+        # plain keeps the build's own error text. quiet swallows it, and the
+        # installer would only say that a command stopped. network: host is
+        # not set: Docker 29 bake rejects it without --allow=network.host.
+        _compose(env, log, "build", *built, progress="plain")
 
     def _start_stack() -> None:
         if pull_only:
@@ -873,6 +1025,13 @@ def _apply(raw: dict, log=log_print) -> dict:
         log.begin("embed")
     log(f"Downloading the embedding model ({embed_pull}).")
     _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", embed_pull)
+    if not pull_only:
+        # Direct to the proxy, not through the guard. The first call loads the
+        # model. The second shows whether a later knowledge create is past that.
+        loading = f"Loading the embedding model ({embed_pull}) before the first knowledge base."
+        log(loading)
+        print(loading, file=sys.stderr, flush=True)
+        _compose(env, log, "exec", "-T", "open-webui", "python3", "-m", "lib.embed_warm", embed_pull)
     if pull_only:
         if hold_updates:
             if updates.exists():
@@ -953,6 +1112,41 @@ def _apply(raw: dict, log=log_print) -> dict:
     return result
 
 
+def write_localhost_cert(directory: Path) -> None:
+    """Certificate for https://127.0.0.1 and https://localhost. The IP is a SAN."""
+    directory.mkdir(parents=True, exist_ok=True)
+    cert = directory / "localhost.crt"
+    key = directory / "localhost.key"
+    if cert.is_file() and key.is_file() and cert.stat().st_size > 0 and key.stat().st_size > 0:
+        return
+    if shutil.which("openssl") is None:
+        raise RuntimeError("openssl is required to create the localhost certificate.")
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            "-days",
+            "825",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    os.chmod(cert, 0o644)
+    os.chmod(key, 0o600)
+
+
 def domain_help(ip: str) -> str:
     return (
         f"To use a hostname later, create a DNS A record that points at {ip}. "
@@ -963,12 +1157,25 @@ def domain_help(ip: str) -> str:
     )
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Leave 301/308 in place. Following one sends the probe to https://127.0.0.1."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def open_without_redirect(url: str, timeout: int = 5, data: bytes | None = None, headers: dict | None = None, method: str | None = None):
+    opener = urllib.request.build_opener(_NoRedirect)
+    request = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    return opener.open(request, timeout=timeout)
+
+
 def _wait_http(url: str, log, attempts: int = 90) -> None:
     import time
 
     for _ in range(attempts):
         try:
-            with urllib.request.urlopen(url, timeout=5) as response:
+            with open_without_redirect(url, timeout=5) as response:
                 if response.status == 200:
                     return
         except Exception:
@@ -1011,7 +1218,69 @@ with urllib.request.urlopen(request, timeout=180) as response:
 """
 
 
-def _probe(env: dict, url: str, body: dict, *, signin: bool = False) -> dict:
+def capability_targets(engine: str) -> dict[str, str]:
+    """URLs that resolve from the guard network, which open-webui shares.
+
+    `ollama` is only on the private network, so a probe inside open-webui
+    fails with a temporary name-resolution error. The proxy is on webui_origin.
+    Open WebUI itself listens on 127.0.0.1:8090. Port 8080 is the guard.
+    """
+    runtime = "vllm" if (engine or "ollama") in {"vllm", "both"} else "ollama"
+    if runtime == "vllm":
+        model = "http://vllm:8000/v1/chat/completions"
+        model_health = "http://vllm:8000/health"
+    else:
+        model = "http://ollama-proxy:11434/api/chat"
+        model_health = "http://ollama-proxy:11434/api/tags"
+    return {
+        "service": "webui-guard",
+        "tool": "http://127.0.0.1:8090/api/chat/completions",
+        "model": model,
+        "tool_health": "http://127.0.0.1:8090/health",
+        "model_health": model_health,
+    }
+
+
+def _wait_capability(env: dict, log, attempts: int = 40) -> bool:
+    import time
+
+    targets = capability_targets(env.get("WINGMAN_ENGINE", "ollama"))
+    script = (
+        "import sys, urllib.request\n"
+        "for url in sys.argv[1:]:\n"
+        "    with urllib.request.urlopen(url, timeout=4) as response:\n"
+        "        if response.status != 200:\n"
+        "            raise SystemExit(1)\n"
+    )
+    for attempt in range(attempts):
+        command = [
+            "docker",
+            "compose",
+            "--progress",
+            "quiet",
+            "--env-file",
+            str(STATE / "env"),
+            "-f",
+            str(COMPOSE),
+            "exec",
+            "-T",
+            targets["service"],
+            "python3",
+            "-c",
+            script,
+            targets["tool_health"],
+            targets["model_health"],
+        ]
+        completed = subprocess.run(command, cwd=ROOT / "compose", capture_output=True, timeout=30, check=False)
+        if completed.returncode == 0:
+            return True
+        if attempt % 4 == 0:
+            log("Waiting for the chat service and the model runtime.")
+        time.sleep(3)
+    return False
+
+
+def _probe(env: dict, url: str, body: dict, *, signin: bool = False, service: str = "webui-guard") -> dict:
     command = [
         "docker",
         "compose",
@@ -1031,7 +1300,11 @@ def _probe(env: dict, url: str, body: dict, *, signin: bool = False) -> dict:
         "WINGMAN_PROBE_KEY=" + (env.get("VLLM_API_KEY") or "localdesk"),
         "-e",
         "WINGMAN_PROBE_SIGNIN=" + ("1" if signin else "0"),
-        "open-webui",
+        "-e",
+        "WEBUI_ADMIN_EMAIL=" + (env.get("WEBUI_ADMIN_EMAIL") or ""),
+        "-e",
+        "WEBUI_ADMIN_PASSWORD=" + (env.get("WEBUI_ADMIN_PASSWORD") or ""),
+        service,
         "python3",
         "-c",
         _PROBE,
@@ -1064,7 +1337,7 @@ def _wait_vllm(env: dict, log, attempts: int = 120) -> None:
             "-T",
             "-e",
             "WINGMAN_PROBE_URL=http://vllm:8000/health",
-            "open-webui",
+            "webui-guard",
             "python3",
             "-c",
             script,
@@ -1082,7 +1355,10 @@ def _capability_check(env: dict, log) -> None:
     engine = env.get("WINGMAN_ENGINE", "ollama")
     runtime = "vllm" if engine in {"vllm", "both"} else "ollama"
     model = env.get("WINGMAN_MODEL") or env.get("WINGMAN_OLLAMA_MODEL")
-    url = "http://vllm:8000/v1/chat/completions" if runtime == "vllm" else "http://ollama:11434/api/chat"
+    targets = capability_targets(engine)
+    if not _wait_capability(env, log):
+        log("Warning: the chat service was not ready, so the capability check was skipped.")
+        return
     log("Running a short capability check: native tool call, JSON, a markdown report, and a cited answer.")
 
     def chat(kind: str) -> dict:
@@ -1090,11 +1366,12 @@ def _capability_check(env: dict, log) -> None:
             # Open WebUI native function-calling mode. The Ollama proxy turns thinking off when tools are present.
             return _probe(
                 env,
-                "http://127.0.0.1:8080/api/chat/completions",
+                targets["tool"],
                 probe_body(kind, model, "webui"),
                 signin=True,
+                service=targets["service"],
             )
-        return _probe(env, url, probe_body(kind, model, runtime))
+        return _probe(env, targets["model"], probe_body(kind, model, runtime), service=targets["service"])
 
     try:
         results = run_capability_suite(chat)

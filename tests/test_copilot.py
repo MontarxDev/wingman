@@ -74,7 +74,7 @@ class CopilotTests(unittest.TestCase):
         os.environ["CLAMD_REQUIRED"] = "0"
         os.environ["WINGMAN_QUARANTINE"] = str(self.root / "quarantine")
         os.environ["WINGMAN_AUDIT_DIR"] = str(self.root / "audit")
-        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_CLAMSCAN"] = "clamscan"
         os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
         os.environ["PATH"] = str(self.fake)
         save_policy(
@@ -147,7 +147,10 @@ class CopilotTests(unittest.TestCase):
         self.assertFalse(feature_enabled(save_policy(self.runtime, {"groups": {"Staff": {"office": True}}}), ["staff"], "office"))
 
     def test_a_template_is_scanned_and_meeting_notes_stay_local(self) -> None:
-        from docx import Document
+        try:
+            from docx import Document
+        except ImportError:
+            self.skipTest("python-docx is required to build the template")
 
         template = self.root / "template.docx"
         document = Document()
@@ -346,7 +349,7 @@ class CopilotTests(unittest.TestCase):
         self.catalog.save(self.root / "retrieval-catalog.json")
         save_policy(self.runtime, {"groups": {"staff": {"office": True, "mail": True, "analysis": True, "meetings": True}}, "m365_drafts": False})
         gate = Gate(
-            upstream="http://127.0.0.1:9",
+            upstream="http://127.0.0.1:1",
             policy_path=self.root / "access.yaml",
             catalog_path=self.root / "retrieval-catalog.json",
             membership_path=membership,

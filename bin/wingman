@@ -24,4 +24,6 @@ promote_wingman_env
 
 export WINGMAN_ROOT="${WINGMAN_ROOT:-${ROOT}}"
 export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
-exec python3 -m lib.cli "$@"
+cd "${ROOT}"
+# -P keeps the cwd off sys.path so a checkout ./lib cannot hide /opt/wingman.
+exec python3 -P -m lib.cli "$@"

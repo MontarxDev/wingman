@@ -7,16 +7,20 @@ from lib.compat import env_get
 import json
 import os
 import socket
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
 from lib.admin.helptext import help_catalog
 from lib.security.controls import client_allowed
+from lib.security.ratelimit import RateWindow
+from lib.sessions import client_ip
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARE = ROOT / "share" / "admin"
 COOKIE = "wingman_admin"
+_login_rates = RateWindow(limit=8, window_seconds=900)
 
 
 def socket_path() -> Path:
@@ -33,7 +37,7 @@ FILES = {
 }
 
 
-def exchange(path: Path, payload: dict, timeout: float = 120) -> dict:
+def exchange(path: Path, payload: dict, timeout: float = 30) -> dict:
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(timeout)
     try:
@@ -66,6 +70,8 @@ class AdminHandler(BaseHTTPRequestHandler):
         if self._brand(path):
             return
         if path == "/admin/api/help":
+            if not self._session_ok():
+                return
             self._json(200, {"ok": True, "result": help_catalog()})
             return
         if path == "/admin/api/me":
@@ -78,11 +84,17 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._json(403, {"ok": False, "error": "This console is not available from this address."})
             return
         path = urlparse(self.path).path
-        if not _same_origin(self.headers.get("Origin", ""), self.headers.get("Host", "")):
+        if not _same_origin(self.headers.get("Origin", ""), self.headers.get("Host", ""), self.headers.get("Referer", "")):
             self._json(403, {"ok": False, "error": "That request did not come from this console."})
             return
         if path == "/admin/api/login":
+            if not _login_rates.allow(self._client(), datetime.now(timezone.utc)):
+                self._json(429, {"ok": False, "error": "Too many sign-in attempts from this address. Wait and try again."})
+                return
             body = self._body()
+            if body is None:
+                self._json(400, {"ok": False, "error": "That content length is not accepted."})
+                return
             self._forward(
                 {
                     "command": "auth.login",
@@ -100,6 +112,9 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
         if path == "/admin/api/call":
             body = self._body()
+            if body is None:
+                self._json(400, {"ok": False, "error": "That content length is not accepted."})
+                return
             command = str(body.get("command", ""))
             args = body.get("args") or {}
             if not isinstance(args, dict):
@@ -139,9 +154,19 @@ class AdminHandler(BaseHTTPRequestHandler):
         self._bytes(200, raw, content_type)
         return True
 
+    def _peer(self) -> str:
+        return self.client_address[0] if isinstance(self.client_address, tuple) else ""
+
+    def _client(self) -> str:
+        # trusted_proxy_ips() resolves the caddy container. The TCP peer is then
+        # 172.x, and the real client is the forwarded address, not the bridge.
+        return client_ip(dict(self.headers.items()), self._peer())
+
     def _allowed(self) -> bool:
-        peer = self.client_address[0] if isinstance(self.client_address, tuple) else ""
-        return client_allowed(peer, self.headers.get("X-Forwarded-For", ""), env_get("WINGMAN_ADMIN_ALLOWLIST", ""))
+        # The address is already the forwarded client when the peer is trusted.
+        # Passing it as the peer, with no second header, stops the Docker
+        # bridge range in the allowlist from accepting every connection.
+        return client_allowed(self._client(), "", env_get("WINGMAN_ADMIN_ALLOWLIST", ""), "")
 
     def log_message(self, fmt: str, *args) -> None:
         # Paths only. Bodies, including passwords, stay out of this log.
@@ -153,6 +178,29 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._json(401, {"ok": False, "error": "Sign in again."})
             return
         self._forward({"command": command, "args": args, "session": session})
+
+    def _session_ok(self) -> bool:
+        session = _cookie(self.headers.get("Cookie", ""), COOKIE)
+        if not session:
+            self._json(401, {"ok": False, "error": "Sign in again."})
+            return False
+        reply = self._ask({"command": "auth.who", "args": {}, "session": session})
+        if not reply or not reply.get("ok"):
+            self._json(401, {"ok": False, "error": "Sign in again."})
+            return False
+        return True
+
+    def _ask(self, payload: dict) -> dict | None:
+        if not socket_path().exists():
+            return None
+        try:
+            payload["token"] = token_file().read_text().strip()
+        except OSError:
+            return None
+        try:
+            return exchange(socket_path(), payload)
+        except (OSError, json.JSONDecodeError):
+            return None
 
     def _forward(self, payload: dict) -> None:
         if not socket_path().exists():
@@ -183,10 +231,17 @@ class AdminHandler(BaseHTTPRequestHandler):
         code = 200 if reply.get("ok") else 400
         if str(reply.get("error", "")).startswith("Sign in again"):
             code = 401
+        self._last_ok = bool(reply.get("ok"))
         self._json(code, reply)
 
-    def _body(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0") or "0")
+    def _body(self) -> dict | None:
+        raw_length = self.headers.get("Content-Length", "0") or "0"
+        try:
+            length = int(raw_length)
+        except ValueError:
+            return None
+        if length < 0:
+            return None
         if length > 1_000_000:
             return {}
         raw = self.rfile.read(length) if length else b""
@@ -230,10 +285,13 @@ def _cookie(header: str, name: str) -> str:
     return ""
 
 
-def _same_origin(origin: str, host: str) -> bool:
-    if not origin:
-        return True
-    return urlparse(origin).netloc == host
+def _same_origin(origin: str, host: str, referer: str = "") -> bool:
+    """A state-changing request must name this host. A missing Origin is not a free pass."""
+    if origin:
+        return urlparse(origin).netloc == host
+    if referer:
+        return urlparse(referer).netloc == host
+    return False
 
 
 def _cookie_header(value: str, forwarded_proto: str, clear: bool = False) -> str:

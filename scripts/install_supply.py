@@ -45,8 +45,22 @@ def verify_bytes(payload: bytes, digest: str) -> None:
 
 
 def _write_exec(path: Path, payload: bytes) -> None:
-    path.write_bytes(payload)
-    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    """Install an executable without writing a file that is currently running.
+
+    Opening /usr/local/bin/runsc for write while gVisor is in use raises
+    errno 26 (text file busy). The same bytes are left untouched. A changed
+    file is written beside it and renamed into place.
+    """
+    try:
+        if path.is_file() and hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(payload).digest():
+            return
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_bytes(payload)
+    temporary.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+    os.replace(temporary, path)
 
 
 def install_payload(name: str, kind: str, payload: bytes, dest: Path) -> None:
@@ -71,12 +85,7 @@ def install_payload(name: str, kind: str, payload: bytes, dest: Path) -> None:
     if member is None:
         member = next((item for item in archive.getmembers() if item.isfile() and Path(item.name).name == name), None)
     if member is None and name == "gvisor":
-        for item in archive.getmembers():
-            if item.isfile() and Path(item.name).name in {"runsc", "containerd-shim-runsc-v1"}:
-                extracted = archive.extractfile(item)
-                if extracted is None:
-                    continue
-                _write_exec(dest / Path(item.name).name, extracted.read())
+        _extract_gvisor(archive, dest)
         return
     if member is None:
         raise ValueError(f"{name} was not inside the archive")
@@ -84,6 +93,48 @@ def install_payload(name: str, kind: str, payload: bytes, dest: Path) -> None:
     if extracted is None:
         raise ValueError(f"{name} could not be read")
     _write_exec(dest / name, extracted.read())
+
+
+def _gvisor_target(name: str, dest: Path) -> Path | None:
+    """Map one archive member onto the layout runsc expects.
+
+    release-20261012.0 has runsc and containerd-shim-runsc-v1 at the archive
+    root, and gvisor_sentry under gvisor-bin/. The runtime looks for
+    /usr/local/bin/gvisor-bin/gvisor_sentry, so that directory is kept.
+    Root names stay at dest. A member that tries to climb out is ignored.
+    """
+    if name.startswith("/"):
+        return None
+    parts = [part for part in Path(name).parts if part not in {"", "."}]
+    if not parts or any(part == ".." for part in parts):
+        return None
+    if "gvisor-bin" in parts:
+        relative = Path(*parts[parts.index("gvisor-bin") :])
+        return dest / relative
+    return dest / parts[-1]
+
+
+def _extract_gvisor(archive: tarfile.TarFile, dest: Path) -> None:
+    """Install root binaries and the nested sentry from the same archive."""
+    for item in archive.getmembers():
+        if not item.isfile() or item.issym() or item.islnk():
+            continue
+        target = _gvisor_target(item.name, dest)
+        if target is None:
+            continue
+        extracted = archive.extractfile(item)
+        if extracted is None:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _write_exec(target, extracted.read())
+    # Older tarballs keep runsc under gvisor-bin/. Docker still calls /usr/local/bin/runsc.
+    for name in ("runsc", "containerd-shim-runsc-v1"):
+        nested = dest / "gvisor-bin" / name
+        root_path = dest / name
+        if nested.is_file() and not root_path.exists():
+            _write_exec(root_path, nested.read_bytes())
+    if not (dest / "runsc").is_file():
+        raise ValueError("The gVisor archive did not contain runsc.")
 
 
 def download(url: str) -> bytes:

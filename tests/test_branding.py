@@ -73,7 +73,7 @@ class BrandingTests(unittest.TestCase):
         os.environ["CLAMD_REQUIRED"] = "0"
         os.environ["WINGMAN_QUARANTINE"] = str(self.root / "quarantine")
         os.environ["WINGMAN_AUDIT_DIR"] = str(self.root / "audit")
-        os.environ["WINGMAN_CLAMSCAN"] = "auto"
+        os.environ["WINGMAN_CLAMSCAN"] = "clamscan"
         os.environ["WINGMAN_USE_CLAMSCAN"] = "1"
         os.environ["PATH"] = str(self.fake)
 
@@ -262,7 +262,7 @@ class BrandingTests(unittest.TestCase):
         self.assertNotIn("innerHTML", wizard)
         self.assertIn('"branding"', wizard)
         gate = Gate(
-            "http://127.0.0.1:9",
+            "http://127.0.0.1:1",
             self.root / "access.yaml",
             self.root / "catalog.json",
             self.root / "membership.json",

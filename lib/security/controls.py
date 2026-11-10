@@ -26,15 +26,27 @@ DEFAULTS = {
 }
 
 
+def _retention_days(value: object) -> str:
+    """Keep a preset such as 2555 or 2190. Unknown text falls back to a year."""
+    text = str(value).strip().lower()
+    if text == "never":
+        return "never"
+    try:
+        days = int(text)
+    except (TypeError, ValueError):
+        return "365"
+    if 1 <= days <= 3650:
+        return str(days)
+    return "365"
+
+
 def apply_security_defaults(answers: dict) -> dict:
     for key, value in DEFAULTS.items():
         answers.setdefault(key, value)
     answers["luks_unlock"] = answers["luks_unlock"] if answers["luks_unlock"] in {"tpm2", "passphrase"} else "tpm2"
     answers["offbox"] = answers["offbox"] if answers["offbox"] in {"local", "syslog", "sftp"} else "local"
     answers["content_logging"] = "on" if str(answers["content_logging"]).lower() in {"on", "true", "1"} else "off"
-    days = str(answers["chat_retention_days"])
-    if days not in {"30", "90", "365", "never"}:
-        answers["chat_retention_days"] = "365"
+    answers["chat_retention_days"] = _retention_days(answers["chat_retention_days"])
     try:
         years = int(answers["audit_retention_years"])
     except (TypeError, ValueError):
@@ -307,12 +319,40 @@ def queue_alerts(path: Path, labels: list[str], actor: str = "wingman") -> int:
     return len(labels)
 
 
-def ip_allowed(peer: str, forwarded: str, rules: str) -> bool:
-    """True when the address is inside an allowlist. An empty list allows every address."""
+def proxy_trusted(peer: str, trusted_proxies: str) -> bool:
+    """True when the TCP peer is a reverse proxy we are willing to believe."""
+    if not trusted_proxies.strip():
+        return False
+    try:
+        address = ipaddress.ip_address(peer.strip())
+    except ValueError:
+        return False
+    for line in trusted_proxies.split(","):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            if "/" in line and address in ipaddress.ip_network(line, strict=False):
+                return True
+            if "/" not in line and address == ipaddress.ip_address(line):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def ip_allowed(peer: str, forwarded: str, rules: str, trusted_proxies: str = "") -> bool:
+    """True when the address is inside an allowlist. An empty list allows nobody.
+
+    X-Forwarded-For is used only when the TCP peer is a trusted proxy. A client
+    that can open the port directly cannot pick an allowlisted address by header.
+    """
     lines = [line.strip() for line in rules.splitlines() if line.strip() and not line.strip().startswith("#")]
     if not lines:
-        return True
-    candidate = forwarded.split(",")[0].strip() if forwarded.strip() else peer.strip()
+        return False
+    candidate = peer.strip()
+    if forwarded.strip() and proxy_trusted(peer, trusted_proxies):
+        candidate = forwarded.split(",")[0].strip()
     try:
         address = ipaddress.ip_address(candidate)
     except ValueError:
@@ -329,13 +369,18 @@ def ip_allowed(peer: str, forwarded: str, rules: str) -> bool:
     return False
 
 
-def client_allowed(peer: str, forwarded: str, rules_path: str) -> bool:
+def client_allowed(peer: str, forwarded: str, rules_path: str, trusted_proxies: str = "") -> bool:
+    """Missing, unreadable, or empty allowlist files deny the request."""
     if not rules_path:
-        return True
+        return False
     path = Path(rules_path)
-    if not path.is_file():
-        return True
-    return ip_allowed(peer, forwarded, path.read_text())
+    try:
+        text = path.read_text()
+    except OSError:
+        return False
+    if not text.strip():
+        return False
+    return ip_allowed(peer, forwarded, text, trusted_proxies)
 
 
 def update_plan(confirmed: bool, backup_ok: bool, health_ok: bool) -> list[str]:

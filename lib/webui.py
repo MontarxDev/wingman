@@ -43,13 +43,15 @@ class WebUIError(RuntimeError):
 
 
 class WebUI:
-    def __init__(self, base_url: str, email: str, password: str, token_path: Path | None = None):
+    def __init__(self, base_url: str, email: str, password: str, token_path: Path | None = None, headers: dict | None = None):
         self.base_url = base_url.rstrip("/")
         self.email = email
         self.password = password
         self.token_path = token_path
+        self.extra_headers = dict(headers or {})
         self.token = ""
         self._signed_in_at = 0.0
+        self.reauth = self._password_signin
         if token_path is not None and token_path.is_file():
             self.token = token_path.read_text().strip()
 
@@ -70,6 +72,9 @@ class WebUI:
             self.token_path.unlink(missing_ok=True)
 
     def signin(self, totp: str | None = None, *, force: bool = False) -> dict:
+        return self.reauth(totp, force=force)
+
+    def _password_signin(self, totp: str | None = None, *, force: bool = False) -> dict:
         now = time.time()
         if self.token and not force:
             return {"token": self.token}
@@ -86,16 +91,19 @@ class WebUI:
 
     def request(self, method: str, path: str, payload=None, *, auth: bool = True, ok=(200, 201), timeout: int = 120, _retry: bool = False):
         body = None if payload is None else json.dumps(payload).encode()
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/json", **self.extra_headers}
         if payload is not None:
             headers["Content-Type"] = "application/json"
         if auth:
             if not self.token:
-                self.signin()
+                self.reauth()
             headers["Authorization"] = f"Bearer {self.token}"
         request = urllib.request.Request(self.base_url + path, data=body, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            # Do not follow a 308 onto https://127.0.0.1. That handshake has no SNI.
+            from lib.setup import open_without_redirect
+
+            with open_without_redirect(self.base_url + path, timeout=timeout, data=body, headers=headers, method=method) as response:
                 raw = response.read().decode()
                 status = response.status
         except urllib.error.HTTPError as exc:
@@ -103,7 +111,7 @@ class WebUI:
             status = exc.code
         if status == 401 and auth and not _retry:
             self._forget_token()
-            self.signin(force=True)
+            self.reauth(force=True)
             return self.request(method, path, payload, auth=auth, ok=ok, timeout=timeout, _retry=True)
         if status not in ok:
             raise WebUIError(status, raw, path)
@@ -163,14 +171,46 @@ def _user_rows(payload) -> list:
 
 
 def bcrypt_hash(password: str) -> str:
-    """bcrypt hash for Open WebUI and oauth2-proxy. The plaintext is not returned."""
-    import crypt
+    """bcrypt hash for Open WebUI and oauth2-proxy. The plaintext is not returned.
 
-    if not hasattr(crypt, "METHOD_BLOWFISH"):
-        raise RuntimeError("This system cannot hash a bcrypt password.")
-    hashed = crypt.crypt(password, crypt.mksalt(crypt.METHOD_BLOWFISH))
+    Python 3.13 removed the crypt module. libxcrypt still provides bcrypt, and
+    the bcrypt package does too. hashlib has no bcrypt.
+    """
+    import ctypes
+    import ctypes.util
+    import os
+
+    alphabet = b"./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    raw = os.urandom(16)
+    # 16 bytes become 22 bcrypt-base64 characters. Pad so the last bits are zero.
+    bits = int.from_bytes(raw, "big") << 2
+    chars = []
+    for shift in range(126, -1, -6):
+        chars.append(alphabet[(bits >> shift) & 63])
+    setting = b"$2b$12$" + bytes(chars)
+    hashed = ""
+    try:
+        import bcrypt
+
+        hashed = bcrypt.hashpw(password.encode(), setting).decode()
+    except Exception:
+        hashed = ""
+    if not hashed.startswith("$2"):
+        library = ctypes.util.find_library("crypt") or "crypt"
+        names = [library, "libcrypt.so.2", "libcrypt.so.1", "libcrypt.so"]
+        for name in names:
+            try:
+                lib = ctypes.CDLL(name)
+            except OSError:
+                continue
+            lib.crypt.restype = ctypes.c_char_p
+            lib.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+            result = lib.crypt(password.encode(), setting)
+            hashed = result.decode() if result else ""
+            if hashed.startswith("$2"):
+                break
     if not str(hashed).startswith("$2"):
-        raise RuntimeError("The admin gate needs a bcrypt password hash.")
+        raise RuntimeError("This system cannot hash a bcrypt password. Install libxcrypt or the bcrypt package.")
     if password and password == hashed:
         raise RuntimeError("Refusing to store the admin password.")
     return hashed
@@ -195,7 +235,7 @@ def admin_password_update(email: str, password: str) -> tuple[list[str], str]:
     return argv, script
 
 
-def push_user_password(client, email: str, password: str) -> str:
+def push_user_password(client, email: str, password: str, env: dict | None = None) -> str:
     """Set an existing chat password with the user update API. Add only a new account."""
     address = email.strip().lower()
     try:
@@ -225,7 +265,68 @@ def push_user_password(client, email: str, password: str) -> str:
             "/api/v1/auths/add",
             {"name": address.split("@", 1)[0], "email": address, "password": password, "role": "user"},
         )
+        group = join_default_chat_group(client, env or {}, address)
+        if group:
+            return (
+                "The chat service accepted a new local password. "
+                f"Placed in {group}, which can use the default chat model."
+            )
     return "The chat service accepted a new local password."
+
+
+def _group_rows(payload) -> list:
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict):
+        for key in ("groups", "items", "data"):
+            rows = payload.get(key)
+            if isinstance(rows, list):
+                return [item for item in rows if isinstance(item, dict)]
+    return []
+
+
+def join_default_chat_group(client, env: dict, email: str) -> str:
+    """Add a new person to the group that can use the default chat model.
+
+    Returns the group name, or "" when no such group is configured. Removing
+    the person from the group, or taking the group off the model, is how an
+    admin restricts them later.
+    """
+    from lib.access import default_chat_group
+
+    group_name = default_chat_group(env or {})
+    if not group_name:
+        return ""
+    address = email.strip().lower()
+    try:
+        payload = client.request("GET", "/api/v1/users/all")
+    except WebUIError:
+        payload = client.request("GET", "/api/v1/users/")
+    user_id = ""
+    for row in _user_rows(payload):
+        if str(row.get("email") or "").strip().lower() == address and row.get("id"):
+            user_id = str(row["id"])
+            break
+    if not user_id:
+        return ""
+    rows = _group_rows(client.request("GET", "/api/v1/groups/"))
+    group_id = ""
+    for row in rows:
+        if row.get("name") == group_name and row.get("id"):
+            group_id = str(row["id"])
+            break
+    if not group_id:
+        created = client.request(
+            "POST",
+            "/api/v1/groups/create",
+            {"name": group_name, "description": "New people start here so they can use the default chat model."},
+        )
+        if isinstance(created, dict) and created.get("id"):
+            group_id = str(created["id"])
+    if not group_id:
+        return ""
+    client.request("POST", f"/api/v1/groups/id/{group_id}/users/add", {"user_ids": [user_id]})
+    return group_name
 
 
 def encode_upload(path: Path, filename: str) -> tuple[bytes, str]:

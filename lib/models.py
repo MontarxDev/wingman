@@ -1060,7 +1060,26 @@ def probe_body(kind: str, model: str, engine: str) -> dict:
         }
     else:
         raise ValueError(f"unknown probe {kind}")
+    # Qwen keeps thinking on unless asked not to. The answer then lands in the
+    # thinking channel and the citation check looks at an empty reply.
+    if engine == "ollama":
+        body["think"] = False
+    elif engine in {"vllm", "webui"}:
+        body["reasoning_effort"] = "none"
+        body["chat_template_kwargs"] = {"enable_thinking": False}
     return body
+
+
+def _message_text(message: dict) -> str:
+    """Reply text, including a thinking channel when the model left content empty."""
+    if not isinstance(message, dict):
+        return ""
+    parts = [str(message.get("content") or "")]
+    for key in ("thinking", "reasoning", "reasoning_content"):
+        extra = message.get(key)
+        if isinstance(extra, str) and extra.strip():
+            parts.append(extra)
+    return "\n".join(part for part in parts if part)
 
 
 def _message(payload: dict) -> tuple[str, list]:
@@ -1068,10 +1087,10 @@ def _message(payload: dict) -> tuple[str, list]:
         return str(payload), []
     if "message" in payload and "choices" not in payload:
         message = payload.get("message") or {}
-        return str(message.get("content") or ""), list(message.get("tool_calls") or [])
+        return _message_text(message), list(message.get("tool_calls") or [])
     choice = (payload.get("choices") or [{}])[0]
     message = choice.get("message") or {}
-    return str(message.get("content") or ""), list(message.get("tool_calls") or [])
+    return _message_text(message), list(message.get("tool_calls") or [])
 
 
 def grade(kind: str, payload: dict) -> tuple[bool, str]:
@@ -1153,3 +1172,222 @@ def engine_status_lines(env: dict) -> list[str]:
         CONCURRENCY_NOTE,
     ]
     return lines
+
+
+CURATED = {
+    "small-laptop": ("qwen2.5:0.5b", "qwen2.5:1.5b"),
+    "cpu": ("qwen2.5:3b", "qwen2.5:7b"),
+    "amd": ("qwen2.5:3b", "qwen2.5:7b"),
+    "nvidia-small": ("qwen2.5:7b", "qwen2.5:14b"),
+    "nvidia": ("qwen2.5:14b", "qwen2.5:32b"),
+}
+QUANT_METHODS = ("awq", "gptq", "bitsandbytes", "none")
+
+
+def machine_profile(hardware: Hardware, *, lspci: str = "", chassis: str = "") -> dict:
+    """CPU, NVIDIA, AMD, and a small laptop, from the numbers we already measure."""
+    text = (lspci or "").lower()
+    vendor = "none"
+    if hardware.gpus or "nvidia" in text:
+        vendor = "nvidia"
+    elif any(word in text for word in ("radeon", "amd/ati", "advanced micro devices")):
+        vendor = "amd"
+    laptop_types = {"8", "9", "10", "11", "14"}
+    form = "laptop" if (chassis or "").strip() in laptop_types or "laptop" in (chassis or "").lower() else "server"
+    if form == "laptop" and not hardware.gpus and hardware.ram_gb < 16:
+        tier = "small-laptop"
+    elif vendor == "amd":
+        tier = "amd"
+    elif hardware.gpus and hardware.vram_gb >= 16:
+        tier = "nvidia"
+    elif hardware.gpus:
+        tier = "nvidia-small"
+    elif hardware.ram_gb < 8:
+        tier = "small-laptop"
+    else:
+        tier = "cpu"
+    parts = [f"{hardware.ram_gb:g} GB RAM", f"{hardware.cpu_cores} cores"]
+    if hardware.gpus:
+        parts.append(gpu_label(hardware))
+    elif vendor == "amd":
+        parts.append("AMD graphics, chat stays on Ollama")
+    else:
+        parts.append("CPU only")
+    if form == "laptop":
+        parts.append("laptop")
+    if vendor == "amd":
+        engine_line = "AMD graphics are not given a vLLM path in this package. Ollama is the engine."
+    elif tier == "nvidia":
+        engine_line = "NVIDIA GPU with room for a larger 4-bit model. vLLM is the usual engine."
+    elif tier == "small-laptop":
+        engine_line = "Small machine. A small Ollama model is the one that finishes a sentence."
+    else:
+        engine_line = "No NVIDIA GPU. Ollama is the engine. vLLM is not started."
+    return {
+        "vendor": vendor,
+        "form": form,
+        "tier": tier,
+        "hardware_line": " · ".join(parts),
+        "engine_line": engine_line,
+    }
+
+
+def suggest_defaults(hardware: Hardware, profile: dict | None = None) -> dict:
+    profile = profile or machine_profile(hardware)
+    tier = profile["tier"]
+    engine = "vllm" if tier == "nvidia" else "ollama"
+    report = rank(hardware, users=1 if tier == "small-laptop" else 4, engine=engine)
+    recommended = report.get("recommended") or {}
+    model = recommended.get("id") or CURATED.get(tier, CURATED["cpu"])[0]
+    if report.get("engine") in {"ollama", "vllm", "both"}:
+        engine = report["engine"]
+    if tier in {"cpu", "amd", "small-laptop"}:
+        engine = "ollama"
+    choices = []
+    for model_id in CURATED.get(tier, CURATED["cpu"]):
+        item = find_candidate(model_id)
+        if item is None:
+            continue
+        size = item.ollama_gb if engine == "ollama" else (item.vllm_gb or item.ollama_gb)
+        choices.append(
+            {
+                "id": item.id,
+                "label": f"{item.id} ({size:g} GB, {item.context // 1024}k context)",
+                "if_on": f"New chats use {item.id}. The weights stay on this server.",
+                "if_off": "You pick a different size. A larger one is slower, and may not fit.",
+                "pros": (
+                    f"About {size:g} GB on disk.",
+                    "Tool calling and a long enough context for documents." if item.tools and item.context >= MIN_CONTEXT else "In the tested catalog.",
+                    "Apache-2.0 weights." if item.family.startswith("qwen") else "Listed with its publisher licence.",
+                ),
+                "cons": (
+                    "A short reply on CPU can take a minute or more." if engine == "ollama" and not hardware.gpus else "Needs the GPU memory the size implies.",
+                    "Not a substitute for a person checking a contract or a grade.",
+                ),
+            }
+        )
+    return {
+        "tier": tier,
+        "engine": engine,
+        "model": model,
+        "vllm_quant": "awq",
+        "four_bit": True,
+        "choices": choices,
+        "hardware_line": profile.get("hardware_line") or "",
+        "engine_line": profile.get("engine_line") or "",
+        "docling_note": report.get("docling_note") or "",
+        "vendor": profile.get("vendor") or "none",
+    }
+
+
+def licence_for(candidate: Candidate) -> str:
+    if candidate.family.startswith("qwen"):
+        return "Apache-2.0"
+    if candidate.family.startswith("llama"):
+        return "Llama 3.1 Community License"
+    return "see the model card"
+
+
+def resolve_quant(candidate: Candidate, four_bit: bool, preference: str) -> str:
+    """Which quant this catalog row can actually load. Refuses a mismatch."""
+    preference = (preference or "awq").lower()
+    if preference not in QUANT_METHODS:
+        raise ValueError("Quantization must be awq, gptq, bitsandbytes, or none.")
+    if not four_bit or preference == "none":
+        raise ValueError(
+            f"{candidate.id} has no pinned full-precision file. Leave 4-bit on, or paste a pinned repo that is not already quantized."
+        )
+    published = (candidate.vllm_quant or "").lower()
+    if not candidate.vllm_repo:
+        raise ValueError(f"{candidate.id} has no vLLM checkpoint. Use Ollama for this model.")
+    if preference in {"awq", "gptq"} and published and preference != published:
+        raise ValueError(
+            f"{candidate.id} is published as {published.upper()}, not {preference.upper()}. "
+            "Pick that method, or add a separate repo with a 40-character commit."
+        )
+    if preference == "bitsandbytes" and published in {"awq", "gptq"}:
+        raise ValueError(
+            f"{candidate.id} is already a {published.upper()} file. bitsandbytes is for a full checkpoint, not a second quant on top."
+        )
+    return preference
+
+
+def accept_extra_model(repo: str, revision: str, quant: str) -> dict:
+    """A Hugging Face model from an allowed publisher, pinned to a commit."""
+    repo = (repo or "").strip()
+    revision = (revision or "").strip().lower()
+    quant = (quant or "").strip().lower()
+    if not any(repo.startswith(prefix) for prefix in ALLOWED_VLLM_ORGS):
+        raise ValueError("That publisher is not on the allowed list. The catalog stays the supported set.")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Paste the 40-character commit. A branch name can move.")
+    if quant not in QUANT_METHODS:
+        raise ValueError("Quantization must be awq, gptq, bitsandbytes, or none.")
+    if quant == "none":
+        note = "Full weights. This needs much more memory than a 4-bit copy."
+    elif quant == "bitsandbytes":
+        note = "bitsandbytes 4-bit downloads the full checkpoint and quantizes it on this server."
+    else:
+        note = f"Use a checkpoint that was already quantized with {quant.upper()}."
+    return {"repo": repo, "revision": revision, "quant": quant, "note": note, "engine": "vllm"}
+
+
+def library_rows(
+    catalog=CATALOG,
+    *,
+    downloaded: set[str] | None = None,
+    engine: str = "",
+    quant: str = "",
+    licence: str = "",
+    max_gb: float | None = None,
+    min_context: int = 0,
+) -> list[dict]:
+    downloaded = downloaded or set()
+    rows = []
+    for item in catalog:
+        licence_name = licence_for(item)
+        size = item.ollama_gb
+        item_quant = "q4_k_m"
+        item_engine = "ollama"
+        if engine == "vllm":
+            if not item.vllm_repo:
+                continue
+            size = item.vllm_gb or item.ollama_gb
+            item_quant = item.vllm_quant or "awq"
+            item_engine = "vllm"
+        if quant and item_quant != quant and not (engine != "vllm" and quant in {"", "q4_k_m"}):
+            if not (quant == item_quant or (quant == "q4_k_m" and item_engine == "ollama")):
+                continue
+        if licence and licence.lower() not in licence_name.lower():
+            continue
+        if max_gb is not None and size > max_gb:
+            continue
+        if min_context and item.context < min_context:
+            continue
+        present = item.id in downloaded or item.ollama_tag in downloaded
+        rows.append(
+            {
+                "id": item.id,
+                "engine": item_engine,
+                "quant": item_quant if item_engine == "vllm" else "q4_k_m",
+                "size_gb": size,
+                "context": item.context,
+                "licence": licence_name,
+                "downloaded": present,
+                "vllm_repo": item.vllm_repo,
+                "tools": item.tools,
+            }
+        )
+    return rows
+
+
+def plan_model_fetch(name: str, engine: str, *, four_bit: bool = True, preference: str = "awq") -> list[str]:
+    """The command that would download a catalog model. It never pushes one out."""
+    item = find_candidate(name)
+    if item is None:
+        raise ValueError(f"{name} is not in the Wingman catalog.")
+    engine = (engine or "ollama").lower()
+    if engine == "vllm":
+        quant = resolve_quant(item, four_bit, preference)
+        return ["vllm-fetch", item.vllm_repo, quant, vllm_revision(item.vllm_repo)]
+    return ["ollama", "pull", item.ollama_tag]

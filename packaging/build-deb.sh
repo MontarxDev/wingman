@@ -52,7 +52,8 @@ Version: ${VERSION}
 Section: admin
 Priority: optional
 Architecture: ${ARCH}
-Depends: python3 (>= 3.12), ca-certificates, curl, gnupg
+Depends: python3 (>= 3.12), python3-venv, python3-cryptography, ca-certificates, curl, gnupg, python3-dev, libyara-dev
+Recommends: build-essential
 Replaces: localdesk
 Conflicts: localdesk
 Provides: localdesk
@@ -111,6 +112,22 @@ normalize_modes() {
   done
   if [[ -f "${root}/DEBIAN/control" ]]; then
     chmod 0644 "${root}/DEBIAN/control"
+  fi
+  # The office package runs as root. Other accounts on the server must not
+  # read the application source. Bytecode and a zipapp can be decompiled, so
+  # the protection is the directory mode, not a fake compilation step.
+  if [[ -d "${root}/opt/wingman" ]]; then
+    while IFS= read -r -d '' path; do
+      if [[ -d "${path}" ]]; then
+        chmod 0750 "${path}"
+      elif [[ -f "${path}" ]]; then
+        if [[ "$(head -c 2 "${path}")" == "#!" ]]; then
+          chmod 0750 "${path}"
+        else
+          chmod 0640 "${path}"
+        fi
+      fi
+    done < <(find "${root}/opt/wingman" -print0 | LC_ALL=C sort -z)
   fi
 }
 

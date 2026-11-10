@@ -7,6 +7,8 @@ ClamAV signatures are the only automatic update. The rest wait for a person.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -59,6 +61,34 @@ def _slug(value: str) -> str:
     return cleaned.strip("-") or "component"
 
 
+def _seal_body(entry: dict) -> str:
+    return json.dumps(
+        {
+            "version": entry.get("version") or "",
+            "reference": entry.get("reference") or "",
+            "digest": entry.get("digest") or "",
+            "snapshot": entry.get("snapshot") or "",
+        },
+        sort_keys=True,
+    )
+
+
+def _seal_entry(entry: dict) -> dict:
+    sealed = dict(entry)
+    sealed["seal"] = hashlib.sha256(_seal_body(sealed).encode()).hexdigest()
+    return sealed
+
+
+def _unsealed(entry: dict) -> dict:
+    seal = str(entry.get("seal") or "")
+    if not seal:
+        return entry
+    digest = hashlib.sha256(_seal_body(entry).encode()).hexdigest()
+    if not hmac.compare_digest(digest, seal):
+        raise ComponentError("A saved component snapshot was modified. Restore was refused.")
+    return entry
+
+
 def _https(value: str) -> str:
     text = (value or "").strip()
     if not text:
@@ -90,6 +120,45 @@ class ComponentBook:
     def list_rows(self) -> list[dict]:
         rows = [self._view(item) for item in self._shipped()]
         return rows
+
+    def product_identity(self) -> dict:
+        version = ""
+        for path in (self.install / "VERSION", ROOT / "VERSION"):
+            if path.is_file():
+                version = path.read_text().strip()
+                break
+        commit = "unavailable"
+        try:
+            import subprocess
+
+            commit = subprocess.check_output(
+                ["git", "-C", str(self.install if (self.install / ".git").exists() else ROOT), "rev-parse", "HEAD"],
+                text=True,
+                timeout=2,
+                stderr=subprocess.DEVNULL,
+            ).strip() or "unavailable"
+        except (OSError, subprocess.SubprocessError):
+            commit = "unavailable"
+        return {"name": "Wingman", "version": version, "commit": commit}
+
+    def snapshots(self) -> list[dict]:
+        rows = []
+        for component_id, known in self._known_store().items():
+            if not isinstance(known, list):
+                continue
+            for entry in known:
+                if not isinstance(entry, dict):
+                    continue
+                rows.append(
+                    {
+                        "id": component_id,
+                        "version": entry.get("version") or "",
+                        "snapshot": entry.get("snapshot") or "",
+                        "at": entry.get("at") or "",
+                        "sealed": bool(entry.get("seal")),
+                    }
+                )
+        return rows[-30:]
 
     def history(self) -> list[dict]:
         path = self.state / "components-history.jsonl"
@@ -579,6 +648,7 @@ class ComponentBook:
         entry["at"] = _now()
         entry["actor"] = actor
         entry["snapshot"] = snapshot
+        entry = _seal_entry(entry)
         if rows and rows[-1].get("reference") == entry.get("reference") and rows[-1].get("version") == entry.get("version") and rows[-1].get("digest") == entry.get("digest"):
             rows[-1] = entry
         else:
@@ -595,7 +665,7 @@ class ComponentBook:
             if digest and entry.get("digest") == digest and not reference:
                 continue
             if entry.get("version"):
-                return entry
+                return _unsealed(entry)
         return None
 
     def _installed(self) -> dict:

@@ -2,4 +2,5 @@
 -w /etc/wingman/ -p wa -k wingman-config
 -w /srv/wingman/shared/ -p wa -k wingman-files
 -w /usr/bin/wingman -p x -k wingman-cli
+-w /usr/local/bin/wingman -p x -k wingman-cli
 -w /usr/bin/localdesk -p x -k wingman-cli

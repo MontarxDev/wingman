@@ -45,9 +45,195 @@ def as_list(payload, keys: tuple[str, ...]) -> list:
 
 def _service_logs(service: str) -> str:
     try:
-        return compose("logs", "--tail", "80", service)
+        return compose("logs", "--tail", "200", service)
     except SystemExit as exc:
         return str(exc)
+
+
+def _run(command: list[str], cwd: Path | None = None) -> str:
+    completed = subprocess.run(command, cwd=cwd, text=True, capture_output=True, check=False)
+    text = (completed.stdout or "") + (completed.stderr or "")
+    if completed.returncode != 0:
+        return f"(exit {completed.returncode}) {text.strip()}"
+    return text.strip()
+
+
+_STATE_KEYS = ("Status", "Error", "OOMKilled", "ExitCode", "RestartCount", "Health")
+
+
+def parse_container_state(raw: str) -> dict[str, str]:
+    parts = (raw or "").strip().split("|")
+    values = {key: "" for key in _STATE_KEYS}
+    if len(parts) != len(_STATE_KEYS):
+        values["Error"] = (raw or "").strip()[:300]
+        return values
+    for key, value in zip(_STATE_KEYS, parts):
+        values[key] = value.strip()
+    return values
+
+
+def skillspector_problem(first: dict[str, str], second: dict[str, str]) -> str:
+    status = second.get("Status") or ""
+    if status != "running":
+        return f"status {status or 'missing'} exit {second.get('ExitCode', '')} error {second.get('Error', '')}"
+    if second.get("OOMKilled") == "true":
+        return "OOMKilled"
+    health = second.get("Health") or "none"
+    if health not in {"none", "healthy"}:
+        return f"health {health}"
+    if first.get("RestartCount") != second.get("RestartCount"):
+        return f"restart count {first.get('RestartCount')} -> {second.get('RestartCount')}"
+    return ""
+
+
+def ingest_log_problems(logs: str) -> list[str]:
+    problems = []
+    if "timed out" in logs:
+        problems.append("Ingest logged that a call timed out.")
+    if "does not keep the admin password" in logs:
+        problems.append("Ingest logged that it does not keep the admin password.")
+    return problems
+
+
+def _compose_base() -> list[str]:
+    return ["docker", "compose", "--env-file", str(ENV_PATH), "-f", str(ROOT / "compose" / "docker-compose.yml")]
+
+
+def container_state(service: str) -> dict[str, str]:
+    compose_dir = ROOT / "compose"
+    listed = _run([*_compose_base(), "ps", "-aq", service], compose_dir)
+    ident = ""
+    for line in listed.splitlines():
+        if line and not line.startswith("(exit"):
+            ident = line.strip()
+            break
+    if not ident:
+        return parse_container_state("")
+    raw = _run(
+        [
+            "docker",
+            "inspect",
+            "-f",
+            "{{.State.Status}}|{{.State.Error}}|{{.State.OOMKilled}}|{{.State.ExitCode}}|{{.RestartCount}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}",
+            ident,
+        ]
+    )
+    return parse_container_state(raw)
+
+
+def service_diag(service: str, tail: int = 100) -> str:
+    compose_dir = ROOT / "compose"
+    base = _compose_base()
+    lines = [f"{service} logs:", _run([*base, "logs", f"--tail={tail}", service], compose_dir)]
+    listed = _run([*base, "ps", "-aq", service], compose_dir)
+    ident = ""
+    for line in listed.splitlines():
+        if line and not line.startswith("(exit"):
+            ident = line.strip()
+            break
+    if not ident:
+        lines.append(f"{service} container id missing")
+        return "\n".join(lines)
+    state = _run(
+        [
+            "docker",
+            "inspect",
+            "-f",
+            "Status={{.State.Status}} Error={{.State.Error}} OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} RestartCount={{.RestartCount}} Health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}",
+            ident,
+        ]
+    )
+    lines.append(state)
+    health = _run(
+        [
+            "docker",
+            "inspect",
+            "-f",
+            "{{if .State.Health}}{{range .State.Health.Log}}{{.ExitCode}} {{.Output}}\n{{end}}{{else}}none{{end}}",
+            ident,
+        ]
+    )
+    lines.append("health log:")
+    lines.append(health[-2000:])
+    return "\n".join(lines)
+
+
+def handoff_report() -> str:
+    """Where the token file is, which project ingest is in, and whether it can read /state."""
+    env = parse_env(ENV_PATH.read_text()) if ENV_PATH.is_file() else {}
+    state = env.get("WINGMAN_STATE_DIR") or os.environ.get("WINGMAN_STATE_DIR") or "/etc/wingman"
+    token_dir = Path(state) / "ingest"
+    token = token_dir / "webui-token"
+    lines = [
+        f"installer WINGMAN_STATE_DIR={state}",
+        f"process WINGMAN_STATE_DIR={os.environ.get('WINGMAN_STATE_DIR', '')}",
+        f"token path={token}",
+    ]
+    if token_dir.exists():
+        info = token_dir.stat()
+        lines.append(
+            f"host dir mode={oct(info.st_mode & 0o777)} owner={info.st_uid}:{info.st_gid} mtime={int(info.st_mtime)}"
+        )
+    else:
+        lines.append("host dir missing")
+    if token.is_file():
+        info = token.stat()
+        lines.append(
+            f"host file mode={oct(info.st_mode & 0o777)} owner={info.st_uid}:{info.st_gid} bytes={info.st_size} mtime={int(info.st_mtime)}"
+        )
+    else:
+        lines.append("host file missing")
+    lines.append("host ls:")
+    lines.append(_run(["ls", "-la", str(token_dir)]))
+    compose_dir = ROOT / "compose"
+    base = ["docker", "compose", "--env-file", str(ENV_PATH), "-f", str(compose_dir / "docker-compose.yml")]
+    lines.append("compose ls:")
+    lines.append(_run(["docker", "compose", "ls"]))
+    lines.append("compose ps:")
+    lines.append(_run([*base, "ps", "-a", "--format", "{{.Service}} {{.Status}}"], compose_dir))
+    lines.append("compose ps ingest:")
+    lines.append(_run([*base, "ps", "ingest"], compose_dir))
+    lines.append("ingest chat url:")
+    lines.append(
+        _run(
+            [*base, "exec", "-T", "ingest", "python", "-c", "import os; print(os.environ.get('WINGMAN_WEBUI_INTERNAL', ''))"],
+            compose_dir,
+        )
+    )
+    container = _run([*base, "ps", "-q", "ingest"], compose_dir).splitlines()
+    cid = container[0].strip() if container and not container[0].startswith("(exit") else ""
+    if cid:
+        lines.append("ingest started:")
+        lines.append(_run(["docker", "inspect", "-f", "{{.State.StartedAt}} {{.Config.User}}", cid]))
+    lines.append("compose config ingest volume:")
+    config = _run([*base, "config", "--format", "json"], compose_dir)
+    try:
+        payload = json.loads(config)
+        service = (payload.get("services") or {}).get("ingest") or {}
+        lines.append(f"project={payload.get('name', '')}")
+        lines.append(f"user={service.get('user', '')}")
+        lines.append("volumes=" + json.dumps(service.get("volumes") or []))
+        environment = service.get("environment") or {}
+        if isinstance(environment, dict):
+            lines.append(f"WINGMAN_WEBUI_TOKEN={environment.get('WINGMAN_WEBUI_TOKEN', '')}")
+    except json.JSONDecodeError:
+        lines.append("compose config was not json")
+    lines.append("exec id:")
+    lines.append(_run([*base, "exec", "-T", "ingest", "id"], compose_dir))
+    lines.append("exec ls /state:")
+    lines.append(_run([*base, "exec", "-T", "ingest", "ls", "-la", "/state"], compose_dir))
+    lines.append(service_diag("skillspector"))
+    lines.append(service_diag("chat-gate"))
+    for service in ("webui-guard", "ollama-proxy", "ollama"):
+        lines.append(service_diag(service, tail=300))
+    lines.append("wingman-setup journal:")
+    lines.append(_run(["journalctl", "-u", "wingman-setup", "--no-pager"]))
+    lines.append("open-webui logs:")
+    lines.append(_run([*base, "logs", "--tail=300", "open-webui"], compose_dir))
+    script = Path(__file__).resolve().parent / "e2e_diag.py"
+    lines.append("e2e diag dump:")
+    lines.append(_run(["timeout", "120", sys.executable, str(script), "--dump"]))
+    return "\n".join(lines)
 
 
 def compose(*args: str) -> str:
@@ -89,7 +275,25 @@ def knowledge_has_file(client: WebUI, knowledge_id: str) -> bool:
     return bool(items)
 
 
+def assert_skillspector_stable() -> None:
+    problem = "skillspector did not report a state"
+    last = ""
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        first = container_state("skillspector")
+        time.sleep(5)
+        second = container_state("skillspector")
+        last = f"{first}\n{second}"
+        problem = skillspector_problem(first, second)
+        if not problem:
+            return
+        if second.get("Status") in {"restarting", "exited", "dead"}:
+            break
+    fail("skillspector is not running and healthy: " + problem + "\n" + last + "\n" + handoff_report())
+
+
 def drop_and_wait(client: WebUI) -> dict[str, dict]:
+    assert_skillspector_stable()
     for name, text in (("staff", f"The staff office code is {STAFF_CANARY}.\n"), ("finance", f"The finance office code is {FINANCE_CANARY}.\n")):
         folder = SHARED / name
         folder.mkdir(parents=True, exist_ok=True)
@@ -103,11 +307,19 @@ def drop_and_wait(client: WebUI) -> dict[str, dict]:
             if item and knowledge_has_file(client, item["id"]):
                 found[name] = item
         if len(found) == 2:
+            logs = _service_logs("ingest")
+            problems = ingest_log_problems(logs)
+            if problems:
+                fail("\n".join(problems) + "\n" + handoff_report() + "\n" + logs)
+            assert_skillspector_stable()
             return found
         join_operator(client)
         time.sleep(5)
-    logs = "\n".join(_service_logs(name) for name in ("ingest", "open-webui", "ollama-proxy"))
-    fail(f"Ingest did not index both folders. Have {list(found)}.\n{logs}")
+    ingest_logs = _service_logs("ingest")
+    logs = "\n".join([ingest_logs, _service_logs("open-webui"), _service_logs("ollama-proxy")])
+    problems = [f"Ingest did not index both folders. Have {list(found)}."]
+    problems.extend(ingest_log_problems(ingest_logs))
+    fail("\n".join(problems) + "\n" + handoff_report() + "\n" + logs)
     return found
 
 
@@ -118,6 +330,15 @@ def body_of(exc: WebUIError) -> str:
 def must_not_contain(label: str, text: str, canary: str) -> None:
     if canary in text:
         fail(f"{label} leaked {canary}")
+
+
+def seconds_until_fresh_totp(now: float) -> float:
+    """Seconds until the next authenticator step is one second old.
+
+    The installer accepts the current step. The gate rejects that same code.
+    """
+    step = int(now) // 30
+    return max(0.0, ((step + 1) * 30 + 1) - now)
 
 
 def ensure_secret(email: str) -> None:
@@ -134,7 +355,7 @@ def ensure_member(admin: WebUI, group_id: str, user_id: str) -> None:
         admin.request("POST", f"/api/v1/groups/id/{group_id}/users/add", {"user_ids": [user_id]})
     except WebUIError as exc:
         if exc.status not in {400, 409}:
-            fail(f"Could not add {user_id} to {group_id}: {exc}")
+            fail(f"Could not add {user_id} to {group_id}: {exc}\n" + handoff_report())
 
 
 def join_operator(admin: WebUI) -> None:
@@ -177,6 +398,7 @@ def read_knowledge(client: WebUI, knowledge_id: str) -> tuple[int, str]:
 
 
 def main() -> None:
+    print(handoff_report(), flush=True)
     wait_health()
     env = parse_env(ENV_PATH.read_text())
     if "MS365_MCP_OAUTH_TOKEN" in env or "MS365_MCP_OAUTH_TOKEN" in ENV_PATH.read_text():
@@ -194,6 +416,8 @@ def main() -> None:
         fail("Microsoft 365 service is not read-only and per-user")
 
     admin = WebUI("http://127.0.0.1", env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    # apply_access just signed in with this authenticator step.
+    time.sleep(seconds_until_fresh_totp(time.time()))
     admin.signin()
     try:
         admin.request(

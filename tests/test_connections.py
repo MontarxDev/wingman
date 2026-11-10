@@ -7,6 +7,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -133,9 +134,11 @@ class AgentConnectionTests(unittest.TestCase):
         set_runner(None)
         self.tmp.cleanup()
 
-    def login(self):
-        code = totp_code(self.secret, int(time.time()))
-        return self.agent.dispatch("auth.login", {"upn": "admin@example.edu", "password": "correct-horse", "totp": code}, None)
+    def login(self, when: int | None = None):
+        moment = int(time.time()) if when is None else when
+        code = totp_code(self.secret, moment)
+        with patch("lib.admin.agent.time.time", return_value=moment):
+            return self.agent.dispatch("auth.login", {"upn": "admin@example.edu", "password": "correct-horse", "totp": code}, None)
 
     def test_an_auditor_can_see_a_connection_but_cannot_save_or_read_the_token(self):
         session = self.login()["session"]
@@ -161,7 +164,7 @@ class AgentConnectionTests(unittest.TestCase):
             self.agent.dispatch("connections.disconnect", {"id": saved["id"], "confirm": "DISCONNECT", "totp": code}, helpdesk)
         audit = "\n".join(path.read_text() for path in (self.agent.audit).glob("*.jsonl"))
         self.assertNotIn(TOKEN, audit)
-        self.assertIn(ADMIN_GROUP, self.login()["groups"])
+        self.assertIn(ADMIN_GROUP, self.login(int(time.time()) + 90)["groups"])
 
 
 if __name__ == "__main__":

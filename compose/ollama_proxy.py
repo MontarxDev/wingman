@@ -131,13 +131,43 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 if key.lower() in HOP:
                     continue
                 self.send_header(key, value)
+            # Ollama's JSON replies are HTTP/1.1 chunked and the upstream socket
+            # stays open. Reading the raw socket forwards the chunk-size line and
+            # then blocks until the upstream closes, so aiohttp never finishes
+            # the body. response.read() stops at the chunk terminator and the
+            # bytes below are a normal content-length or chunked message.
+            mode = "length" if isinstance(response.length, int) else "chunked"
+            if mode == "length":
+                self.send_header("Content-Length", str(response.length))
+            elif self.command != "HEAD":
+                self.send_header("Transfer-Encoding", "chunked")
             self.send_header("Connection", "close")
             self.end_headers()
-            while True:
-                chunk = response.read(65536)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
+            self.wfile.flush()
+            try:
+                import socket
+
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            if self.command != "HEAD":
+                remaining = response.length if mode == "length" else None
+                while True:
+                    if remaining == 0:
+                        break
+                    amount = 65536 if remaining is None else min(65536, remaining)
+                    chunk = response.read(amount)
+                    if not chunk:
+                        break
+                    if remaining is None:
+                        self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                    else:
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                    self.wfile.flush()
+                if mode == "chunked":
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
         except Exception:
             if not self.wfile.closed:
                 message = b"Ollama proxy could not reach the model runtime."

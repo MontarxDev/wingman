@@ -323,6 +323,12 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "DEFAULT_MODEL_PARAMS": json.dumps({"function_calling": "native"}, separators=(",", ":")),
         }
     )
+    if answers.get("e2e"):
+        # Open WebUI keeps its own default on a normal install. E2E turns on
+        # DEBUG so a knowledge create that never returns still leaves a trace.
+        env["GLOBAL_LOG_LEVEL"] = "DEBUG"
+        # Arms the SIGUSR1 task dump inside Open WebUI. Absent on a normal install.
+        env["WINGMAN_E2E_TASK_DUMP"] = "1"
     password = env["POSTGRES_PASSWORD"]
     database_url = f"postgresql://localdesk:{password}@db:5432/localdesk?sslmode=require"
     env["DATABASE_URL"] = database_url
@@ -488,9 +494,13 @@ def render_caddy(env: dict[str, str]) -> str:
 		reverse_proxy admin:8080
 	}}
 """
+    # 100ms, not -1. Caddy's -1 flush interval holds a normal response until it
+    # ends, which makes time_starttransfer equal time_total for chat tokens.
     chat_proxy = f"""	handle {{
 		header >Content-Security-Policy "{CHAT_CSP}"
-		reverse_proxy chat-gate:8080
+		reverse_proxy chat-gate:8080 {{
+			flush_interval 100ms
+		}}
 	}}
 """
     # chat-gate is stopped while a backup is restored, so this page cannot come from the gate.
@@ -549,32 +559,59 @@ def render_caddy(env: dict[str, str]) -> str:
 		protocols tls1.2 tls1.3
 	}
 """
+    # An explicit http:// site is not redirected to HTTPS. A bare :80 site is,
+    # and urllib then follows the 308 to https://127.0.0.1 with no SNI.
+    # default_sni plus a certificate that includes the IP makes that URL work too.
+    routes = f"{security}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}"
+    local_tls = """
+	tls /etc/caddy/localhost.crt /etc/caddy/localhost.key {
+		protocols tls1.2 tls1.3
+	}
+"""
+    local_http = f"""http://127.0.0.1, http://localhost {{
+{routes}}}
+"""
+    local_https = f"""https://127.0.0.1, https://localhost {{
+{security}{local_tls}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
+"""
+    # default_sni is a global option. Caddy 2.11 rejects it inside servers {}.
+    global_options = """	default_sni localhost
+	servers {
+		max_header_size 16kb
+		protocols h1 h2
+	}
+"""
     if domain:
         email = env.get("WEBUI_ADMIN_EMAIL", "admin@localhost")
         return f"""{{
 	email {email}
 	admin off
-	servers {{
-		max_header_size 16kb
-		protocols h1 h2
-	}}
-}}
+{global_options}}}
 
 {domain} {{
 {security}{tls}	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 {breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
+
+{local_http}
+{local_https}"""
+    lan_https = f"""https:// {{
+	tls internal {{
+		protocols tls1.2 tls1.3
+	}}
+{security}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
 """
     return f"""{{
 	admin off
-	auto_https off
-	servers {{
-		max_header_size 16kb
-	}}
+{global_options}}}
+
+http://:80 {{
+	@not_local not remote_ip 127.0.0.1/32 ::1/128
+	redir @not_local https://{{host}}{{uri}} permanent
 }}
 
-:80 {{
-{security}{breakglass}{m365}{admin_proxy}{chat_proxy}{maintenance}}}
-"""
+{lan_https}
+{local_http}
+{local_https}"""
 
 
 def main() -> None:
