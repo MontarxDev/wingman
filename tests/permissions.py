@@ -228,6 +228,11 @@ def handoff_report() -> str:
         lines.append(service_diag(service, tail=300))
     lines.append("wingman-setup journal:")
     lines.append(_run(["journalctl", "-u", "wingman-setup", "--no-pager"]))
+    lines.append("open-webui logs:")
+    lines.append(_run([*base, "logs", "--tail=300", "open-webui"], compose_dir))
+    script = Path(__file__).resolve().parent / "e2e_diag.py"
+    lines.append("e2e diag dump:")
+    lines.append(_run(["timeout", "120", sys.executable, str(script), "--dump"]))
     return "\n".join(lines)
 
 

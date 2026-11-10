@@ -8,16 +8,81 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
+
+# The wizard stores installer lines here and does not echo them to stdout,
+# so journalctl -u wingman-setup never contains the embed-warm lines.
+EMBED_WARM_NOTE = (
+    "diag: embed-warm: lib.embed_warm runs on an e2e install. "
+    "setup.py skips it only when pull_only is set, not because WINGMAN_E2E=1. "
+    "The wizard InstallLog writes the lines to /etc/wingman/install.log with echo unset, "
+    "so they never reach the wingman-setup journal."
+)
+_SECRET_KEY = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|DATABASE_URL|PGVECTOR_DB_URL|JWT)", re.IGNORECASE)
 
 # Under a few minutes, and shorter than the host's hard stop.
 PROBE_TIMEOUT = 140
 PROBE_NAME = "diag-probe"
 DIRECT_BASE = "http://127.0.0.1:8090"
 EMBED_URL = "http://ollama-proxy:11434/api/embed"
+
+
+def redact_env(text: str) -> str:
+    """Hide secret values. Keep GLOBAL_LOG_LEVEL and the RAG, vector, and Ollama settings."""
+    kept = []
+    for line in (text or "").splitlines():
+        raw = line[7:] if line.startswith("export ") else line
+        if "=" not in raw:
+            kept.append(line)
+            continue
+        key, _, _value = raw.partition("=")
+        if _SECRET_KEY.search(key):
+            prefix = "export " if line.startswith("export ") else ""
+            kept.append(f"{prefix}{key}=<redacted>")
+        else:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def scrub_secrets(text: str, secrets: list[str]) -> str:
+    cleaned = text or ""
+    for secret in secrets:
+        if secret and len(secret) >= 6:
+            cleaned = cleaned.replace(secret, "<redacted>")
+    return cleaned
+
+
+def embed_warm_lines(text: str) -> list[str]:
+    hits = []
+    for line in (text or "").splitlines():
+        if "embed warm" in line.lower() or "Loading the embedding model" in line:
+            hits.append(line.strip())
+    return hits
+
+
+def descendants(root: int, children: dict[int, list[int]]) -> list[int]:
+    """Host pids under a container's init, not including the init itself."""
+    found: list[int] = []
+    seen: set[int] = set()
+    stack = [root]
+    while stack:
+        pid = stack.pop()
+        for child in children.get(pid, []):
+            if child in seen:
+                continue
+            seen.add(child)
+            found.append(child)
+            stack.append(child)
+    return found
+
+
+def is_python_cmdline(text: str) -> bool:
+    low = (text or "").lower()
+    return "python" in low or "uvicorn" in low
 
 
 def _snippet(text: str) -> str:

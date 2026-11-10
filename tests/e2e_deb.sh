@@ -44,10 +44,11 @@ python3 -m venv /opt/wingman-e2e-venv
 /opt/wingman-e2e-venv/bin/pip install playwright
 /opt/wingman-e2e-venv/bin/playwright install --with-deps chromium
 dump_e2e_failure() {
-  echo "diag dump: webui-guard ollama-proxy ollama"
-  docker compose --env-file /etc/wingman/env -f /opt/wingman/compose/docker-compose.yml logs --tail 300 webui-guard ollama-proxy ollama || true
+  echo "diag dump: webui-guard ollama-proxy ollama open-webui"
+  docker compose --env-file /etc/wingman/env -f /opt/wingman/compose/docker-compose.yml logs --tail 300 webui-guard ollama-proxy ollama open-webui || true
   echo "diag dump: wingman-setup"
   journalctl -u wingman-setup --no-pager || true
+  timeout 120 python3 "${ROOT}/tests/e2e_diag.py" --dump || true
 }
 on_err() {
   status=$?
@@ -58,6 +59,7 @@ trap on_err ERR
 
 /opt/wingman-e2e-venv/bin/python "${ROOT}/tests/e2e_wizard.py"
 # Probes only. A timeout here is a diag line, not a failed install.
+timeout 120 /opt/wingman-e2e-venv/bin/pip install py-spy || echo "diag: pyspy install failed"
 python3 "${ROOT}/tests/e2e_diag.py" || true
 /opt/wingman-e2e-venv/bin/python "${ROOT}/tests/permissions.py"
 
