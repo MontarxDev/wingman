@@ -121,10 +121,10 @@ def container_state(service: str) -> dict[str, str]:
     return parse_container_state(raw)
 
 
-def service_diag(service: str) -> str:
+def service_diag(service: str, tail: int = 100) -> str:
     compose_dir = ROOT / "compose"
     base = _compose_base()
-    lines = [f"{service} logs:", _run([*base, "logs", "--tail", "100", service], compose_dir)]
+    lines = [f"{service} logs:", _run([*base, "logs", f"--tail={tail}", service], compose_dir)]
     listed = _run([*base, "ps", "-aq", service], compose_dir)
     ident = ""
     for line in listed.splitlines():
@@ -224,6 +224,10 @@ def handoff_report() -> str:
     lines.append(_run([*base, "exec", "-T", "ingest", "ls", "-la", "/state"], compose_dir))
     lines.append(service_diag("skillspector"))
     lines.append(service_diag("chat-gate"))
+    for service in ("webui-guard", "ollama-proxy", "ollama"):
+        lines.append(service_diag(service, tail=300))
+    lines.append("wingman-setup journal:")
+    lines.append(_run(["journalctl", "-u", "wingman-setup", "--no-pager"]))
     return "\n".join(lines)
 
 

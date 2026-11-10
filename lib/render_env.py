@@ -323,6 +323,10 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "DEFAULT_MODEL_PARAMS": json.dumps({"function_calling": "native"}, separators=(",", ":")),
         }
     )
+    if answers.get("e2e"):
+        # Open WebUI keeps its own default on a normal install. E2E turns on
+        # DEBUG so a knowledge create that never returns still leaves a trace.
+        env["GLOBAL_LOG_LEVEL"] = "DEBUG"
     password = env["POSTGRES_PASSWORD"]
     database_url = f"postgresql://localdesk:{password}@db:5432/localdesk?sslmode=require"
     env["DATABASE_URL"] = database_url
