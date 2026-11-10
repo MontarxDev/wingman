@@ -351,18 +351,21 @@ def _probe_chat(base: str) -> None:
     import socket
     from urllib.parse import urlsplit
 
-    from lib.dial import ordered_addresses
-
     parts = urlsplit(base)
     host = parts.hostname or ""
     port = parts.port or (443 if parts.scheme == "https" else 80)
     print(f"ingest: chat {base}", flush=True)
-    infos = ordered_addresses(host, port)
-    if not infos:
-        print(f"ingest: resolve {host}: no addresses", flush=True)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        print(f"ingest: resolve {host}: {exc}", flush=True)
         return
+    seen: set[str] = set()
     for info in infos:
         ip = info[4][0]
+        if ip in seen:
+            continue
+        seen.add(ip)
         sock = socket.socket(info[0], info[1], info[2])
         try:
             sock.settimeout(3)

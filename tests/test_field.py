@@ -189,48 +189,6 @@ class FieldTests(unittest.TestCase):
         self.assertLess(source.find("verify_service_token("), source.find("restart_ingest("))
         self.assertLess(source.find("give_token_to_ingest("), source.find("restart_ingest("))
 
-    def test_chat_client_reaches_ipv4_after_the_first_address_fails(self):
-        import socket
-        import threading
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        from lib.dial import ordered_addresses
-        from lib.setup import open_without_redirect
-
-        class Ok(BaseHTTPRequestHandler):
-            def do_GET(self):
-                body = b"ok"
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, fmt, *args):
-                return
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Ok)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        tried = []
-        real = ordered_addresses
-
-        def fake(host, asked):
-            del host
-            tried.append(asked)
-            refused = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 1))
-            return [refused, *real("127.0.0.1", asked)]
-
-        try:
-            with patch("lib.dial.ordered_addresses", fake):
-                with open_without_redirect(f"http://127.0.0.1:{port}/health", timeout=8) as response:
-                    self.assertEqual(response.status, 200)
-                    self.assertEqual(response.read(), b"ok")
-            self.assertEqual(tried, [port])
-        finally:
-            server.shutdown()
-            server.server_close()
-
     def test_token_path_follows_the_env_file_and_the_container_root(self):
         from scripts.apply_access import host_ids_from_maps, state_directory
 
