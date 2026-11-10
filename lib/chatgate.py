@@ -227,15 +227,16 @@ class _LiveStream:
 def _upstream_timeout() -> float:
     """How long one call to webui-guard may sit before a 504.
 
-    Ingest's own client stops at 120 seconds. This stays under that.
+    The guard gives up a little sooner and names open-webui. Ingest's own
+    client stops at 120 seconds, so this one try stays inside that.
     """
-    raw = os.environ.get("WINGMAN_UPSTREAM_TIMEOUT", "20")
+    raw = os.environ.get("WINGMAN_UPSTREAM_TIMEOUT", "60")
     try:
         value = float(raw)
     except ValueError:
-        return 20.0
+        return 60.0
     if value <= 0:
-        return 20.0
+        return 60.0
     return value
 
 
@@ -1394,7 +1395,7 @@ class Gate:
                     return response.status, response_headers, live
                 raw = response.read()
                 response_headers = [(key, value) for key, value in response.getheaders()]
-                if response.status in {502, 503, 504} and retry_status and attempt < 1:
+                if response.status in {502, 503} and retry_status and attempt < 1:
                     time.sleep(0.05 * (attempt + 1))
                     continue
                 return response.status, response_headers, raw

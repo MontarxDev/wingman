@@ -45,14 +45,57 @@ UPSTREAM_TIMEOUT = (
 
 
 def _upstream_wait() -> float:
-    raw = os.environ.get("WINGMAN_GUARD_UPSTREAM_TIMEOUT", "20")
+    """How long Open WebUI may sit before this guard answers 504.
+
+    Chat-gate's own budget is longer than this, and ingest's client stops at
+    120 seconds. A hang has to surface before that client gives up.
+    """
+    raw = os.environ.get("WINGMAN_GUARD_UPSTREAM_TIMEOUT", "45")
     try:
         value = float(raw)
     except ValueError:
-        return 20.0
+        return 45.0
     if value <= 0:
-        return 20.0
+        return 45.0
     return value
+
+
+def _content_length(head: bytes) -> int:
+    for line in head.split(b"\r\n")[1:]:
+        if line.lower().startswith(b"content-length:"):
+            try:
+                return max(0, int(line.split(b":", 1)[1].strip()))
+            except ValueError:
+                return 0
+    return 0
+
+
+def _send_request(client: socket.socket, upstream: socket.socket, raw: bytes) -> None:
+    """Forward the whole request, including a body that arrives after the headers.
+
+    Waiting for Open WebUI first deadlocks: it will not answer until the body
+    arrives, and this process will not read the body until Open WebUI answers.
+    """
+    head, sep, pending = raw.partition(b"\r\n\r\n")
+    if not sep:
+        upstream.sendall(raw)
+        return
+    upstream.sendall(_without_secret(head + sep))
+    length = _content_length(head)
+    if length <= 0:
+        return
+    if len(pending) >= length:
+        upstream.sendall(pending[:length])
+        return
+    if pending:
+        upstream.sendall(pending)
+    left = length - len(pending)
+    while left > 0:
+        chunk = client.recv(min(65536, left))
+        if not chunk:
+            return
+        upstream.sendall(chunk)
+        left -= len(chunk)
 
 
 def _read_until_headers(sock: socket.socket) -> bytes:
@@ -170,7 +213,8 @@ def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port:
                 pass
             return
         try:
-            upstream.sendall(_without_secret(raw))
+            client.settimeout(wait)
+            _send_request(client, upstream, raw)
             upstream.settimeout(wait)
             try:
                 forwarded = _read_until_headers(upstream)

@@ -182,6 +182,79 @@ class GuardForwardTests(unittest.TestCase):
             else:
                 os.environ["WINGMAN_GUARD_UPSTREAM_TIMEOUT"] = previous
 
+    def test_a_body_that_arrives_after_the_headers_is_forwarded(self):
+        from compose.webui_guard import serve
+
+        seen = []
+        ready = threading.Event()
+        port_box: list[int] = []
+
+        def upstream() -> None:
+            server = socket.socket()
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(4)
+            port_box.append(server.getsockname()[1])
+            ready.set()
+            client, _addr = server.accept()
+            data = b""
+            client.settimeout(2)
+            try:
+                while b"user-ids" not in data and len(data) < 65536:
+                    chunk = client.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+            except OSError:
+                pass
+            seen.append(data)
+            client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            client.close()
+            server.close()
+
+        thread = threading.Thread(target=upstream, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        guard_port = probe.getsockname()[1]
+        probe.close()
+        guard = threading.Thread(
+            target=serve,
+            args=(f"127.0.0.1:{guard_port}", f"http://127.0.0.1:{port_box[0]}", SECRET),
+            daemon=True,
+        )
+        guard.start()
+        self._wait(guard_port)
+        body = b'{"user_ids":["user-ids"]}'
+        head = (
+            b"POST /api/v1/groups/id/abc/users/add HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+            b"X-Wingman-Gate: " + SECRET.encode() + b"\r\n"
+            b"\r\n"
+        )
+        sock = socket.create_connection(("127.0.0.1", guard_port), timeout=2)
+        sock.sendall(head)
+        time.sleep(0.05)
+        sock.sendall(body)
+        sock.settimeout(2)
+        reply = b""
+        try:
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                reply += chunk
+        except OSError:
+            pass
+        sock.close()
+        self.assertIn(b"200", reply)
+        self.assertTrue(seen)
+        self.assertIn(b"user-ids", seen[0])
+        self.assertNotIn(SECRET.encode(), seen[0])
+
     def _wait(self, port: int) -> None:
         for _ in range(50):
             try:

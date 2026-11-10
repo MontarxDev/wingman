@@ -346,7 +346,7 @@ def ensure_member(admin: WebUI, group_id: str, user_id: str) -> None:
         admin.request("POST", f"/api/v1/groups/id/{group_id}/users/add", {"user_ids": [user_id]})
     except WebUIError as exc:
         if exc.status not in {400, 409}:
-            fail(f"Could not add {user_id} to {group_id}: {exc}")
+            fail(f"Could not add {user_id} to {group_id}: {exc}\n" + handoff_report())
 
 
 def join_operator(admin: WebUI) -> None:
