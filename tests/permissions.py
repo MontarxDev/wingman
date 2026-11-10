@@ -120,6 +120,15 @@ def must_not_contain(label: str, text: str, canary: str) -> None:
         fail(f"{label} leaked {canary}")
 
 
+def seconds_until_fresh_totp(now: float) -> float:
+    """Seconds until the next authenticator step is one second old.
+
+    The installer accepts the current step. The gate rejects that same code.
+    """
+    step = int(now) // 30
+    return max(0.0, ((step + 1) * 30 + 1) - now)
+
+
 def ensure_secret(email: str) -> None:
     from lib.retrieval import enroll_totp
 
@@ -194,6 +203,8 @@ def main() -> None:
         fail("Microsoft 365 service is not read-only and per-user")
 
     admin = WebUI("http://127.0.0.1", env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    # apply_access just signed in with this authenticator step.
+    time.sleep(seconds_until_fresh_totp(time.time()))
     admin.signin()
     try:
         admin.request(

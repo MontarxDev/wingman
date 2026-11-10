@@ -777,5 +777,16 @@ def _events(root: Path, name: str) -> list[dict]:
     return rows
 
 
+class FreshTotpDelayTests(unittest.TestCase):
+    def test_the_wait_lands_in_the_next_authenticator_step(self):
+        from tests.permissions import seconds_until_fresh_totp
+
+        for now in (0.0, 1.0, 29.2, 30.0, 59.9):
+            delay = seconds_until_fresh_totp(now)
+            landed = now + delay
+            self.assertGreaterEqual(landed, ((int(now) // 30 + 1) * 30) + 1)
+            self.assertLessEqual(delay, 31)
+
+
 if __name__ == "__main__":
     unittest.main()
