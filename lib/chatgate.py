@@ -240,6 +240,25 @@ def _upstream_timeout() -> float:
     return value
 
 
+def _call_budget(method: str, path: str) -> float:
+    """Knowledge create waits on an embedding call. Other calls keep the short budget.
+
+    The guard allows that route 100 seconds and then names open-webui. This
+    side waits 110, still inside ingest's 120 second client.
+    """
+    target = path.split("?", 1)[0].rstrip("/")
+    if method.upper() != "POST" or target != "/api/v1/knowledge/create":
+        return _upstream_timeout()
+    raw = os.environ.get("WINGMAN_KNOWLEDGE_TIMEOUT", "110")
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 110.0
+    if value <= 0:
+        value = 110.0
+    return min(value, 110.0)
+
+
 class Gate:
     def __init__(
         self,
@@ -334,6 +353,7 @@ class Gate:
                     return
                 body = self.rfile.read(length) if length else b""
                 client = self.client_address[0] if isinstance(self.client_address, tuple) else ""
+                started = time.monotonic()
                 status, headers, raw = gate.serve(
                     method,
                     self.path,
@@ -341,7 +361,9 @@ class Gate:
                     body,
                     client,
                 )
-                if target not in {"/health", "/healthz"}:
+                if target.rstrip("/") == "/api/v1/knowledge/create":
+                    gate._note(f"{method} {target} -> {status} in {time.monotonic() - started:.1f}s")
+                elif target not in {"/health", "/healthz"}:
                     gate._note(f"{method} {target} -> {status}")
                 self.send_response(status)
                 # Upstream responses are already decoded. Forwarding
@@ -1375,7 +1397,7 @@ class Gate:
         retry_status = method == "GET" or target in {"/api/chat/completions", "/api/v1/chat/completions"}
         # Ingest gives up at 120s. Three 60s tries never answer it. One refused
         # connection is retried. A silent upstream returns immediately.
-        budget = _upstream_timeout()
+        budget = _call_budget(method, path)
         name = parts.hostname or "webui-guard"
         refused = json.dumps({"detail": f"{name} did not answer"}).encode()
         for attempt in range(2):

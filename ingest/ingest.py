@@ -114,15 +114,21 @@ def ensure_knowledge(client: WebUI, group: dict) -> dict:
         existing["access_grants"] = grants
         _note_catalog({"id": existing["id"], "knowledge": name, "kind": "collection", "name": name, "text": "", "allow_groups": [name]})
         return existing
-    created = client.request(
-        "POST",
-        "/api/v1/knowledge/create",
-        {
-            "name": name,
-            "description": f"Files dropped in /srv/wingman/shared/{name}",
-            "access_grants": grants,
-        },
-    )
+    started = time.monotonic()
+    try:
+        created = client.request(
+            "POST",
+            "/api/v1/knowledge/create",
+            {
+                "name": name,
+                "description": f"Files dropped in /srv/wingman/shared/{name}",
+                "access_grants": grants,
+            },
+        )
+    except (WebUIError, TimeoutError, OSError):
+        print(f"ingest: knowledge/create {name} {time.monotonic() - started:.1f}s", flush=True)
+        raise
+    print(f"ingest: knowledge/create {name} {time.monotonic() - started:.1f}s", flush=True)
     _note_catalog({"id": created["id"], "knowledge": name, "kind": "collection", "name": name, "text": "", "allow_groups": [name]})
     return created
 

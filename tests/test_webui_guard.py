@@ -255,6 +255,159 @@ class GuardForwardTests(unittest.TestCase):
         self.assertIn(b"user-ids", seen[0])
         self.assertNotIn(SECRET.encode(), seen[0])
 
+    def test_headers_without_a_terminator_are_not_forwarded(self):
+        from compose.webui_guard import serve
+
+        seen = []
+        ready = threading.Event()
+        port_box: list[int] = []
+
+        def upstream() -> None:
+            server = socket.socket()
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(4)
+            port_box.append(server.getsockname()[1])
+            ready.set()
+            server.settimeout(1)
+            try:
+                client, _addr = server.accept()
+            except OSError:
+                server.close()
+                return
+            client.settimeout(1)
+            data = b""
+            try:
+                while len(data) < 65536:
+                    chunk = client.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+            except OSError:
+                pass
+            seen.append(data)
+            client.close()
+            server.close()
+
+        thread = threading.Thread(target=upstream, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        guard_port = probe.getsockname()[1]
+        probe.close()
+        guard = threading.Thread(
+            target=serve,
+            args=(f"127.0.0.1:{guard_port}", f"http://127.0.0.1:{port_box[0]}", SECRET),
+            daemon=True,
+        )
+        guard.start()
+        self._wait(guard_port)
+        raw = (
+            b"POST /api/v1/knowledge/create HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"X-Wingman-Gate: " + SECRET.encode() + b"\r\n"
+            b"Authorization: Bearer keep-this-off-the-upstream\r\n"
+        )
+        sock = socket.create_connection(("127.0.0.1", guard_port), timeout=2)
+        sock.sendall(raw)
+        sock.shutdown(socket.SHUT_WR)
+        sock.settimeout(2)
+        reply = b""
+        try:
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                reply += chunk
+        except OSError:
+            pass
+        sock.close()
+        time.sleep(0.2)
+        self.assertIn(b"431", reply)
+        self.assertNotIn(b"504", reply)
+        self.assertEqual(seen, [])
+        self.assertNotIn(SECRET.encode(), b"".join(seen))
+
+    def test_knowledge_create_waits_longer_than_other_calls(self):
+        from compose.webui_guard import serve
+
+        ready = threading.Event()
+        port_box: list[int] = []
+
+        def upstream() -> None:
+            server = socket.socket()
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(4)
+            port_box.append(server.getsockname()[1])
+            ready.set()
+            for _ in range(2):
+                server.settimeout(2)
+                client, _addr = server.accept()
+                data = b""
+                client.settimeout(2)
+                try:
+                    while b"\r\n\r\n" not in data:
+                        chunk = client.recv(4096)
+                        if not chunk:
+                            break
+                        data += chunk
+                except OSError:
+                    pass
+                time.sleep(0.5)
+                client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                client.close()
+            server.close()
+
+        thread = threading.Thread(target=upstream, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        guard_port = probe.getsockname()[1]
+        probe.close()
+        previous_short = os.environ.get("WINGMAN_GUARD_UPSTREAM_TIMEOUT")
+        previous_long = os.environ.get("WINGMAN_GUARD_KNOWLEDGE_TIMEOUT")
+        os.environ["WINGMAN_GUARD_UPSTREAM_TIMEOUT"] = "0.2"
+        os.environ["WINGMAN_GUARD_KNOWLEDGE_TIMEOUT"] = "1.5"
+        guard = threading.Thread(
+            target=serve,
+            args=(f"127.0.0.1:{guard_port}", f"http://127.0.0.1:{port_box[0]}", SECRET),
+            daemon=True,
+        )
+        guard.start()
+        self._wait(guard_port)
+        try:
+            groups = self._send(
+                guard_port,
+                b"GET /api/v1/groups/ HTTP/1.1\r\nHost: localhost\r\nX-Wingman-Gate: " + SECRET.encode() + b"\r\n\r\n",
+            )
+            self.assertIn(b"504", groups)
+            started = time.time()
+            body = b'{"name":"finance"}'
+            created = self._send(
+                guard_port,
+                b"POST /api/v1/knowledge/create HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
+                + str(len(body)).encode()
+                + b"\r\nX-Wingman-Gate: "
+                + SECRET.encode()
+                + b"\r\n\r\n"
+                + body,
+            )
+            self.assertLess(time.time() - started, 1.5)
+            self.assertIn(b"200", created)
+            self.assertNotIn(b"504", created)
+        finally:
+            if previous_short is None:
+                os.environ.pop("WINGMAN_GUARD_UPSTREAM_TIMEOUT", None)
+            else:
+                os.environ["WINGMAN_GUARD_UPSTREAM_TIMEOUT"] = previous_short
+            if previous_long is None:
+                os.environ.pop("WINGMAN_GUARD_KNOWLEDGE_TIMEOUT", None)
+            else:
+                os.environ["WINGMAN_GUARD_KNOWLEDGE_TIMEOUT"] = previous_long
+
     def _wait(self, port: int) -> None:
         for _ in range(50):
             try:

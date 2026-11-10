@@ -13,6 +13,7 @@ import os
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,22 +43,40 @@ UPSTREAM_TIMEOUT = (
     b"\r\n"
     + _UPSTREAM_BODY
 )
+_TOO_LARGE_BODY = b'{"detail":"Request headers did not end."}'
+TOO_LARGE = (
+    b"HTTP/1.1 431 Request Header Fields Too Large\r\n"
+    b"Content-Type: application/json\r\n"
+    b"Content-Length: " + str(len(_TOO_LARGE_BODY)).encode() + b"\r\n"
+    b"Connection: close\r\n"
+    b"\r\n"
+    + _TOO_LARGE_BODY
+)
 
 
-def _upstream_wait() -> float:
+def _bounded(raw: str | None, default: float) -> float:
+    try:
+        value = float(raw) if raw not in (None, "") else default
+    except ValueError:
+        return default
+    if value <= 0:
+        return default
+    return value
+
+
+def _upstream_wait(path: str = "") -> float:
     """How long Open WebUI may sit before this guard answers 504.
 
-    Chat-gate's own budget is longer than this, and ingest's client stops at
-    120 seconds. A hang has to surface before that client gives up.
+    A knowledge create waits on the embedding call before it sends headers.
+    That one route gets its own budget. It stays under chat-gate's budget for
+    the same route, and under ingest's 120 second client. Every other call
+    keeps the short budget.
     """
-    raw = os.environ.get("WINGMAN_GUARD_UPSTREAM_TIMEOUT", "45")
-    try:
-        value = float(raw)
-    except ValueError:
-        return 45.0
-    if value <= 0:
-        return 45.0
-    return value
+    target = path.split("?", 1)[0].rstrip("/")
+    if target == "/api/v1/knowledge/create":
+        # 100s here, 110s at chat-gate, 120s at ingest.
+        return min(_bounded(os.environ.get("WINGMAN_GUARD_KNOWLEDGE_TIMEOUT"), 100.0), 100.0)
+    return _bounded(os.environ.get("WINGMAN_GUARD_UPSTREAM_TIMEOUT"), 45.0)
 
 
 def _content_length(head: bytes) -> int:
@@ -70,32 +89,33 @@ def _content_length(head: bytes) -> int:
     return 0
 
 
-def _send_request(client: socket.socket, upstream: socket.socket, raw: bytes) -> None:
+def _send_request(client: socket.socket, upstream: socket.socket, raw: bytes) -> bool:
     """Forward the whole request, including a body that arrives after the headers.
 
     Waiting for Open WebUI first deadlocks: it will not answer until the body
     arrives, and this process will not read the body until Open WebUI answers.
+    Headers that never end are not forwarded. The gate secret is in that block.
     """
     head, sep, pending = raw.partition(b"\r\n\r\n")
     if not sep:
-        upstream.sendall(raw)
-        return
+        return False
     upstream.sendall(_without_secret(head + sep))
     length = _content_length(head)
     if length <= 0:
-        return
+        return True
     if len(pending) >= length:
         upstream.sendall(pending[:length])
-        return
+        return True
     if pending:
         upstream.sendall(pending)
     left = length - len(pending)
     while left > 0:
         chunk = client.recv(min(65536, left))
         if not chunk:
-            return
+            return True
         upstream.sendall(chunk)
         left -= len(chunk)
+    return True
 
 
 def _read_until_headers(sock: socket.socket) -> bytes:
@@ -188,6 +208,14 @@ def _relay(left: socket.socket, right: socket.socket) -> None:
                 return
 
 
+def _guard_note(method: str, path: str, elapsed: float, outcome: str) -> None:
+    """One line for a knowledge create, and for any call that does not answer."""
+    target = path.split("?", 1)[0].rstrip("/")
+    if target != "/api/v1/knowledge/create" and outcome == "answered":
+        return
+    print(f"guard: {method} {path} open-webui {elapsed:.1f}s {outcome}", flush=True)
+
+
 def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port: int, secret: str) -> None:
     client.settimeout(15)
     try:
@@ -197,16 +225,28 @@ def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port:
             if not chunk:
                 break
             raw += chunk
+        if b"\r\n\r\n" not in raw:
+            try:
+                client.sendall(TOO_LARGE)
+            except OSError:
+                pass
+            return
         if not admit(peer, raw, secret):
             try:
                 client.sendall(REFUSED)
             except OSError:
                 pass
             return
-        wait = _upstream_wait()
+        head = raw.split(b"\r\n\r\n", 1)[0].decode("latin1", "replace")
+        request_line = head.split("\r\n", 1)[0].split(" ")
+        method = request_line[0] if request_line else ""
+        path = _path(head)
+        wait = _upstream_wait(path)
+        started = time.monotonic()
         try:
             upstream = socket.create_connection((upstream_host, upstream_port), timeout=wait)
         except OSError:
+            _guard_note(method, path, time.monotonic() - started, "connect failed")
             try:
                 client.sendall(UPSTREAM_TIMEOUT)
             except OSError:
@@ -214,22 +254,31 @@ def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port:
             return
         try:
             client.settimeout(wait)
-            _send_request(client, upstream, raw)
+            if not _send_request(client, upstream, raw):
+                _guard_note(method, path, time.monotonic() - started, "headers did not end")
+                try:
+                    client.sendall(TOO_LARGE)
+                except OSError:
+                    pass
+                return
             upstream.settimeout(wait)
             try:
                 forwarded = _read_until_headers(upstream)
             except TimeoutError:
+                _guard_note(method, path, time.monotonic() - started, "no response headers")
                 try:
                     client.sendall(UPSTREAM_TIMEOUT)
                 except OSError:
                     pass
                 return
             if b"\r\n\r\n" not in forwarded:
+                _guard_note(method, path, time.monotonic() - started, "no response headers")
                 try:
                     client.sendall(UPSTREAM_TIMEOUT)
                 except OSError:
                     pass
                 return
+            _guard_note(method, path, time.monotonic() - started, "answered")
             client.sendall(forwarded)
             # Headers are in. The rest of a stream may pause between tokens.
             # select in _relay still stops a silent socket; this caps a stuck write.

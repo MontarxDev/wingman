@@ -1021,6 +1021,11 @@ def _apply(raw: dict, log=log_print) -> dict:
         log.begin("embed")
     log(f"Downloading the embedding model ({embed_pull}).")
     _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", embed_pull)
+    if not pull_only:
+        # Direct to the proxy, not through the guard. The first call loads the
+        # model. The second shows whether a later knowledge create is past that.
+        log(f"Loading the embedding model ({embed_pull}) before the first knowledge base.")
+        _compose(env, log, "exec", "-T", "open-webui", "python3", "-m", "lib.embed_warm", embed_pull)
     if pull_only:
         if hold_updates:
             if updates.exists():
