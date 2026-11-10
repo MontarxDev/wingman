@@ -131,6 +131,18 @@ class FieldTests(unittest.TestCase):
         from lib.webui import WebUI, WebUIError
 
         with tempfile.TemporaryDirectory() as tmp:
+            from ingest.ingest import read_host_token
+
+            late = Path(tmp) / "late-token"
+            waiting = WebUI("http://example.invalid", "ada@example.edu", "")
+            read_host_token(waiting, late)
+            self.assertEqual(waiting.token, "")
+            late.write_text("fresh-token\n")
+            read_host_token(waiting, late)
+            self.assertEqual(waiting.token, "fresh-token")
+            late.write_text("replaced\n")
+            read_host_token(waiting, late)
+            self.assertEqual(waiting.token, "fresh-token")
             token_path = Path(tmp) / "webui-token"
             token_path.write_text("cached-token\n")
             client = WebUI("http://example.invalid", "ada@example.edu", "secret", token_path=token_path)

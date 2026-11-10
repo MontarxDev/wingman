@@ -311,6 +311,16 @@ def scan_once(client: WebUI, state: dict) -> None:
     scan_sources(client, state)
 
 
+def read_host_token(client: WebUI, token_path: Path) -> None:
+    """Load a token the host wrote after this process started. A held token stays."""
+    if client.token or not token_path.is_file():
+        return
+    try:
+        client.token = token_path.read_text().strip()
+    except OSError:
+        return
+
+
 def _no_admin_secret(totp: str | None = None, *, force: bool = False) -> dict:
     del totp, force
     raise WebUIError(401, "Ingest does not keep the admin password. Refresh the token on the host.", "/api/v1/auths/signin")
@@ -325,6 +335,7 @@ def main() -> None:
         client.token = token_path.read_text().strip()
     state = load_state()
     while True:
+        read_host_token(client, token_path)
         try:
             scan_once(client, state)
         except WebUIError as exc:
