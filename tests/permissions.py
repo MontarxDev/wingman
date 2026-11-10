@@ -45,9 +45,75 @@ def as_list(payload, keys: tuple[str, ...]) -> list:
 
 def _service_logs(service: str) -> str:
     try:
-        return compose("logs", "--tail", "80", service)
+        return compose("logs", "--tail", "200", service)
     except SystemExit as exc:
         return str(exc)
+
+
+def _run(command: list[str], cwd: Path | None = None) -> str:
+    completed = subprocess.run(command, cwd=cwd, text=True, capture_output=True, check=False)
+    text = (completed.stdout or "") + (completed.stderr or "")
+    if completed.returncode != 0:
+        return f"(exit {completed.returncode}) {text.strip()}"
+    return text.strip()
+
+
+def handoff_report() -> str:
+    """Where the token file is, which project ingest is in, and whether it can read /state."""
+    env = parse_env(ENV_PATH.read_text()) if ENV_PATH.is_file() else {}
+    state = env.get("WINGMAN_STATE_DIR") or os.environ.get("WINGMAN_STATE_DIR") or "/etc/wingman"
+    token_dir = Path(state) / "ingest"
+    token = token_dir / "webui-token"
+    lines = [
+        f"installer WINGMAN_STATE_DIR={state}",
+        f"process WINGMAN_STATE_DIR={os.environ.get('WINGMAN_STATE_DIR', '')}",
+        f"token path={token}",
+    ]
+    if token_dir.exists():
+        info = token_dir.stat()
+        lines.append(
+            f"host dir mode={oct(info.st_mode & 0o777)} owner={info.st_uid}:{info.st_gid} mtime={int(info.st_mtime)}"
+        )
+    else:
+        lines.append("host dir missing")
+    if token.is_file():
+        info = token.stat()
+        lines.append(
+            f"host file mode={oct(info.st_mode & 0o777)} owner={info.st_uid}:{info.st_gid} bytes={info.st_size} mtime={int(info.st_mtime)}"
+        )
+    else:
+        lines.append("host file missing")
+    lines.append("host ls:")
+    lines.append(_run(["ls", "-la", str(token_dir)]))
+    compose_dir = ROOT / "compose"
+    base = ["docker", "compose", "--env-file", str(ENV_PATH), "-f", str(compose_dir / "docker-compose.yml")]
+    lines.append("compose ls:")
+    lines.append(_run(["docker", "compose", "ls"]))
+    lines.append("compose ps ingest:")
+    lines.append(_run([*base, "ps", "ingest"], compose_dir))
+    container = _run([*base, "ps", "-q", "ingest"], compose_dir).splitlines()
+    cid = container[0].strip() if container and not container[0].startswith("(exit") else ""
+    if cid:
+        lines.append("ingest started:")
+        lines.append(_run(["docker", "inspect", "-f", "{{.State.StartedAt}} {{.Config.User}}", cid]))
+    lines.append("compose config ingest volume:")
+    config = _run([*base, "config", "--format", "json"], compose_dir)
+    try:
+        payload = json.loads(config)
+        service = (payload.get("services") or {}).get("ingest") or {}
+        lines.append(f"project={payload.get('name', '')}")
+        lines.append(f"user={service.get('user', '')}")
+        lines.append("volumes=" + json.dumps(service.get("volumes") or []))
+        environment = service.get("environment") or {}
+        if isinstance(environment, dict):
+            lines.append(f"WINGMAN_WEBUI_TOKEN={environment.get('WINGMAN_WEBUI_TOKEN', '')}")
+    except json.JSONDecodeError:
+        lines.append("compose config was not json")
+    lines.append("exec id:")
+    lines.append(_run([*base, "exec", "-T", "ingest", "id"], compose_dir))
+    lines.append("exec ls /state:")
+    lines.append(_run([*base, "exec", "-T", "ingest", "ls", "-la", "/state"], compose_dir))
+    return "\n".join(lines)
 
 
 def compose(*args: str) -> str:
@@ -103,11 +169,22 @@ def drop_and_wait(client: WebUI) -> dict[str, dict]:
             if item and knowledge_has_file(client, item["id"]):
                 found[name] = item
         if len(found) == 2:
+            logs = _service_logs("ingest")
+            if "does not keep the admin password" in logs:
+                fail(
+                    "Ingest logged that it does not keep the admin password.\n"
+                    + handoff_report()
+                    + "\n"
+                    + logs
+                )
             return found
         join_operator(client)
         time.sleep(5)
     logs = "\n".join(_service_logs(name) for name in ("ingest", "open-webui", "ollama-proxy"))
-    fail(f"Ingest did not index both folders. Have {list(found)}.\n{logs}")
+    problems = [f"Ingest did not index both folders. Have {list(found)}."]
+    if "does not keep the admin password" in logs:
+        problems.append("Ingest logged that it does not keep the admin password.")
+    fail("\n".join(problems) + "\n" + handoff_report() + "\n" + logs)
     return found
 
 
@@ -186,6 +263,7 @@ def read_knowledge(client: WebUI, knowledge_id: str) -> tuple[int, str]:
 
 
 def main() -> None:
+    print(handoff_report(), flush=True)
     wait_health()
     env = parse_env(ENV_PATH.read_text())
     if "MS365_MCP_OAUTH_TOKEN" in env or "MS365_MCP_OAUTH_TOKEN" in ENV_PATH.read_text():

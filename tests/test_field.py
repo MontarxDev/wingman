@@ -169,7 +169,7 @@ class FieldTests(unittest.TestCase):
         self.assertNotIn("token_path=token_path", ingest)
         self.assertNotIn("WEBUI_ADMIN_PASSWORD", ingest)
         apply_access = (ROOT / "scripts" / "apply_access.py").read_text()
-        self.assertIn('restart", "ingest"', apply_access)
+        self.assertIn('"--force-recreate", "--no-deps", "ingest"', apply_access)
         self.assertLess(apply_access.find("webui-token"), apply_access.rfind("restart_ingest("))
 
     def test_token_minted_before_webui_restart_is_replaced(self):
@@ -187,6 +187,16 @@ class FieldTests(unittest.TestCase):
         self.assertLess(source.rfind("sign_in(client)"), source.find("write_token_file("))
         self.assertLess(source.find("write_token_file("), source.find("verify_service_token("))
         self.assertLess(source.find("verify_service_token("), source.find("restart_ingest("))
+        self.assertLess(source.find("give_token_to_ingest("), source.find("restart_ingest("))
+
+    def test_token_path_follows_the_env_file_and_the_container_root(self):
+        from scripts.apply_access import host_ids_from_maps, state_directory
+
+        with patch.dict(os.environ, {"WINGMAN_STATE_DIR": "/tmp/process-state"}):
+            self.assertEqual(state_directory({"WINGMAN_STATE_DIR": "/etc/wingman"}), Path("/etc/wingman"))
+            self.assertEqual(state_directory({}), Path("/tmp/process-state"))
+        self.assertEqual(host_ids_from_maps("0 100000 65536\n", "0 100000 65536\n"), (100000, 100000))
+        self.assertEqual(host_ids_from_maps("0 0 4294967295\n", "0 0 4294967295\n"), (0, 0))
 
     def test_token_file_is_never_wider_than_0600(self):
         from scripts.apply_access import write_token_file

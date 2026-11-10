@@ -86,28 +86,100 @@ def rewrite_tool_grants(env: dict, by_name: dict[str, str]) -> bool:
     return changed
 
 
-def _compose(env_path: Path, *args: str) -> None:
-    """Same project the installer started, including the optional override files."""
+def state_directory(env: dict) -> Path:
+    """Directory Compose interpolates. The process environment is only a fallback."""
+    raw = str(env.get("WINGMAN_STATE_DIR") or env_get("WINGMAN_STATE_DIR", "/etc/wingman")).strip()
+    return Path(raw or "/etc/wingman")
+
+
+def host_ids_from_maps(uid_map: str, gid_map: str) -> tuple[int, int]:
+    """Host ids for uid 0 and gid 0 inside the container. 0 means no remap."""
+
+    def mapped(text: str) -> int:
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == "0":
+                return int(parts[1])
+        return 0
+
+    return mapped(uid_map), mapped(gid_map)
+
+
+def _compose_command(env_path: Path, *args: str) -> tuple[list[str], Path]:
+    """Same project the installer started, including profiles and override files."""
     root = Path(env_get("WINGMAN_ROOT", "/opt/wingman"))
-    state = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
+    env = parse_env(env_path.read_text()) if env_path.is_file() else {}
+    state = state_directory(env)
     command = ["docker", "compose", "--env-file", str(env_path), "-f", str(root / "compose" / "docker-compose.yml")]
     for name in ("gpu.yml", "memory-mount.yml", "model-direct.yml"):
         extra = state / name
         if extra.is_file():
             command.extend(["-f", str(extra)])
-    if env_path.is_file() and str(parse_env(env_path.read_text()).get("MS365_DRAFTS", "")).lower() == "true":
+    if str(env.get("MS365_DRAFTS", "")).lower() == "true":
         command.extend(["-f", str(root / "compose" / "ms365-drafts.yml")])
+    from lib.setup import profiles_for
+
+    for name in profiles_for(env):
+        command.extend(["--profile", name])
     command.extend(args)
-    subprocess.run(command, check=True, cwd=root / "compose")
+    return command, root / "compose"
+
+
+def _compose(env_path: Path, *args: str) -> None:
+    command, cwd = _compose_command(env_path, *args)
+    subprocess.run(command, check=True, cwd=cwd)
+
+
+def _compose_text(env_path: Path, *args: str) -> str:
+    command, cwd = _compose_command(env_path, *args)
+    completed = subprocess.run(command, cwd=cwd, text=True, capture_output=True, check=False)
+    if completed.returncode != 0:
+        raise RuntimeError((completed.stderr or completed.stdout or "compose failed").strip())
+    return completed.stdout
 
 
 def restart_webui(env_path: Path) -> None:
     _compose(env_path, "up", "-d", "--wait", "open-webui")
 
 
+def running_ingest_host_ids(env_path: Path) -> tuple[int, int]:
+    """Host uid/gid that the ingest process calls 0. cap_drop removes DAC override."""
+    try:
+        container = _compose_text(env_path, "ps", "-q", "ingest").strip().splitlines()
+    except (OSError, RuntimeError):
+        return 0, 0
+    if not container or not container[0]:
+        return 0, 0
+    inspect = subprocess.run(
+        ["docker", "inspect", "-f", "{{.State.Pid}}", container[0]],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if inspect.returncode != 0:
+        return 0, 0
+    pid = inspect.stdout.strip()
+    if not pid or pid == "0":
+        return 0, 0
+    try:
+        uid_map = Path(f"/proc/{pid}/uid_map").read_text()
+        gid_map = Path(f"/proc/{pid}/gid_map").read_text()
+    except OSError:
+        return 0, 0
+    return host_ids_from_maps(uid_map, gid_map)
+
+
+def give_token_to_ingest(path: Path, uid: int, gid: int) -> None:
+    """0600 owned by the container's root. Other host users still cannot read it."""
+    os.chown(path.parent, uid, gid)
+    os.chown(path, uid, gid)
+    os.chmod(path.parent, 0o700)
+    os.chmod(path, 0o600)
+
+
 def restart_ingest(env_path: Path) -> None:
-    """The watcher is already running. Restart it so it reads the token file."""
-    _compose(env_path, "restart", "ingest")
+    """Recreate the watcher so it starts with the token file already in place."""
+    _compose(env_path, "up", "-d", "--force-recreate", "--no-deps", "ingest")
 
 
 def service_token_after_restart(before: str, after: str, *, restarted: bool) -> str:
@@ -242,9 +314,12 @@ def main() -> None:
         wait_for_new_authenticator_step()
         sign_in(client)
     token = service_token_after_restart(minted_before_restart, client.token, restarted=restarted)
-    token_path = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman")) / "ingest" / "webui-token"
+    token_path = state_directory(env) / "ingest" / "webui-token"
     write_token_file(token_path, token)
+    uid, gid = running_ingest_host_ids(env_path)
+    give_token_to_ingest(token_path, uid, gid)
     verify_service_token(base, token)
+    print(f"ingest token: state={state_directory(env)} path={token_path} owner={uid}:{gid}")
     restart_ingest(env_path)
 
 
