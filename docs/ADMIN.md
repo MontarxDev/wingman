@@ -4,6 +4,16 @@ This guide is for the person who runs the server after **1.0.1** is installed. T
 
 The installer package includes the 66 locked SkillSpector wheels, so the scanner image does not download them. Install still downloads apt packages, container images, and models. It is not fully offline.
 
+## SkillSpector wheel updates
+
+The wheels in the package are the offline baseline. The installer does not look for a newer set unless `WINGMAN_SKILLSPECTOR_MANIFEST_URL` is set. That address must be https. There is no public manifest yet, and Wingman does not publish one.
+
+When the address is set and the network answers within a few seconds, install downloads the lock and its detached signature (the same address with `.asc` added). `gpgv` checks the signature against `/opt/wingman/supply/skillspector-update.pub`. The key's fingerprint must equal `WINGMAN_SKILLSPECTOR_UPDATE_FINGERPRINT`. Every wheel named by the signed lock is then checked by sha256, and the set has to be newer than the installed version. Only then does the installer replace the wheelhouse and build the scanner image the same way it already does. `sudo wingman components check skillspector` and `sudo wingman components update skillspector --yes` use the same check. The update keeps the previous wheelhouse so `sudo wingman components revert skillspector --yes` can put it back.
+
+If the address is unset, the network is down, the check times out, the signature is missing or rejected, the key does not match, a wheel hash does not match, or the signed lock is not newer, the install keeps the wheelhouse it already verified and writes one line saying why. That does not stop install or scanning. A bundled copy that is present but does not match its own lock still stops the install and is not replaced by a download.
+
+Before the first real update, Bryan has to create the signing key and keep the private key off this repository and off the servers, install the public key at `supply/skillspector-update.pub`, set the fingerprint and the https manifest URL (in the environment or `/etc/wingman/setup.env`), and host the signed lock plus the wheels it names. Until that exists, nothing is contacted.
+
 Wingman is an appliance. Sign-in, groups, and add-ons are set at install time and changed with `sudo wingman settings` or the `wingman` command. The admin panel inside the chat app is not the place to change those settings: Wingman sets `ENABLE_PERSISTENT_CONFIG=false`, so a change made only in that panel is replaced from `/etc/wingman/env` on the next restart.
 
 The break-glass admin password is created at install and stored in `/etc/wingman/admin-credentials` (mode 600). It is not printed. Everyday staff should use the directory. Local password signup is off. Keep the break-glass account for the day the directory is unreachable.

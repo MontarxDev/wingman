@@ -762,7 +762,7 @@ def wheelhouse_failure(exc: BaseException, *, closed: bool = False) -> str:
     return text
 
 
-def ensure_scanner_wheelhouse(base: Path, answers: dict, log, stage=None) -> None:
+def ensure_scanner_wheelhouse(base: Path, answers: dict, log, stage=None, update=None) -> None:
     """Require the locked wheels before any image build.
 
     An online install stages missing wheels. An end-to-end or offline run does
@@ -794,6 +794,14 @@ def ensure_scanner_wheelhouse(base: Path, answers: dict, log, stage=None) -> Non
         log("SkillSpector wheels were downloaded because the bundled wheelhouse was missing.")
         return
     log("Using the bundled SkillSpector wheelhouse. Wheels were not downloaded.")
+    if update is not None:
+        update()
+        return
+    if answers.get("e2e") or answers.get("skip_supply"):
+        return
+    from lib.wheel_update import INSTALL_BUDGET_SECONDS, refresh_signed_wheelhouse
+
+    refresh_signed_wheelhouse(base, log, budget=INSTALL_BUDGET_SECONDS)
 
 
 def install_skillspector(answers: dict, log, run=None) -> bool:

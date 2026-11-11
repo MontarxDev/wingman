@@ -253,10 +253,18 @@ def cmd_components(args) -> None:
                 print("No component updates are recorded.")
             return
         if action == "check":
+            from lib.wheel_update import manifest_is_configured
+
             names = [args.name] if args.name else [row["id"] for row in book.list_rows()]
             for name in names:
                 book.check(name)
-            print("Check compared the local feed. No registry was contacted.")
+            if manifest_is_configured() and "skillspector" in names:
+                print(
+                    "SkillSpector was checked against the configured signed manifest. "
+                    "A failed check keeps the current wheelhouse. Other components used the local feed."
+                )
+            else:
+                print("Check compared the local feed. No registry was contacted.")
             return
         if not args.yes:
             raise SystemExit("Refusing to change a component without --yes.")
@@ -269,6 +277,8 @@ def cmd_components(args) -> None:
     except ComponentError as exc:
         raise SystemExit(str(exc)) from exc
     print(result["result"])
+    if result.get("reason"):
+        print(result["reason"])
     for command in result.get("commands") or []:
         print(" ".join(command))
 

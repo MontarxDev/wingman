@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -110,11 +111,12 @@ def automatic_ids() -> list[str]:
 
 
 class ComponentBook:
-    def __init__(self, state: Path, install: Path, runner=None, execute: bool = False):
+    def __init__(self, state: Path, install: Path, runner=None, execute: bool = False, wheel_fetcher=None):
         self.state = Path(state)
         self.install = Path(install)
         self.runner = runner
         self.execute = execute
+        self.wheel_fetcher = wheel_fetcher
         self.commands: list[list[str]] = []
 
     def list_rows(self) -> list[dict]:
@@ -165,7 +167,10 @@ class ComponentBook:
 
     def check(self, component_id: str, probe=None) -> dict:
         component = self._require(component_id)
+        signed = self._signed_skillspector_candidate() if component_id == "skillspector" else None
         raw = probe(component_id) if probe else self._feed().get(component_id)
+        if signed and not raw:
+            raw = signed
         if not raw:
             self._mark_checked(component_id)
             self._log(component_id, "check", "current", component["version"], component["version"])
@@ -180,6 +185,11 @@ class ComponentBook:
     def update(self, component_id: str, *, actor: str, confirm: str, health_ok: bool = True) -> dict:
         if confirm != "UPDATE":
             raise ComponentError("Type UPDATE after you have read the changelog.")
+        if component_id == "skillspector":
+            from lib.wheel_update import manifest_is_configured
+
+            if manifest_is_configured():
+                return self._update_signed_skillspector(actor, health_ok=health_ok)
         component = self._require(component_id)
         if component["kind"] == "signatures":
             return self._update_signatures(component, actor)
@@ -252,9 +262,23 @@ class ComponentBook:
             return {"id": component_id, "result": "backup-failed", "installed": component["version"], "target": earlier.get("version") or "", "commands": list(self.commands)}
         saved = self._current_record(component)
         saved_env = self._env_text()
+        held = None
+        snap = str(earlier.get("snapshot") or "")
+        if component_id == "skillspector" and Path(snap).is_dir():
+            from lib.wheel_update import hold_wheelhouse, restore_wheel_snapshot
+
+            held = self.state / "skillspector-revert-hold"
+            if held.exists():
+                shutil.rmtree(held)
+            hold_wheelhouse(self.install, held)
+            restore_wheel_snapshot(snap, self.install)
         self._install_record(component, earlier)
         if not self._healthy(health_ok):
             self._install_record(component, saved)
+            if held is not None:
+                from lib.wheel_update import restore_wheel_snapshot
+
+                restore_wheel_snapshot(str(held), self.install)
             if saved_env is not None:
                 self._write_env(saved_env)
             self._effect(["restic", "restore", label, "--target", str(self.state / "restore")])
@@ -262,6 +286,86 @@ class ComponentBook:
             return {"id": component_id, "result": "rolled-back", "installed": component["version"], "target": earlier.get("version") or "", "commands": list(self.commands)}
         self._log(component_id, "revert", "applied", component["version"], earlier.get("version") or "")
         return {"id": component_id, "result": "applied", "installed": earlier.get("version") or "", "target": component["version"], "commands": list(self.commands)}
+
+    def _signed_skillspector_candidate(self) -> dict | None:
+        from lib.wheel_update import manifest_is_configured, refresh_signed_wheelhouse
+
+        if not manifest_is_configured():
+            return None
+        outcome = refresh_signed_wheelhouse(
+            self.install,
+            lambda _line: None,
+            fetcher=self.wheel_fetcher,
+            apply=False,
+            budget=30,
+        )
+        if not outcome.get("available"):
+            return None
+        return {"version": outcome["version"], "digest": outcome["digest"], "reference": ""}
+
+    def _update_signed_skillspector(self, actor: str, *, health_ok: bool) -> dict:
+        from lib.wheel_update import UPDATE_BUDGET_SECONDS, refresh_signed_wheelhouse
+
+        component = self._require("skillspector")
+        self.commands = []
+        if not self._backup("component-skillspector"):
+            self._log("skillspector", "update", "backup-failed", component["version"], "")
+            return {
+                "id": "skillspector",
+                "result": "backup-failed",
+                "installed": component["version"],
+                "target": "",
+                "commands": list(self.commands),
+            }
+        notes: list[str] = []
+        outcome = refresh_signed_wheelhouse(
+            self.install,
+            notes.append,
+            fetcher=self.wheel_fetcher,
+            apply=True,
+            rebuild=lambda: self._effect(["docker", "compose", "build", "skillspector"])[0],
+            budget=UPDATE_BUDGET_SECONDS,
+            snapshot_dir=self.state / "skillspector-snapshots" / _slug(component["version"] or "current"),
+        )
+        reason = outcome.get("reason") or ""
+        if not outcome.get("applied"):
+            self._log("skillspector", "update", "kept", component["version"], component["version"])
+            return {
+                "id": "skillspector",
+                "result": "kept",
+                "installed": component["version"],
+                "target": outcome.get("version") or "",
+                "reason": reason,
+                "commands": list(self.commands),
+            }
+        previous = self._current_record(component)
+        self._push_known("skillspector", previous, actor, outcome["snapshot"])
+        candidate = {"version": outcome["version"], "reference": "", "digest": outcome["digest"]}
+        if not self._healthy(health_ok):
+            from lib.wheel_update import restore_wheel_snapshot
+
+            restore_wheel_snapshot(outcome["snapshot"], self.install)
+            self._effect(["docker", "compose", "build", "skillspector"])
+            self._effect(["restic", "restore", "component-skillspector", "--target", str(self.state / "restore")])
+            self._log("skillspector", "update", "rolled-back", component["version"], outcome["version"])
+            return {
+                "id": "skillspector",
+                "result": "rolled-back",
+                "installed": component["version"],
+                "target": outcome["version"],
+                "reason": reason,
+                "commands": list(self.commands),
+            }
+        self._install_record(component, candidate)
+        self._log("skillspector", "update", "applied", component["version"], outcome["version"])
+        return {
+            "id": "skillspector",
+            "result": "applied",
+            "installed": outcome["version"],
+            "target": component["version"],
+            "reason": reason,
+            "commands": list(self.commands),
+        }
 
     def _apply_one(self, component: dict, candidate: dict, actor: str, *, health_ok: bool, backup: bool) -> dict:
         component_id = component["id"]
