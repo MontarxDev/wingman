@@ -5,6 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AC7_DIR="${AC7_DIR:-${HOME}/wingman-test/vm/ac7}"
+AC7_WHEELS="${AC7_WHEELS:-${AC7_DIR}/wheels}"
 QROOT="${QROOT:-${HOME}/wingman-test/qroot}"
 QEMU="${QROOT}/usr/bin/qemu-system-x86_64"
 QIMG="${QROOT}/usr/bin/qemu-img"
@@ -137,6 +138,12 @@ scp_to() {
   scp -i "${KEY}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
     -o "UserKnownHostsFile=${AC7_DIR}/known_hosts" \
     -P "${SSH_PORT}" "$1" "wing@127.0.0.1:$2"
+}
+
+scp_from() {
+  scp -i "${KEY}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+    -o "UserKnownHostsFile=${AC7_DIR}/known_hosts" \
+    -P "${SSH_PORT}" "wing@127.0.0.1:$1" "$2"
 }
 
 wait_ssh() {
@@ -470,7 +477,95 @@ stage_ac7_src() {
   fi
 }
 
+# Compare one directory to the lock. Extra files are ignored. Nothing is downloaded.
+verify_wheel_dir() {
+  local lock="$1"
+  local wheel_dir="$2"
+  local label="$3"
+  local names_out="${4:-}"
+  python3 - "${lock}" "${wheel_dir}" "${label}" "${names_out}" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+lock_path, wheel_dir, label, names_out = sys.argv[1:]
+try:
+    lock = json.loads(Path(lock_path).read_text())
+except (OSError, json.JSONDecodeError) as exc:
+    raise SystemExit(f"{label}: cannot read lock {lock_path}: {exc}")
+wheels = lock.get("wheels") if isinstance(lock, dict) else None
+if not isinstance(wheels, list) or not wheels:
+    raise SystemExit(f"{label}: {lock_path} has no wheels")
+problems = []
+names = []
+for item in wheels:
+    if not isinstance(item, dict):
+        problems.append("lock entry is not an object")
+        continue
+    filename = str(item.get("filename") or "")
+    digest = str(item.get("sha256") or "").lower()
+    if (
+        not filename
+        or "/" in filename
+        or filename.startswith(".")
+        or ".." in filename
+        or len(digest) != 64
+    ):
+        problems.append(f"lock entry incomplete: {filename or item!r}")
+        continue
+    path = Path(wheel_dir) / filename
+    if not path.is_file():
+        problems.append(f"missing {filename}")
+        continue
+    actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    if actual != digest:
+        problems.append(f"hash mismatch {filename}")
+        continue
+    names.append(filename)
+if problems:
+    print(f"{label}: locked wheels failed ({len(problems)})", file=sys.stderr)
+    for line in problems:
+        print(line, file=sys.stderr)
+    raise SystemExit(1)
+if names_out:
+    Path(names_out).write_text("".join(f"{name}\n" for name in names))
+print(f"{label}: {len(names)} locked wheels match")
+PY
+}
+
+stage_guest_wheels() {
+  local lock_local="${RUN}/skillspector.lock.json"
+  local names="${RUN}/wheel-names.txt"
+  local bundle="${RUN}/locked-wheels.tgz"
+  step "check host wheels in ${AC7_WHEELS}"
+  mkdir -p "${RUN}"
+  if ! scp_from "/home/wing/ac7-src/supply/skillspector.lock.json" "${lock_local}"; then
+    echo "extracted source has no supply/skillspector.lock.json" >&2
+    exit 1
+  fi
+  if [[ ! -d "${AC7_WHEELS}" ]]; then
+    echo "host wheel dir is missing: ${AC7_WHEELS}" >&2
+    exit 1
+  fi
+  verify_wheel_dir "${lock_local}" "${AC7_WHEELS}" "host" "${names}"
+  step "copy locked wheels into the guest"
+  tar -C "${AC7_WHEELS}" -czf "${bundle}" --files-from="${names}"
+  scp_to "${bundle}" "/home/wing/locked-wheels.tgz"
+  ssh_guest 'rm -rf ~/ac7-src/supply/wheels && mkdir -p ~/ac7-src/supply/wheels && tar -xzf ~/locked-wheels.tgz -C ~/ac7-src/supply/wheels'
+  ssh_guest bash -s <<EOF
+set -euo pipefail
+$(declare -f verify_wheel_dir)
+verify_wheel_dir "\$HOME/ac7-src/supply/skillspector.lock.json" "\$HOME/ac7-src/supply/wheels" "guest" ""
+EOF
+}
+
 cmd_test() {
+  local mode="$1"
+  shift
+  if [[ "${mode}" != "full" && "${mode}" != "scan" ]]; then
+    usage
+  fi
   local distro="$1"
   local deb="$2"
   local expect="$3"
@@ -553,11 +648,16 @@ WINGMAN_FORBID_WHEEL_FETCH=1
 EOF
   wait_cloud_init
   guest_step install "cd ~ && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv python3-pip ./${deb_base}"
-  guest_step venv "sudo python3 -m venv /opt/wingman-e2e-venv"
-  guest_step pip-upgrade "sudo /opt/wingman-e2e-venv/bin/pip install --upgrade pip"
-  guest_step pip-playwright "sudo /opt/wingman-e2e-venv/bin/pip install playwright"
-  guest_step playwright-chromium "sudo /opt/wingman-e2e-venv/bin/playwright install --with-deps chromium"
-  guest_step wizard "cd ~/ac7-src && sudo /opt/wingman-e2e-venv/bin/python tests/e2e_wizard.py"
+  if [[ "${mode}" == "full" ]]; then
+    guest_step venv "sudo python3 -m venv /opt/wingman-e2e-venv"
+    guest_step pip-upgrade "sudo /opt/wingman-e2e-venv/bin/pip install --upgrade pip"
+    guest_step pip-playwright "sudo /opt/wingman-e2e-venv/bin/pip install playwright"
+    guest_step playwright-chromium "sudo /opt/wingman-e2e-venv/bin/playwright install --with-deps chromium"
+    guest_step wizard "cd ~/ac7-src && sudo /opt/wingman-e2e-venv/bin/python tests/e2e_wizard.py"
+  else
+    step "scan-only: skip venv, Playwright, and wizard"
+  fi
+  stage_guest_wheels
   step "wingman status"
   rc="$(run_remote "${EVIDENCE}/status.txt" "sudo wingman status")"
   note_rc status "${rc}"
@@ -583,6 +683,7 @@ cmd_cleanup() {
 usage() {
   echo "usage: vm.sh base debian13|mint223" >&2
   echo "       vm.sh test ubuntu2404|debian13|mint223 DEB SHA256 TARBALL" >&2
+  echo "       vm.sh scan ubuntu2404|debian13|mint223 DEB SHA256 TARBALL" >&2
   echo "       vm.sh cleanup" >&2
   exit 2
 }
@@ -603,7 +704,12 @@ main() {
     test)
       require_host_tools
       [[ $# -eq 4 ]] || usage
-      cmd_test "$@"
+      cmd_test full "$@"
+      ;;
+    scan)
+      require_host_tools
+      [[ $# -eq 4 ]] || usage
+      cmd_test scan "$@"
       ;;
     cleanup)
       mkdir -p "${RUN}" "${AC7_DIR}/overlays"

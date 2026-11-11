@@ -22,9 +22,17 @@ Images land in `~/wingman-test/vm/ac7` (`AC7_DIR`). Debian 13 is pinned to build
 
 `AC7_TIMEOUT_SECONDS` defaults to 1140 (19 minutes). On expiry the script prints `HOLD`, copies whatever evidence it can, and cleans up.
 
+`AC7_WHEELS` defaults to `${AC7_DIR}/wheels` (`~/wingman-test/vm/ac7/wheels`). Before the canonical scan, the host checks every filename and sha256 in the extracted source's `supply/skillspector.lock.json` against that directory. A missing file or a bad hash stops the run. Extra files stay on the host and are not copied. Only the locked files are copied to `~/ac7-src/supply/wheels` and checked again there. The harness does not download wheels. `WINGMAN_FORBID_WHEEL_FETCH` stays set.
+
+A scan-only rerun skips the venv, Playwright, and the wizard. It still installs the package, stages the locked wheels, runs `sudo wingman status`, and runs the canonical scan:
+
+```sh
+tests/ac7/vm.sh scan debian13 DEB SHA tests.tgz
+```
+
 ## What the guest runs
 
-The package install is one apt call: `sudo apt-get install -y python3-venv python3-pip ./wingman_*.deb`. Before that, the guest receives `/etc/wingman/setup.env` mode 0600 with the same lines as `tests/e2e_deb.sh`. Those flags make this an e2e-mode install (`WINGMAN_E2E`, `WINGMAN_SKIP_FIREWALL`, `WINGMAN_SKIP_GPU`). The guest then builds `/opt/wingman-e2e-venv`, installs Playwright and Chromium, and runs `sudo /opt/wingman-e2e-venv/bin/python tests/e2e_wizard.py`. A non-zero setup result fails the run. Step start and end times are in `setup-steps.txt`.
+The package install is one apt call: `sudo apt-get install -y python3-venv python3-pip ./wingman_*.deb`. Before that, the guest receives `/etc/wingman/setup.env` mode 0600 with the same lines as `tests/e2e_deb.sh`. Those flags make this an e2e-mode install (`WINGMAN_E2E`, `WINGMAN_SKIP_FIREWALL`, `WINGMAN_SKIP_GPU`). `vm.sh test` then builds `/opt/wingman-e2e-venv`, installs Playwright and Chromium, and runs `sudo /opt/wingman-e2e-venv/bin/python tests/e2e_wizard.py`. A non-zero setup result fails the run. `vm.sh scan` skips those three steps. Step start and end times are in `setup-steps.txt`.
 
 The scan is:
 
