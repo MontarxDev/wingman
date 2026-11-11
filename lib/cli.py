@@ -146,14 +146,18 @@ def cmd_install(args) -> None:
     if getattr(args, "pull_only", False):
         raw["pull_only"] = True
     if getattr(args, "reset_volumes", False):
-        from lib.volumes import list_kept_volumes
+        from lib.volumes import DockerUnreadable, list_kept_volumes
 
         try:
-            names = list_kept_volumes()
-        except OSError:
-            names = []
-        listed = ", ".join(names) if names else "localdesk_* and wingman_* volumes"
-        print(f"These volumes will be removed: {listed}", file=sys.stderr)
+            names = list_kept_volumes(strict=True)
+        except DockerUnreadable as exc:
+            raise SystemExit(str(exc) + " Delete is disabled.") from None
+        if names:
+            listed = ", ".join(names)
+            print(f"These volumes will be removed: {listed}", file=sys.stderr)
+        else:
+            listed = "None found"
+            print("None found", file=sys.stderr)
         print("Type delete to confirm. The flag is --reset-volumes.", file=sys.stderr)
         typed = sys.stdin.readline()
         if typed.strip() != "delete":
@@ -164,6 +168,7 @@ def cmd_install(args) -> None:
             )
         raw["reset_volumes"] = True
         raw["confirm_delete"] = "delete"
+        raw["confirm_volumes"] = names
     from lib.progress import InstallLog
 
     tracker = InstallLog(path=setup.STATE / "install.log", echo=print, tty=sys.stderr)

@@ -93,11 +93,44 @@ def describe_kept_volumes(state, names) -> dict:
     }
 
 
+def docker_missing_message() -> str:
+    return (
+        "Docker isn't installed or is not on PATH. "
+        "Wingman will not guess that no volumes are left, because a new password would not match a kept database. "
+        "Install Docker and use Retry. No volumes were changed."
+    )
+
+
 def docker_volumes_unreadable_message() -> str:
     return (
-        "Docker is installed, but its volume list could not be read. "
+        "Couldn't read Docker. "
+        "The volume list could not be read. "
         "Wingman will not guess that no volumes are left, because a new password would not match a kept database. "
         "Start Docker and use Retry. No volumes were changed."
+    )
+
+
+def confirmed_volume_names(value) -> list[str]:
+    """The exact volume names the operator was shown, in order, without blanks."""
+    if isinstance(value, str):
+        value = value.split(",")
+    names = []
+    for item in value or []:
+        text = str(item).strip()
+        if text and text not in names:
+            names.append(text)
+    return names
+
+
+def changed_volume_message(names) -> str:
+    listed = ", ".join(names) if names else "None found"
+    return (
+        "The volume list changed before anything was deleted. "
+        "Nothing was deleted. "
+        "The volumes here now: "
+        + listed
+        + ". Type delete to confirm this list. "
+        "On the command line, pass --reset-volumes and type delete when asked."
     )
 
 
@@ -108,7 +141,7 @@ def require_typed_delete(reset, confirm, volumes) -> None:
     if str(confirm or "").strip() == "delete":
         return
     names = matching_volumes(volumes)
-    listed = ", ".join(names) if names else "localdesk_* and wingman_* volumes"
+    listed = ", ".join(names) if names else "None found"
     raise VolumeChoice(
         "These volumes will be removed: "
         + listed
@@ -132,6 +165,10 @@ def list_kept_volumes(run=None, *, strict: bool = False) -> list[str]:
             text=True,
             check=False,
         )
+    except FileNotFoundError:
+        if strict:
+            raise DockerUnreadable(docker_missing_message()) from None
+        return []
     except OSError:
         if strict:
             raise DockerUnreadable(docker_volumes_unreadable_message()) from None
@@ -152,8 +189,13 @@ def recheck_kept_volumes(
     restore_admin: str = "",
     remove=None,
     run=None,
+    confirm_volumes=None,
 ) -> tuple[dict, list[str]]:
-    """List volumes again after Docker is up, before a new password is written."""
+    """List volumes again after Docker is up, before a new password is written.
+
+    This is the pre-delete check. A volume that was not on the list shown to
+    the operator stops the install, and nothing is deleted.
+    """
     names = list_kept_volumes(run, strict=True)
     kept = reconcile_database(
         existing,
@@ -162,6 +204,7 @@ def recheck_kept_volumes(
         remove=remove,
         restore_password=restore_password,
         restore_admin=restore_admin,
+        confirm_volumes=confirm_volumes,
     )
     return kept, names
 
@@ -219,12 +262,15 @@ def reconcile_database(
     remove=None,
     restore_password: str = "",
     restore_admin: str = "",
+    confirm_volumes=None,
+    apply_delete: bool = True,
 ) -> dict:
     """Reuse a saved Postgres password, or require an explicit volume reset.
 
     A fresh install with no database volume returns ``existing`` unchanged so a
-    new password can be generated. Reset deletes every matching volume and
-    drops the saved password so the new database is initialized empty.
+    new password can be generated. Reset deletes only the volumes named in
+    ``confirm_volumes``. If the live list is not that exact set, nothing is
+    deleted. ``apply_delete`` is false for the early check, before Docker is up.
     A restore password is the previous database password typed by the operator.
     """
     kept = dict(existing or {})
@@ -240,6 +286,10 @@ def reconcile_database(
     if databases and not saved and not _wants_reset(reset):
         raise VolumeChoice(volume_reset_message(names), names)
     if names and _wants_reset(reset):
-        (remove or _docker_volume_rm)(names)
-        kept.pop("POSTGRES_PASSWORD", None)
+        allowed = confirmed_volume_names(confirm_volumes)
+        if set(names) != set(allowed):
+            raise VolumeChoice(changed_volume_message(names), names)
+        if apply_delete:
+            (remove or _docker_volume_rm)(list(names))
+            kept.pop("POSTGRES_PASSWORD", None)
     return kept

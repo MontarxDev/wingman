@@ -164,13 +164,30 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.server.state.progress)
             return
         if path == "/api/volumes":
-            from lib.volumes import describe_kept_volumes, list_kept_volumes
+            from lib.volumes import DockerUnreadable, describe_kept_volumes, list_kept_volumes
 
             try:
-                names = list_kept_volumes()
-            except OSError:
-                names = []
-            self._json(200, describe_kept_volumes(STATE_DIR, names))
+                names = list_kept_volumes(strict=True)
+            except DockerUnreadable as exc:
+                self._json(
+                    200,
+                    {
+                        "volumes": [],
+                        "status": "unreadable",
+                        "message": str(exc),
+                        "delete_allowed": False,
+                    },
+                )
+                return
+            described = describe_kept_volumes(STATE_DIR, names)
+            if names:
+                described["status"] = "listed"
+                described["delete_allowed"] = True
+            else:
+                described["status"] = "none"
+                described["message"] = "None found"
+                described["delete_allowed"] = False
+            self._json(200, described)
             return
         self._json(404, {"error": "not found"})
 

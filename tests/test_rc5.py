@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.progress import InstallLog, plain_why
 from lib.units import PURGE_UNIT_FILES, RecoveryRefused, legacy_recovery_bytes, remove_purge_files, write_volume_env
 from lib.volumes import (
+    DockerUnreadable,
     VolumeChoice,
     describe_kept_volumes,
     list_kept_volumes,
@@ -209,8 +210,140 @@ class KeptVolumeReinstallTests(unittest.TestCase):
         self.assertIn("--reset-volumes", text)
         removed = []
         require_typed_delete(True, "delete", names)
-        reconcile_database({"POSTGRES_PASSWORD": DB_SECRET}, names, True, remove=removed.append)
+        reconcile_database(
+            {"POSTGRES_PASSWORD": DB_SECRET},
+            names,
+            True,
+            remove=removed.append,
+            confirm_volumes=names,
+        )
         self.assertEqual(removed, [names])
+
+    def test_delete_uses_the_exact_list_and_docker_failures_differ(self):
+        class Done:
+            def __init__(self, stdout: str = "", returncode: int = 0):
+                self.stdout = stdout
+                self.returncode = returncode
+
+        listed = ["localdesk_pgdata", "localdesk_webui"]
+
+        def exact(argv, capture_output=True, text=True, check=False):
+            del argv, capture_output, text, check
+            return Done("localdesk_pgdata\nlocaldesk_webui\n")
+
+        removed = []
+        kept, names = recheck_kept_volumes(
+            {"POSTGRES_PASSWORD": DB_SECRET},
+            True,
+            run=exact,
+            remove=removed.append,
+            confirm_volumes=listed,
+        )
+        self.assertEqual(names, listed)
+        self.assertEqual(removed, [listed])
+        self.assertNotIn("POSTGRES_PASSWORD", kept)
+
+        def extra(argv, capture_output=True, text=True, check=False):
+            del argv, capture_output, text, check
+            return Done("localdesk_pgdata\nlocaldesk_webui\nwingman_extra\n")
+
+        removed = []
+        with self.assertRaises(VolumeChoice) as caught:
+            recheck_kept_volumes(
+                {"POSTGRES_PASSWORD": DB_SECRET},
+                True,
+                run=extra,
+                remove=removed.append,
+                confirm_volumes=listed,
+            )
+        self.assertEqual(removed, [])
+        self.assertEqual(
+            caught.exception.volumes,
+            ["localdesk_pgdata", "localdesk_webui", "wingman_extra"],
+        )
+        self.assertIn("wingman_extra", str(caught.exception))
+        self.assertIn("Nothing was deleted", str(caught.exception))
+
+        def unreadable(argv, capture_output=True, text=True, check=False):
+            del argv, capture_output, text, check
+            return Done("", 1)
+
+        removed = []
+        with self.assertRaises(DockerUnreadable) as blocked:
+            recheck_kept_volumes(
+                {},
+                True,
+                run=unreadable,
+                remove=removed.append,
+                confirm_volumes=listed,
+            )
+        self.assertEqual(removed, [])
+        self.assertIn("Couldn't read Docker", str(blocked.exception))
+        self.assertNotIn("Docker is installed", str(blocked.exception))
+
+        def missing(argv, capture_output=True, text=True, check=False):
+            del argv, capture_output, text, check
+            raise FileNotFoundError("docker")
+
+        with self.assertRaises(DockerUnreadable) as gone:
+            list_kept_volumes(missing, strict=True)
+        self.assertIn("not on PATH", str(gone.exception))
+        self.assertNotIn("Couldn't read Docker", str(gone.exception))
+        self.assertNotEqual(str(gone.exception), str(blocked.exception))
+
+    def test_recovery_mode_and_a_failed_replace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            recovery = base / "var" / "lib" / "wingman" / "recovery"
+            recovery.mkdir(parents=True)
+            os.chmod(recovery, 0o755)
+            env = recovery / "env"
+            env.write_text("X=1\n")
+            os.chmod(env, 0o600)
+            real_fstat = os.fstat
+
+            def stated(fd):
+                info = real_fstat(fd)
+                return os.stat_result(
+                    (
+                        info.st_mode,
+                        info.st_ino,
+                        info.st_dev,
+                        info.st_nlink,
+                        0,
+                        0,
+                        info.st_size,
+                        info.st_atime,
+                        info.st_mtime,
+                        info.st_ctime,
+                    )
+                )
+
+            with patch("lib.units.os.fstat", stated):
+                with self.assertRaises(RecoveryRefused):
+                    legacy_recovery_bytes(base)
+            os.chmod(recovery, 0o700)
+            os.chmod(env, 0o644)
+            with patch("lib.units.os.fstat", stated):
+                with self.assertRaises(RecoveryRefused):
+                    legacy_recovery_bytes(base)
+            os.chmod(env, 0o600)
+            with patch("lib.units.os.fstat", stated):
+                self.assertEqual(legacy_recovery_bytes(base), b"X=1\n")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            def boom(*args, **kwargs):
+                del args, kwargs
+                raise OSError("replace failed")
+
+            with patch("lib.units.os.replace", boom):
+                with self.assertRaises(OSError):
+                    write_volume_env(base, b"X=1\n")
+            dest = base / "var" / "lib" / "wingman-recovery"
+            leftover = [path.name for path in dest.iterdir() if path.name.startswith(".env-")]
+            self.assertEqual(leftover, [])
 
     def test_a_planted_recovery_dir_or_symlink_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -305,7 +438,9 @@ print("ok")
             home = base / "var" / "lib" / "wingman"
             recovery = home / "recovery"
             recovery.mkdir(parents=True)
+            os.chmod(recovery, 0o700)
             (recovery / "env").write_text("GOOD=1\n")
+            os.chmod(recovery / "env", 0o600)
             attacker = base / "attacker"
             attacker.mkdir()
             (attacker / "env").write_text("BAD=1\n")

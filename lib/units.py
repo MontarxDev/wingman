@@ -169,8 +169,15 @@ def _read_anchored(root: str | Path, parts: tuple[str, ...], trusted_from: int) 
                     raise RecoveryRefused(f"refusing {name}: not a regular file")
             elif not stat.S_ISDIR(info.st_mode):
                 raise RecoveryRefused(f"refusing {name}: not a directory")
-            if index >= trusted_from and (info.st_uid != 0 or info.st_gid != 0):
-                raise RecoveryRefused(f"refusing {name}: not owned by root")
+            if index >= trusted_from:
+                if info.st_uid != 0 or info.st_gid != 0:
+                    raise RecoveryRefused(f"refusing {name}: not owned by root")
+                mode = stat.S_IMODE(info.st_mode)
+                if last:
+                    if mode & 0o077:
+                        raise RecoveryRefused(f"refusing {name}: group or world can read it")
+                elif mode != 0o700:
+                    raise RecoveryRefused(f"refusing {name}: mode is not 0700")
             if last:
                 return os.read(current, 1_000_000)
     finally:
@@ -257,8 +264,15 @@ def write_volume_env(root: str | Path, payload: bytes) -> Path:
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.replace(tmp_name, "env", src_dir_fd=dirfd, dst_dir_fd=dirfd)
-        os.fsync(dirfd)
+        try:
+            os.replace(tmp_name, "env", src_dir_fd=dirfd, dst_dir_fd=dirfd)
+            os.fsync(dirfd)
+        except Exception:
+            try:
+                os.unlink(tmp_name, dir_fd=dirfd)
+            except OSError:
+                pass
+            raise
     finally:
         os.close(dirfd)
     return dest_dir / "env"

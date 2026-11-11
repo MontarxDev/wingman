@@ -907,6 +907,7 @@ def _apply(raw: dict, log=log_print) -> dict:
             log(plan["model_why"])
     from lib.volumes import (
         _wants_reset,
+        confirmed_volume_names,
         database_volumes,
         list_kept_volumes,
         load_kept_env,
@@ -916,6 +917,7 @@ def _apply(raw: dict, log=log_print) -> dict:
     )
 
     existing = load_kept_env(STATE)
+    confirmed = confirmed_volume_names(answers.get("confirm_volumes"))
     try:
         volumes = list_kept_volumes()
     except OSError:
@@ -927,6 +929,8 @@ def _apply(raw: dict, log=log_print) -> dict:
         answers.get("reset_volumes"),
         restore_password=answers.get("restore_postgres_password") or "",
         restore_admin=answers.get("restore_admin_password") or "",
+        confirm_volumes=confirmed,
+        apply_delete=False,
     )
     kept_database = bool(database_volumes(volumes)) and not _wants_reset(answers.get("reset_volumes"))
     if hasattr(log, "set_steps"):
@@ -943,6 +947,7 @@ def _apply(raw: dict, log=log_print) -> dict:
         answers.get("reset_volumes"),
         restore_password=answers.get("restore_postgres_password") or "",
         restore_admin=answers.get("restore_admin_password") or "",
+        confirm_volumes=confirmed,
     )
     kept_database = bool(database_volumes(volumes)) and not _wants_reset(answers.get("reset_volumes"))
     log("Installing the pinned SkillSpector scanner.")
