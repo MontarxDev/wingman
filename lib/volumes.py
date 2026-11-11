@@ -190,7 +190,7 @@ def load_kept_env(state, recovery=None) -> dict:
     A symlink is refused.
     """
     from lib.render_env import parse_env
-    from lib.units import RecoveryRefused, legacy_recovery_bytes, read_env_bytes, recovery_env_path
+    from lib.units import RecoveryRefused, legacy_recovery_bytes, new_recovery_bytes, read_checked_path, read_env_bytes
 
     def parsed(blob: bytes | None) -> dict | None:
         if not blob:
@@ -201,8 +201,8 @@ def load_kept_env(state, recovery=None) -> dict:
     if live:
         return live
     if recovery is not None:
-        return parsed(read_env_bytes(Path(recovery))) or {}
-    current = parsed(read_env_bytes(recovery_env_path("/")))
+        return parsed(read_checked_path(Path(recovery))) or {}
+    current = parsed(new_recovery_bytes("/"))
     if current:
         return current
     try:

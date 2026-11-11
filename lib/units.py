@@ -118,7 +118,7 @@ def _open_nofollow(path: Path, flags: int) -> int:
 
 
 def read_env_bytes(path: Path) -> bytes | None:
-    """Read a regular env file. A symlink is refused. A missing file is empty."""
+    """Read /etc/wingman/env. A symlink at the final component is refused."""
     try:
         fd = _open_nofollow(path, os.O_RDONLY)
     except FileNotFoundError:
@@ -132,26 +132,77 @@ def read_env_bytes(path: Path) -> bytes | None:
         os.close(fd)
 
 
+def _read_anchored(root: str | Path, parts: tuple[str, ...], trusted_from: int) -> bytes | None:
+    """Open each component from the previous directory fd and read the file fd.
+
+    O_NOFOLLOW applies to the component being opened, so replacing an earlier
+    name with a symlink after that directory was opened cannot change the fd.
+    Components at and after trusted_from must be owned by root.
+    """
+    try:
+        current = os.open(os.fspath(root), os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise RecoveryRefused(f"refusing symlink {root}") from exc
+        raise
+    try:
+        for index, name in enumerate(parts):
+            last = index == len(parts) - 1
+            flags = os.O_RDONLY | os.O_NOFOLLOW
+            if not last:
+                flags |= os.O_DIRECTORY
+            try:
+                opened = os.open(name, flags, dir_fd=current)
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise RecoveryRefused(f"refusing symlink {name}") from exc
+                raise
+            os.close(current)
+            current = opened
+            info = os.fstat(current)
+            if last:
+                if not stat.S_ISREG(info.st_mode):
+                    raise RecoveryRefused(f"refusing {name}: not a regular file")
+            elif not stat.S_ISDIR(info.st_mode):
+                raise RecoveryRefused(f"refusing {name}: not a directory")
+            if index >= trusted_from and (info.st_uid != 0 or info.st_gid != 0):
+                raise RecoveryRefused(f"refusing {name}: not owned by root")
+            if last:
+                return os.read(current, 1_000_000)
+    finally:
+        os.close(current)
+
+
 def legacy_recovery_bytes(root: str | Path = "/") -> bytes | None:
     """One-time read of the old recovery file.
 
-    A symlink anywhere under the old path is refused. The recovery directory
-    and the env file must be owned by root. The wingman home above them is
-    not trusted, which is why a planted directory there is not read.
+    The wingman home above recovery/ is not trusted. recovery/ and env are
+    opened from the parent directory fd, must be root-owned, and a symlink
+    at any component is refused. The bytes come from that file fd.
     """
-    current = Path(root)
-    parts = ("var", "lib", "wingman", "recovery", "env")
-    for index, part in enumerate(parts):
-        current = current / part
-        try:
-            info = current.lstat()
-        except FileNotFoundError:
-            return None
-        if stat.S_ISLNK(info.st_mode):
-            raise RecoveryRefused(f"refusing symlink {current}")
-        if index >= 3 and (info.st_uid != 0 or info.st_gid != 0):
-            raise RecoveryRefused(f"refusing {current}: not owned by root")
-    return read_env_bytes(current)
+    return _read_anchored(root, ("var", "lib", "wingman", "recovery", "env"), 3)
+
+
+def new_recovery_bytes(root: str | Path = "/") -> bytes | None:
+    """Read /var/lib/wingman-recovery/env from directory fds."""
+    return _read_anchored(root, ("var", "lib", "wingman-recovery", "env"), 2)
+
+
+def read_checked_path(path: Path) -> bytes | None:
+    """Read a caller-supplied recovery file from directory fds.
+
+    No component is followed. Ownership is not re-checked here: the caller
+    already chose the file, and /etc/wingman/env does not use this function.
+    """
+    path = Path(path)
+    if path.is_absolute():
+        parts = path.parts[1:]
+        return _read_anchored("/", parts, len(parts))
+    return _read_anchored(".", tuple(path.parts), len(path.parts))
 
 
 def write_volume_env(root: str | Path, payload: bytes) -> Path:
@@ -219,7 +270,7 @@ def read_volume_env(root: str | Path = "/") -> bytes | None:
     live = read_env_bytes(base / "etc" / "wingman" / "env")
     if live:
         return live
-    current = read_env_bytes(recovery_env_path(base))
+    current = new_recovery_bytes(base)
     if current:
         return current
     return legacy_recovery_bytes(base)

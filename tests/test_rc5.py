@@ -273,6 +273,66 @@ print("ok")
         self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
         self.assertIn("ok", completed.stdout)
 
+    def test_legacy_recovery_refuses_symlinks_and_reads_the_opened_fd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            home = base / "var" / "lib" / "wingman"
+            home.mkdir(parents=True)
+            other = base / "other"
+            other.mkdir()
+            (other / "env").write_text("PLANTED=1\n")
+            (home / "recovery").symlink_to(other)
+            with self.assertRaises(RecoveryRefused):
+                legacy_recovery_bytes(base)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            real_lib = base / "var" / "lib-real" / "wingman" / "recovery"
+            real_lib.mkdir(parents=True)
+            (real_lib / "env").write_text("PLANTED=1\n")
+            (base / "var" / "lib").symlink_to(base / "var" / "lib-real")
+            with self.assertRaises(RecoveryRefused):
+                legacy_recovery_bytes(base)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env = base / "var" / "lib" / "wingman" / "recovery" / "env"
+            env.parent.mkdir(parents=True)
+            env.write_text("OWNED=1\n")
+            with self.assertRaises(RecoveryRefused):
+                legacy_recovery_bytes(base)
+            self.assertIsNone(legacy_recovery_bytes(base / "missing"))
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            home = base / "var" / "lib" / "wingman"
+            recovery = home / "recovery"
+            recovery.mkdir(parents=True)
+            (recovery / "env").write_text("GOOD=1\n")
+            attacker = base / "attacker"
+            attacker.mkdir()
+            (attacker / "env").write_text("BAD=1\n")
+            real_open = os.open
+            real_fstat = os.fstat
+            swapped = {"done": False}
+
+            def opened(path, flags, mode=0o777, *, dir_fd=None):
+                descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+                if path == "recovery" and not swapped["done"]:
+                    swapped["done"] = True
+                    os.rename(recovery, home / "recovery.real")
+                    (home / "recovery").symlink_to(attacker, target_is_directory=True)
+                return descriptor
+
+            def stated(fd):
+                info = real_fstat(fd)
+                return os.stat_result(
+                    (info.st_mode, info.st_ino, info.st_dev, info.st_nlink, 0, 0, info.st_size, info.st_atime, info.st_mtime, info.st_ctime)
+                )
+
+            with patch("lib.units.os.open", opened), patch("lib.units.os.fstat", stated):
+                payload = legacy_recovery_bytes(base)
+            self.assertTrue(swapped["done"])
+            self.assertTrue((home / "recovery").is_symlink())
+            self.assertEqual(payload, b"GOOD=1\n")
+
     def test_purge_root_is_ignored_without_the_test_flag(self):
         postrm = ROOT / "packaging" / "postrm"
         with tempfile.TemporaryDirectory() as tmp:
