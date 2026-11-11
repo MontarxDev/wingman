@@ -140,6 +140,7 @@ scp_to() {
 }
 
 wait_ssh() {
+  rm -f "${AC7_DIR}/known_hosts"
   step "wait for ssh on 127.0.0.1:${SSH_PORT}"
   while true; do
     check_deadline
@@ -149,6 +150,11 @@ wait_ssh() {
     fi
     sleep 5
   done
+}
+
+wait_cloud_init() {
+  step "wait for cloud-init"
+  ssh_guest 'sudo cloud-init status --wait >/dev/null || true'
 }
 
 wait_qemu_exit() {
@@ -321,9 +327,24 @@ note_rc() {
   local name="$1"
   local rc="$2"
   printf '%s\n' "${rc}" >"${EVIDENCE}/${name}.exit"
-  if [[ "${rc}" -ne 0 && "${rc}" -ne 3 ]]; then
+  if [[ "${rc}" -ne 0 ]]; then
     RESULT=1
   fi
+}
+
+guest_step() {
+  local name="$1"
+  shift
+  local start
+  local end
+  local rc
+  start="$(date -Is)"
+  step "${name}"
+  printf '%s start %s\n' "${start}" "${name}" >>"${EVIDENCE}/setup-steps.txt"
+  rc="$(run_remote "${EVIDENCE}/${name}.txt" "$@")"
+  end="$(date -Is)"
+  printf '%s end %s rc=%s\n' "${end}" "${name}" "${rc}" >>"${EVIDENCE}/setup-steps.txt"
+  note_rc "${name}" "${rc}"
 }
 
 collect_evidence() {
@@ -364,6 +385,7 @@ cmd_base_debian() {
   qemu_env "${QIMG}" create -f qcow2 -F qcow2 -b "${image}" "${base}" 40G
   boot_cloud "debian13-base" "${base}" "${seed}"
   wait_ssh
+  wait_cloud_init
   step "apt-get update"
   ssh_guest 'sudo apt-get update'
   ssh_guest 'sudo poweroff' || true
@@ -476,21 +498,28 @@ cmd_test() {
   scp_to "${tarball}" "/home/wing/ac7-src.tar.gz"
   ssh_guest "rm -rf ~/ac7-src && mkdir -p ~/ac7-src && tar -xf ~/ac7-src.tar.gz -C ~/ac7-src"
   ssh_guest 'test -f ~/ac7-src/tests/test_rc8.py'
-  step "setup.env from tests/e2e_deb.sh"
-  ssh_guest 'sudo install -d -m 0750 /etc/wingman && sudo tee /etc/wingman/setup.env >/dev/null' <<'EOF'
+  cat >"${EVIDENCE}/summary.txt" <<'EOF'
+AC-7 results are e2e-mode installs, not a default guided install.
+setup.env is mode 0600 and matches tests/e2e_deb.sh:
 WINGMAN_E2E=1
 WINGMAN_SKIP_FIREWALL=1
 WINGMAN_SKIP_GPU=1
 WINGMAN_FORBID_WHEEL_FETCH=1
 EOF
-  step "install package"
-  rc="$(run_remote "${EVIDENCE}/install.txt" "cd ~ && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ./${deb_base}")"
-  note_rc install "${rc}"
-  # tests/e2e_wizard.py is the guided setup driver. It needs Playwright.
-  # Exit 3 means the driver was not installed; status and the scan still run.
-  step "guided setup"
-  rc="$(run_remote "${EVIDENCE}/setup.txt" "cd ~/ac7-src && if python3 -c 'import playwright' >/dev/null 2>&1; then sudo python3 tests/e2e_wizard.py; else echo 'wizard driver skipped: playwright is not installed'; exit 3; fi")"
-  note_rc setup "${rc}"
+  step "setup.env from tests/e2e_deb.sh"
+  ssh_guest 'sudo install -d -m 0750 /etc/wingman && sudo install -m 0600 /dev/stdin /etc/wingman/setup.env' <<'EOF'
+WINGMAN_E2E=1
+WINGMAN_SKIP_FIREWALL=1
+WINGMAN_SKIP_GPU=1
+WINGMAN_FORBID_WHEEL_FETCH=1
+EOF
+  wait_cloud_init
+  guest_step install "cd ~ && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv python3-pip ./${deb_base}"
+  guest_step venv "sudo python3 -m venv /opt/wingman-e2e-venv"
+  guest_step pip-upgrade "sudo /opt/wingman-e2e-venv/bin/pip install --upgrade pip"
+  guest_step pip-playwright "sudo /opt/wingman-e2e-venv/bin/pip install playwright"
+  guest_step playwright-chromium "sudo /opt/wingman-e2e-venv/bin/playwright install --with-deps chromium"
+  guest_step wizard "cd ~/ac7-src && sudo /opt/wingman-e2e-venv/bin/python tests/e2e_wizard.py"
   step "wingman status"
   rc="$(run_remote "${EVIDENCE}/status.txt" "sudo wingman status")"
   note_rc status "${rc}"

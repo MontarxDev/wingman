@@ -24,7 +24,7 @@ Images land in `~/wingman-test/vm/ac7` (`AC7_DIR`). Debian 13 is pinned to build
 
 ## What the guest runs
 
-The package install is `sudo apt-get install -y ./wingman_*.deb`. Before that, the guest receives the same `/etc/wingman/setup.env` as `tests/e2e_deb.sh` (`WINGMAN_E2E=1` and the firewall, GPU, and wheel-fetch skips). The guided setup driver is `tests/e2e_wizard.py`. It runs only when the guest can import Playwright; otherwise the step is recorded as skipped and `sudo wingman status` plus the scan still run.
+The package install is one apt call: `sudo apt-get install -y python3-venv python3-pip ./wingman_*.deb`. Before that, the guest receives `/etc/wingman/setup.env` mode 0600 with the same lines as `tests/e2e_deb.sh`. Those flags make this an e2e-mode install (`WINGMAN_E2E`, `WINGMAN_SKIP_FIREWALL`, `WINGMAN_SKIP_GPU`). The guest then builds `/opt/wingman-e2e-venv`, installs Playwright and Chromium, and runs `sudo /opt/wingman-e2e-venv/bin/python tests/e2e_wizard.py`. A non-zero setup result fails the run. Step start and end times are in `setup-steps.txt`.
 
 The scan is:
 
@@ -37,4 +37,4 @@ A passing scan reports a score of at least 81, severity `CRITICAL`, recommendati
 
 ## Known gaps
 
-The Mint preseed is best effort and was not executed in review. The scan unittest needs Docker in the guest; the cloud images do not install it. The wizard needs Playwright, which this harness does not install.
+The Mint preseed is best effort and was not executed in review. The scan unittest needs Docker in the guest; the cloud images do not install it.
