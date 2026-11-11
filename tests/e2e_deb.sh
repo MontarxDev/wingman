@@ -35,6 +35,14 @@ WINGMAN_SKIP_GPU=1
 EOF
 chmod 600 /etc/wingman/setup.env
 
+if ! bash "${ROOT}/scripts/preflight_skillspector_wheelhouse.sh"; then
+  echo "Staging the locked SkillSpector wheelhouse before the package build."
+  if ! python3 -m pip --version >/dev/null 2>&1; then
+    apt-get update
+    apt-get install -y python3-pip
+  fi
+  bash "${ROOT}/scripts/ci_populate_skillspector_wheels.sh"
+fi
 bash "${ROOT}/packaging/build-deb.sh"
 apt-get update
 apt-get install -y python3-venv python3-pip "${ROOT}/dist/wingman_"*"_amd64.deb"
@@ -64,3 +72,33 @@ python3 "${ROOT}/tests/e2e_diag.py" || true
 /opt/wingman-e2e-venv/bin/python "${ROOT}/tests/permissions.py"
 
 echo "End-to-end install passed."
+
+# uninstall --yes only stops services. --purge deletes Wingman files and units
+# and keeps Docker volumes. apt purge removes the package itself.
+wingman uninstall --yes --purge
+DEBIAN_FRONTEND=noninteractive apt-get purge -y wingman
+left=0
+for path in /opt/wingman /etc/wingman /usr/bin/wingman /srv/wingman; do
+  if [[ -e "${path}" ]]; then
+    echo "left behind: ${path}" >&2
+    left=1
+  fi
+done
+while IFS= read -r unit; do
+  if [[ -n "${unit}" ]]; then
+    echo "left behind: ${unit}" >&2
+    left=1
+  fi
+done < <(find /etc/systemd/system /lib/systemd/system /usr/lib/systemd/system -name 'wingman*' -print 2>/dev/null || true)
+if [[ "${left}" -ne 0 ]]; then
+  exit 1
+fi
+if command -v docker >/dev/null 2>&1; then
+  volumes="$(docker volume ls -q | grep -E 'wingman|localdesk' || true)"
+  if [[ -z "${volumes}" ]]; then
+    echo "uninstall removed Docker volumes" >&2
+    exit 1
+  fi
+  echo "Docker volumes kept:"
+  printf '%s\n' "${volumes}"
+fi

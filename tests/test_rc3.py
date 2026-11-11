@@ -486,7 +486,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn("wingman-admin-agent.service", prerm)
         self.assertIn("wingman-admin-agent.service", postrm)
         self.assertIn('[[ "${1:-}" == "remove" ]]', prerm)
-        self.assertIn("stop_command", (ROOT / "lib" / "cli.py").read_text())
+        self.assertIn("stop_units", (ROOT / "lib" / "cli.py").read_text())
 
     def test_deb_flag_is_parsed_before_root(self):
         script = ROOT / "install.sh"

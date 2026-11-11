@@ -33,6 +33,25 @@ def stop_command() -> list[str]:
     return ["systemctl", "disable", "--now", *UNITS]
 
 
+def stop_units(names: list[str] | None = None, run=None) -> None:
+    """Stop and disable one unit at a time. A missing unit does not skip the rest."""
+    invoke = run if run is not None else subprocess.run
+    for name in names if names is not None else units_to_stop():
+        for action in ("stop", "disable"):
+            try:
+                if run is None:
+                    invoke(
+                        ["systemctl", action, name],
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                else:
+                    invoke(["systemctl", action, name], check=False)
+            except OSError:
+                continue
+
+
 # host_setup.sh copies these into /etc/systemd/system. The package does not own
 # them, so dpkg leaves them behind. localdesk-job@.service is the 0.2.x template.
 PURGE_UNIT_FILES = (
