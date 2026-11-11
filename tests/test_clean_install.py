@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from lib.setup import ensure_scanner_wheelhouse, wheelhouse_failure
-from lib.skillspector import WheelhouseError, require_locked_wheelhouse, stage_locked_wheelhouse
+from lib.skillspector import WheelhouseError, assert_packaged_wheelhouse, require_locked_wheelhouse, stage_locked_wheelhouse
 from lib.units import stop_units
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +32,10 @@ class WheelhouseInstallTests(unittest.TestCase):
         self.assertLess(preflight, populate)
         self.assertLess(populate, build)
         self.assertLess(build, wizard)
+        self.assertIn("WINGMAN_FORBID_WHEEL_FETCH=1", script)
+        bundled = script.index("Using the bundled SkillSpector wheelhouse. Wheels were not downloaded.")
+        self.assertLess(wizard, bundled)
+        self.assertLess(bundled, script.index("wingman uninstall --yes --purge"))
         self.assertIn("wingman uninstall --yes --purge", script)
         purge = script.index("apt-get purge -y wingman")
         self.assertLess(script.index("uninstall --yes --purge"), purge)
@@ -96,6 +100,53 @@ class WheelhouseInstallTests(unittest.TestCase):
 
             ensure_scanner_wheelhouse(base, {}, notes.append, stage=stage)
         self.assertIn("python3-pip", wheelhouse_failure(OSError("No module named pip")))
+
+    def test_build_refuses_a_bad_wheelhouse_and_install_uses_a_good_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            supply = base / "supply"
+            wheels = supply / "wheels"
+            wheels.mkdir(parents=True)
+            payload = b"wheel-bytes"
+            import hashlib
+
+            digest = hashlib.sha256(payload).hexdigest()
+            filename = "sample-1-py3-none-any.whl"
+            lock = {"wheels": [{"name": "sample", "version": "1", "filename": filename, "sha256": digest}]}
+            (supply / "skillspector.lock.json").write_text(json.dumps(lock))
+            wheels.rmdir()
+            with self.assertRaises(SystemExit) as absent:
+                assert_packaged_wheelhouse(base)
+            self.assertIn("wheelhouse is missing", str(absent.exception))
+            wheels.mkdir()
+            with self.assertRaises(SystemExit) as missing:
+                assert_packaged_wheelhouse(base)
+            self.assertIn("missing=1", str(missing.exception))
+            (wheels / filename).write_bytes(payload)
+            (wheels / "extra-1-py3-none-any.whl").write_bytes(b"extra")
+            with self.assertRaises(SystemExit) as extra:
+                assert_packaged_wheelhouse(base)
+            self.assertIn("extra=1", str(extra.exception))
+            (wheels / "extra-1-py3-none-any.whl").unlink()
+            (wheels / filename).write_bytes(b"not-the-wheel")
+            with self.assertRaises(SystemExit) as bad:
+                assert_packaged_wheelhouse(base)
+            self.assertIn("does not match", str(bad.exception))
+            (wheels / filename).write_bytes(payload)
+            assert_packaged_wheelhouse(base)
+
+            calls: list[str] = []
+            notes: list[str] = []
+            ensure_scanner_wheelhouse(base, {"e2e": True}, notes.append, stage=lambda: calls.append("fetch"))
+            self.assertEqual(calls, [])
+            self.assertIn("Using the bundled SkillSpector wheelhouse. Wheels were not downloaded.", notes)
+            (wheels / filename).write_bytes(b"tampered")
+            with self.assertRaises(RuntimeError) as closed:
+                ensure_scanner_wheelhouse(base, {}, notes.append, stage=lambda: calls.append("fetch"))
+            self.assertEqual(calls, [])
+            self.assertIn("were not downloaded", str(closed.exception))
+            self.assertIn("does not match", str(closed.exception))
+        assert_packaged_wheelhouse(ROOT)
 
 
 class UninstallUnitTests(unittest.TestCase):

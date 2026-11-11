@@ -2,6 +2,8 @@
 
 This guide is for the person who runs the server after **1.0.1** is installed. The one-page install is `docs/QUICKSTART.md`. What to hand a colleague, including hardware and the Microsoft 365 or Active Directory work, is `docs/HANDOFF.md`. What was asked for, and what is still limited, is `docs/requirements-matrix.md`. Staff language is `docs/USER.md`.
 
+The installer package includes the 66 locked SkillSpector wheels, so the scanner image does not download them. Install still downloads apt packages, container images, and models. It is not fully offline.
+
 Wingman is an appliance. Sign-in, groups, and add-ons are set at install time and changed with `sudo wingman settings` or the `wingman` command. The admin panel inside the chat app is not the place to change those settings: Wingman sets `ENABLE_PERSISTENT_CONFIG=false`, so a change made only in that panel is replaced from `/etc/wingman/env` on the next restart.
 
 The break-glass admin password is created at install and stored in `/etc/wingman/admin-credentials` (mode 600). It is not printed. Everyday staff should use the directory. Local password signup is off. Keep the break-glass account for the day the directory is unreachable.
