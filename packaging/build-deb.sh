@@ -39,6 +39,7 @@ list="$(mktemp)"
 ) | sed '/^\.$/d' | LC_ALL=C sort > "${list}"
 tar --no-recursion --mtime="@${SOURCE_DATE_EPOCH}" -C "${ROOT}" -T "${list}" -cf - | tar -C "${PKG}/opt/wingman" -xf -
 rm -f "${list}"
+STAMP="$(PYTHONPATH="${ROOT}" python3 -m lib.build_stamp --root "${ROOT}" --write "${PKG}/opt/wingman/BUILD_COMMIT")"
 install -m 0755 "${ROOT}/bin/wingman" "${PKG}/usr/bin/wingman"
 install -m 0755 "${ROOT}/bin/localdesk" "${PKG}/usr/bin/localdesk"
 install -m 0644 "${ROOT}/packaging/wingman-setup.service" "${PKG}/lib/systemd/system/wingman-setup.service"
@@ -61,9 +62,11 @@ Maintainer: Wingman <wingman@localhost>
 Homepage: https://github.com/MontarxDev/wingman
 Vcs-Git: https://github.com/MontarxDev/wingman.git
 Vcs-Browser: https://github.com/MontarxDev/wingman
+X-Wingman-Commit: ${STAMP}
 Description: Private local AI server
  Wingman installs a local chat assistant and a browser setup wizard.
  Docker is installed on first setup. Knowledge bases stay on this machine.
+ Built from commit ${STAMP}.
 EOF
 
 # Checkout and tar both apply umask, so 022 and 0002 used to hash differently.

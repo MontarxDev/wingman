@@ -198,6 +198,16 @@ def _compose(*args: str) -> None:
     subprocess.run(command, check=True, cwd=setup.ROOT / "compose")
 
 
+def cmd_version(_args) -> None:
+    root = Path(os.environ.get("WINGMAN_ROOT") or Path(__file__).resolve().parents[1])
+    version_path = root / "VERSION"
+    version = version_path.read_text().strip() if version_path.is_file() else "unknown"
+    from lib.build_stamp import read_stamp
+
+    print(f"version {version}")
+    print(f"commit {read_stamp(root)}")
+
+
 def cmd_status(_args) -> None:
     from lib.render_env import parse_env
     from lib.webui import knowledge_status_lines
@@ -928,6 +938,7 @@ def main() -> None:
     settings = sub.add_parser("settings")
     settings.set_defaults(func=cmd_settings)
     sub.add_parser("status").set_defaults(func=cmd_status)
+    sub.add_parser("version").set_defaults(func=cmd_version)
     logs = sub.add_parser("logs")
     logs.add_argument("service", nargs="?")
     logs.add_argument("-f", "--follow", action="store_true")
@@ -1046,7 +1057,7 @@ def main() -> None:
     uninstall.add_argument("--yes", action="store_true")
     uninstall.set_defaults(func=cmd_uninstall)
     args = parser.parse_args()
-    if args.command != "help" and os.geteuid() != 0:
+    if args.command not in {"help", "version"} and os.geteuid() != 0:
         raise SystemExit(f"Run as root: sudo wingman {args.command}")
     try:
         args.func(args)

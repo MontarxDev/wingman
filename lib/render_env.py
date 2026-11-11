@@ -8,6 +8,7 @@ import re
 import secrets
 from pathlib import Path
 
+from lib.build_stamp import read_stamp
 from lib.compat import alias_env
 from lib.reuse import accept_mcp_url, meeting_notes_env
 
@@ -180,6 +181,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     env.update(
         {
             "WINGMAN_VERSION": (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip(),
+            "WINGMAN_BUILD_COMMIT": read_stamp(Path(__file__).resolve().parents[1]),
             "WINGMAN_STATE_DIR": answers.get("state_dir") or "/etc/wingman",
             "WINGMAN_INSTALL_DIR": answers.get("install_dir") or "/opt/wingman",
             "WINGMAN_SHARED_DIR": answers.get("shared_dir") or "/srv/wingman/shared",

@@ -27,6 +27,8 @@ COPY entrypoint.sh /usr/local/bin/wingman-entrypoint.sh
 RUN chmod 755 /usr/sbin/iptables /usr/local/bin/wingman-entrypoint.sh
 ENV WINGMAN_IPTABLES_NFT=/usr/lib/wingman/iptables-nft \
     WINGMAN_IPTABLES_LEGACY=/usr/lib/wingman/iptables-legacy
+ARG WINGMAN_BUILD_COMMIT=unknown
+LABEL org.opencontainers.image.revision="${WINGMAN_BUILD_COMMIT}"
 # Do not use the image entrypoint. It runs iptables under set -e and exits
 # when the filter table cannot be changed, and it keeps a capability this
 # container is not given.
