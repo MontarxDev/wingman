@@ -880,14 +880,14 @@ def cmd_rotate_secrets(_args) -> None:
 def cmd_uninstall(args) -> None:
     if not args.yes:
         raise SystemExit("Refusing to uninstall without --yes")
-    from lib.units import stop_command
+    from lib.units import stop_units
 
     subprocess.run(
         ["bash", str(setup.ROOT / "scripts" / "egress.sh")],
         env={**os.environ, "WINGMAN_EGRESS_ROLLBACK": "1"},
         check=False,
     )
-    subprocess.run(stop_command(), check=False)
+    stop_units()
     subprocess.run(["systemctl", "daemon-reload"], check=False)
     try:
         _compose("down")

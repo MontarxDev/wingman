@@ -109,7 +109,7 @@ sudo wingman restore /srv/wingman/backups/manual/postgres.sql
 
 The restic repository is `/srv/wingman/restic`. Its password is `RESTIC_PASSWORD` in `/etc/wingman/env` and is not printed. Do not delete `localdesk_*` Docker volumes unless you mean to erase chats and models.
 
-To remove the package without deleting those volumes: `sudo wingman uninstall --yes`. `sudo wingman uninstall --purge` stops each unit before deleting its file and copies `/etc/wingman/env` to `/var/lib/wingman/recovery/env`. A later install over the kept volumes reads that copy. If it is missing, the wizard shows the full explanation and asks for a volume reset or the previous database and admin passwords.
+`sudo wingman uninstall --yes` stops services and keeps files and data. `sudo wingman uninstall --yes --purge` deletes Wingman's files and units and keeps Docker volumes. `sudo apt purge wingman` removes the package. `--purge` copies `/etc/wingman/env` to `/var/lib/wingman/recovery/env`. A later install over the kept volumes reads that copy. If it is missing, the wizard shows the full explanation and asks for a volume reset or the previous database and admin passwords.
 
 ## Automated checks
 

@@ -743,6 +743,51 @@ def replace_built_services(env: dict, log, prepare, start) -> None:
         raise
 
 
+def wheelhouse_failure(exc: BaseException) -> str:
+    """Short wizard text. The scanner image has not been started."""
+    detail = " ".join(str(exc).split())
+    text = (
+        "SkillSpector wheels are not ready, so the scanner image was not built. "
+        f"{detail} "
+        "Install python3-pip and stage supply/wheels with scripts/ci_populate_skillspector_wheels.sh, then run setup again."
+    )
+    if len(text) > 280:
+        return text[:277] + "..."
+    return text
+
+
+def ensure_scanner_wheelhouse(base: Path, answers: dict, log, stage=None) -> None:
+    """Require the locked wheels before any image build.
+
+    An online install stages missing wheels. An end-to-end or offline run does
+    not download; it stops here with a readable error instead of failing inside
+    the image build.
+    """
+    from lib.skillspector import WheelhouseError, require_locked_wheelhouse, stage_locked_wheelhouse
+
+    lock = json.loads((base / "supply" / "skillspector.lock.json").read_text())
+    folder = base / "supply" / "wheels"
+    try:
+        require_locked_wheelhouse(folder, lock)
+    except WheelhouseError as missing:
+        if answers.get("e2e") or answers.get("skip_supply"):
+            raise RuntimeError(wheelhouse_failure(missing)) from missing
+        log("Staging the locked SkillSpector wheels. This needs python3-pip and the package index.")
+        try:
+            if stage is not None:
+                stage()
+            elif base.resolve() == ROOT.resolve():
+                stage_locked_wheelhouse()
+            else:
+                stage_locked_wheelhouse(base)
+        except WheelhouseError as exc:
+            raise RuntimeError(wheelhouse_failure(exc)) from exc
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise RuntimeError(wheelhouse_failure(exc)) from exc
+        require_locked_wheelhouse(folder, lock)
+    log("SkillSpector wheelhouse matches the locked hashes. Dependencies were not resolved.")
+
+
 def install_skillspector(answers: dict, log, run=None) -> bool:
     """Install the pinned SkillSpector wheel. End-to-end and offline runs skip the download."""
     if answers.get("e2e") or answers.get("skip_supply"):
@@ -958,6 +1003,7 @@ def _apply(raw: dict, log=log_print) -> dict:
     def _download_images() -> None:
         if hasattr(log, "begin"):
             log.begin("images")
+        ensure_scanner_wheelhouse(ROOT, answers, log)
         log("Downloading container images. The log keeps errors only. The status line shows the download.")
         services = pull_services(env)
         _compose(env, log, "pull", *services, progress="json")
@@ -967,10 +1013,7 @@ def _apply(raw: dict, log=log_print) -> dict:
         log("Building the code runner and SkillSpector before replacing the copies that are running.")
         if not answers.get("e2e") and not answers.get("skip_supply"):
             from lib.image_wheels import CODE_RUNNER_REQUIREMENTS, ensure_wheels, wheel_platforms
-            from lib.skillspector import stage_locked_wheelhouse
 
-            stage_locked_wheelhouse()
-            log("SkillSpector wheelhouse matches the locked hashes. Dependencies were not resolved.")
             if "code-runner" in built:
                 runner_wheels = ROOT / "sandbox" / "wheels"
                 stamp = " ".join(CODE_RUNNER_REQUIREMENTS) + " " + ",".join(wheel_platforms())
