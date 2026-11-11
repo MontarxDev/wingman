@@ -47,7 +47,16 @@ class ScanError(Exception):
 
 
 class WheelhouseError(ScanError):
-    """The staged wheels are not the locked set. Nothing is downloaded."""
+    """The staged wheels are not the locked set. Nothing is downloaded.
+
+    ``closed`` is true when a wheel is present but does not match the lock, or
+    when an extra archive is present. The caller must not replace that set by
+    downloading. A missing directory or a short set leaves ``closed`` false.
+    """
+
+    def __init__(self, message: str, *, closed: bool = False) -> None:
+        super().__init__(message)
+        self.closed = closed
 
 
 def require_locked_wheelhouse(directory: Path, lock: dict) -> None:
@@ -82,12 +91,13 @@ def require_locked_wheelhouse(directory: Path, lock: dict) -> None:
     extra = sorted(set(present) - set(expected))
     if missing or extra:
         raise WheelhouseError(
-            f"The wheelhouse is not the locked set. missing={len(missing)} extra={len(extra)}."
+            f"The wheelhouse is not the locked set. missing={len(missing)} extra={len(extra)}.",
+            closed=bool(extra),
         )
     for filename, digest in expected.items():
         actual = hashlib.sha256(present[filename].read_bytes()).hexdigest()
         if actual != digest:
-            raise WheelhouseError("A locked wheel hash does not match: " + filename)
+            raise WheelhouseError("A locked wheel hash does not match: " + filename, closed=True)
 
 
 def child_wheelhouse(root: Path | None = None) -> Path:
@@ -271,8 +281,26 @@ def stage_locked_wheelhouse(root: Path | None = None, fetch=None) -> Path:
     return folder
 
 
+def assert_packaged_wheelhouse(root: Path) -> None:
+    """The release package may include only the locked wheel files.
+
+    The build does not download. Stage ``supply/wheels`` first.
+    """
+    lock_path = Path(root) / "supply" / "skillspector.lock.json"
+    try:
+        lock = json.loads(lock_path.read_text())
+        require_locked_wheelhouse(Path(root) / "supply" / "wheels", lock)
+    except (OSError, json.JSONDecodeError, WheelhouseError) as exc:
+        raise SystemExit(
+            "Cannot build the package. supply/wheels is not the locked SkillSpector set. "
+            f"{exc} Stage it with scripts/ci_populate_skillspector_wheels.sh. This build does not download wheels."
+        ) from exc
+
+
 def _fetch_locked_wheel(item: dict, pin: dict) -> bytes:
     """Fetch one locked filename. A version solve is not used."""
+    if os.environ.get("WINGMAN_FORBID_WHEEL_FETCH") == "1":
+        raise WheelhouseError("Wheel download is blocked. The bundled wheelhouse must be used.")
     filename = str(item["filename"])
     if filename == pin.get("wheel"):
         return _fetch_bytes(str(pin["url"]))

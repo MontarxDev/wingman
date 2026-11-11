@@ -32,6 +32,7 @@ cat > /etc/wingman/setup.env <<'EOF'
 WINGMAN_E2E=1
 WINGMAN_SKIP_FIREWALL=1
 WINGMAN_SKIP_GPU=1
+WINGMAN_FORBID_WHEEL_FETCH=1
 EOF
 chmod 600 /etc/wingman/setup.env
 
@@ -71,6 +72,10 @@ timeout 120 /opt/wingman-e2e-venv/bin/pip install py-spy || echo "diag: pyspy in
 python3 "${ROOT}/tests/e2e_diag.py" || true
 /opt/wingman-e2e-venv/bin/python "${ROOT}/tests/permissions.py"
 
+if ! grep -F "Using the bundled SkillSpector wheelhouse. Wheels were not downloaded." /etc/wingman/install.log; then
+  echo "The wizard did not use the bundled SkillSpector wheelhouse." >&2
+  exit 1
+fi
 echo "End-to-end install passed."
 
 # uninstall --yes only stops services. --purge deletes Wingman files and units

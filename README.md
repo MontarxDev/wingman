@@ -17,7 +17,9 @@ sha256sum -c SHA256SUMS
 sudo apt install ./wingman_1.0.1_amd64.deb
 ```
 
-A token that can read release assets can download the same file. See `docs/QUICKSTART.md`. The Release `.deb` is the supported install. `https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh` is the script on `main` after this branch is merged. That address returns 404 while the repository is private, and it is not the supported install. GitHub Releases attaches `wingman_<version>_amd64.deb` when a `v*` tag is pushed. You can also build that file with `bash packaging/build-deb.sh` and install `wingman_1.0.1_amd64.deb`.
+A token that can read release assets can download the same file. See `docs/QUICKSTART.md`. The Release `.deb` is the supported install. `https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh` is the script on `main` after this branch is merged. That address returns 404 while the repository is private, and it is not the supported install. GitHub Releases attaches `wingman_<version>_amd64.deb` when a `v*` tag is pushed. You can also build that file with `bash packaging/build-deb.sh` and install `wingman_1.0.1_amd64.deb`. The build requires the 66 locked wheels already staged in `supply/wheels`. It checks them against `supply/skillspector.lock.json` and does not download them.
+
+The package includes those locked SkillSpector wheels. The scanner image is built from that copy and does not download wheels. The install still downloads apt packages (Docker and the other host tools), container images, and the chat and embedding models. It is not a fully offline install.
 
 The package prints a one-time setup code and this line:
 

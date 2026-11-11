@@ -743,14 +743,20 @@ def replace_built_services(env: dict, log, prepare, start) -> None:
         raise
 
 
-def wheelhouse_failure(exc: BaseException) -> str:
+def wheelhouse_failure(exc: BaseException, *, closed: bool = False) -> str:
     """Short wizard text. The scanner image has not been started."""
     detail = " ".join(str(exc).split())
-    text = (
-        "SkillSpector wheels are not ready, so the scanner image was not built. "
-        f"{detail} "
-        "Install python3-pip and stage supply/wheels with scripts/ci_populate_skillspector_wheels.sh, then run setup again."
-    )
+    if closed:
+        text = (
+            "The bundled SkillSpector wheelhouse does not match the lock, so the scanner image was not built. "
+            f"{detail} The wheels were not downloaded."
+        )
+    else:
+        text = (
+            "SkillSpector wheels are not ready, so the scanner image was not built. "
+            f"{detail} "
+            "Install python3-pip and stage supply/wheels with scripts/ci_populate_skillspector_wheels.sh, then run setup again."
+        )
     if len(text) > 280:
         return text[:277] + "..."
     return text
@@ -770,9 +776,9 @@ def ensure_scanner_wheelhouse(base: Path, answers: dict, log, stage=None) -> Non
     try:
         require_locked_wheelhouse(folder, lock)
     except WheelhouseError as missing:
-        if answers.get("e2e") or answers.get("skip_supply"):
-            raise RuntimeError(wheelhouse_failure(missing)) from missing
-        log("Staging the locked SkillSpector wheels. This needs python3-pip and the package index.")
+        if missing.closed or answers.get("e2e") or answers.get("skip_supply"):
+            raise RuntimeError(wheelhouse_failure(missing, closed=missing.closed)) from missing
+        log("The bundled SkillSpector wheelhouse is missing. Staging it needs python3-pip and the package index.")
         try:
             if stage is not None:
                 stage()
@@ -781,11 +787,13 @@ def ensure_scanner_wheelhouse(base: Path, answers: dict, log, stage=None) -> Non
             else:
                 stage_locked_wheelhouse(base)
         except WheelhouseError as exc:
-            raise RuntimeError(wheelhouse_failure(exc)) from exc
+            raise RuntimeError(wheelhouse_failure(exc, closed=exc.closed)) from exc
         except (OSError, subprocess.CalledProcessError) as exc:
             raise RuntimeError(wheelhouse_failure(exc)) from exc
         require_locked_wheelhouse(folder, lock)
-    log("SkillSpector wheelhouse matches the locked hashes. Dependencies were not resolved.")
+        log("SkillSpector wheels were downloaded because the bundled wheelhouse was missing.")
+        return
+    log("Using the bundled SkillSpector wheelhouse. Wheels were not downloaded.")
 
 
 def install_skillspector(answers: dict, log, run=None) -> bool:

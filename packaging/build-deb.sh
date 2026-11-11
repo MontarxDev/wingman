@@ -19,6 +19,8 @@ if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
 fi
 export SOURCE_DATE_EPOCH
 
+PYTHONPATH="${ROOT}" python3 -c 'from pathlib import Path; from lib.skillspector import assert_packaged_wheelhouse; assert_packaged_wheelhouse(Path("'"${ROOT}"'"))'
+
 cleanup() { rm -rf "${STAGE}"; }
 trap cleanup EXIT
 

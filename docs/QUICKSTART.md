@@ -15,6 +15,8 @@ sha256sum -c SHA256SUMS
 sudo apt install ./wingman_1.0.1_amd64.deb
 ```
 
+The package includes the 66 locked SkillSpector wheels. The scanner image is built from those files and does not download them. The install still downloads apt packages, container images, and the chat and embedding models. It is not a fully offline install.
+
 ## Install on Arch, EndeavourOS, Manjaro, or Omarchy
 
 Copy this tree onto the server. The packages come from the official repositories. An AUR helper is not required and is not used. Then, over SSH:
