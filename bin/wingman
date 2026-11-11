@@ -1,14 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
+# Stat can fail when /opt/wingman is mode 0750. A failed open must not fall
+# through: the fallback from /usr/bin/wingman sets the root to / and Python
+# then reports "No module named lib.cli".
+can_read_file() {
+  [[ -f "$1" ]] || return 1
+  : < "$1" || return 1
+}
+
+install_readable() {
+  can_read_file "${ROOT}/lib/setup.py" && can_read_file "${ROOT}/lib/cli.py"
+}
+
 ROOT="/opt/wingman"
-# The package tree is mode 0750. A normal account cannot read it, and the
-# fallback below would then point Python at /usr and report a missing module.
-if [[ -d "${ROOT}" && ! -r "${ROOT}/lib/setup.py" ]]; then
+if [[ -d "${ROOT}" ]] && ! install_readable; then
   echo "wingman needs root or the LocalDesk-Admins/Wingman admin group for this command: run sudo wingman $*" >&2
   exit 1
 fi
-if [[ ! -f "${ROOT}/lib/setup.py" ]]; then
+if ! install_readable; then
   ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
+if ! install_readable; then
+  echo "wingman needs root or the LocalDesk-Admins/Wingman admin group for this command: run sudo wingman $*" >&2
+  exit 1
 fi
 
 promote_wingman_env() {

@@ -558,6 +558,9 @@ def main() -> None:
     snapshot = Path("/tmp/wingman-sync-map.json")
     snapshot.write_text(json.dumps({"staff.user@example.edu": ["staff"]}))
     os.chmod(snapshot, 0o600)
+    # Kept volumes make the checks above finish inside one authenticator step.
+    # sync-groups signs in as the admin again, and the gate rejects that code.
+    time.sleep(seconds_until_fresh_totp(time.time()))
     sync = subprocess.run(
         ["wingman", "sync-groups", "--map", str(snapshot)],
         text=True,

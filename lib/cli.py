@@ -890,8 +890,11 @@ def cmd_rotate_secrets(_args) -> None:
 def cmd_uninstall(args) -> None:
     if not args.yes:
         raise SystemExit("Refusing to uninstall without --yes")
-    from lib.units import stop_units
+    from lib.units import preserve_volume_env, stop_units
 
+    # compose down and the unit stops run before remove_purge_files. Copy first.
+    if args.purge:
+        preserve_volume_env("/")
     subprocess.run(
         ["bash", str(setup.ROOT / "scripts" / "egress.sh")],
         env={**os.environ, "WINGMAN_EGRESS_ROLLBACK": "1"},

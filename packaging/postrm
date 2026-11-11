@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Purge runs after the package files are gone, so this list cannot live only in Python.
+# WINGMAN_PURGE_ROOT is empty on a real system. Tests set it so this does not
+# stop the host's units.
 set -euo pipefail
 
 if [[ "${1:-}" != "purge" ]]; then
   exit 0
 fi
+
+root="${WINGMAN_PURGE_ROOT:-}"
 
 units=(
   wingman-admin-agent.service
@@ -29,32 +33,54 @@ units=(
   localdesk-setup.service
 )
 
-# Volumes stay. Keep the env that holds their passwords before the state dir is removed.
-if [[ -f /etc/wingman/env ]]; then
-  install -d -m 0700 /var/lib/wingman/recovery
-  install -m 0600 /etc/wingman/env /var/lib/wingman/recovery/env
+# Volumes stay. Read the env before anything removes /etc/wingman, then write
+# /var/lib/wingman/recovery/env again after the trees are gone.
+env_file="${root}/etc/wingman/env"
+recovery_dir="${root}/var/lib/wingman/recovery"
+recovery_file="${recovery_dir}/env"
+saved=""
+cleanup_saved() {
+  if [[ -n "${saved}" ]]; then
+    rm -f "${saved}"
+  fi
+}
+trap cleanup_saved EXIT
+if [[ -f "${env_file}" ]]; then
+  saved="$(mktemp)"
+  chmod 0600 "${saved}"
+  cp -a -- "${env_file}" "${saved}"
+  install -d -m 0700 "${recovery_dir}"
+  install -m 0600 "${env_file}" "${recovery_file}"
 fi
 
 # Stop and disable one unit at a time. One systemctl command stops at a bad
 # template name and would delete the admin agent while it is still running.
-for unit in "${units[@]}"; do
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl stop "${unit}" || true
-    systemctl disable "${unit}" || true
-  fi
-done
+if [[ -z "${root}" ]]; then
+  for unit in "${units[@]}"; do
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl stop "${unit}" || true
+      systemctl disable "${unit}" || true
+    fi
+  done
+fi
 
 for unit in "${units[@]}"; do
-  rm -f "/etc/systemd/system/${unit}"
+  rm -f "${root}/etc/systemd/system/${unit}"
 done
 
-rm -rf /opt/localdesk /opt/wingman /srv/localdesk /srv/wingman /etc/localdesk /etc/wingman
+rm -rf "${root}/opt/localdesk" "${root}/opt/wingman" "${root}/srv/localdesk" "${root}/srv/wingman" "${root}/etc/localdesk" "${root}/etc/wingman"
 
 # egress.sh writes this drop-in. Remove that file, then the directory only when
 # nothing else is in it. Do not delete an unknown file from the directory.
-rm -f "/etc/systemd/system/wingman-egress-proxy.service.d/path.conf"
-rmdir /etc/systemd/system/wingman-egress-proxy.service.d 2>/dev/null || true
+# Do not remove /var/lib/wingman/recovery.
+rm -f "${root}/etc/systemd/system/wingman-egress-proxy.service.d/path.conf"
+rmdir "${root}/etc/systemd/system/wingman-egress-proxy.service.d" 2>/dev/null || true
 
-if command -v systemctl >/dev/null 2>&1; then
+if [[ -n "${saved}" && -f "${saved}" ]]; then
+  install -d -m 0700 "${recovery_dir}"
+  install -m 0600 "${saved}" "${recovery_file}"
+fi
+
+if [[ -z "${root}" ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
 fi

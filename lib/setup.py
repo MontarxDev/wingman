@@ -905,7 +905,14 @@ def _apply(raw: dict, log=log_print) -> dict:
             log("Warning: " + warning)
         elif plan.get("model_why"):
             log(plan["model_why"])
-    from lib.volumes import _wants_reset, database_volumes, list_kept_volumes, load_kept_env, reconcile_database
+    from lib.volumes import (
+        _wants_reset,
+        database_volumes,
+        list_kept_volumes,
+        load_kept_env,
+        recheck_kept_volumes,
+        reconcile_database,
+    )
 
     existing = load_kept_env(STATE)
     try:
@@ -927,6 +934,15 @@ def _apply(raw: dict, log=log_print) -> dict:
     else:
         log("Preparing the server (Docker, firewall, folders).")
     prepare_host(answers, log)
+    # Docker may have been stopped or not installed at the check above.
+    # List again now, before a new password is written or images are pulled.
+    existing, volumes = recheck_kept_volumes(
+        existing,
+        answers.get("reset_volumes"),
+        restore_password=answers.get("restore_postgres_password") or "",
+        restore_admin=answers.get("restore_admin_password") or "",
+    )
+    kept_database = bool(database_volumes(volumes)) and not _wants_reset(answers.get("reset_volumes"))
     log("Installing the pinned SkillSpector scanner.")
     install_skillspector(answers, log)
     STATE.mkdir(parents=True, exist_ok=True)

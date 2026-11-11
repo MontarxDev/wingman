@@ -43,6 +43,11 @@ class WheelhouseInstallTests(unittest.TestCase):
         self.assertIn("/usr/bin/wingman", script[purge:])
         self.assertIn("Docker volumes", script[purge:])
         self.assertLess(script.rindex("find /etc/systemd/system"), script.rindex("cleanup_e2e_venv"))
+        self.assertIn("/var/lib/wingman/recovery/env", script[purge:])
+        self.assertLess(purge, script.index("recovery env missing after purge"))
+        self.assertEqual(script.count("tests/e2e_wizard.py"), 2)
+        self.assertEqual(script.count("tests/permissions.py"), 2)
+        self.assertLess(script.index("recovery env missing after purge"), script.rindex("tests/e2e_wizard.py"))
         self.assertIn("trap cleanup_e2e_venv EXIT", script)
         self.assertIn("rm -rf /opt/wingman-e2e-venv", script)
         hold = script.index('if [[ "${WINGMAN_E2E_HOLD_BEFORE_PURGE:-}" == "1" ]]; then')
@@ -73,6 +78,20 @@ class WheelhouseInstallTests(unittest.TestCase):
         self.assertIn("run sudo wingman", completed.stderr)
         self.assertNotIn("No module named", completed.stderr + completed.stdout)
         self.assertNotIn("Traceback", completed.stderr + completed.stdout)
+
+    def test_a_missing_install_tree_does_not_report_a_missing_module(self) -> None:
+        launcher = (ROOT / "bin" / "wingman").read_text()
+        with tempfile.TemporaryDirectory() as raw:
+            usr = Path(raw) / "usr" / "bin"
+            usr.mkdir(parents=True)
+            script = launcher.replace('ROOT="/opt/wingman"', 'ROOT="/opt/wingman-not-installed"', 1)
+            path = usr / "wingman"
+            path.write_text(script)
+            path.chmod(0o755)
+            completed = subprocess.run(["bash", str(path), "version"], capture_output=True, text=True, check=False)
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("run sudo wingman", completed.stderr)
+        self.assertNotIn("No module named", completed.stderr + completed.stdout)
 
     def test_a_missing_wheelhouse_stops_before_the_image_build(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

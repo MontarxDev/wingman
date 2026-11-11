@@ -93,17 +93,40 @@ def units_to_stop() -> list[str]:
     return ordered
 
 
-def preserve_volume_env(root: str | Path = "/") -> bool:
-    """Keep the env file when volumes are kept. A later install reuses its passwords."""
+def recovery_env_path(root: str | Path = "/") -> Path:
+    return Path(root) / "var" / "lib" / "wingman" / "recovery" / "env"
+
+
+def read_volume_env(root: str | Path = "/") -> bytes | None:
+    """Bytes of the live env, or of a recovery copy already written."""
     base = Path(root)
-    source = base / "etc" / "wingman" / "env"
-    if not source.is_file():
-        return False
-    dest = base / "var" / "lib" / "wingman" / "recovery" / "env"
+    for path in (base / "etc" / "wingman" / "env", recovery_env_path(base)):
+        if path.is_file():
+            return path.read_bytes()
+    return None
+
+
+def write_volume_env(root: str | Path, payload: bytes) -> Path:
+    """Write the recovery copy last. Purge deletes /etc/wingman after this is read."""
+    dest = recovery_env_path(root)
     dest.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(dest.parent, 0o700)
-    dest.write_bytes(source.read_bytes())
+    dest.write_bytes(payload)
     os.chmod(dest, 0o600)
+    for path in (dest.parent, dest):
+        try:
+            os.chown(path, 0, 0)
+        except OSError:
+            pass
+    return dest
+
+
+def preserve_volume_env(root: str | Path = "/") -> bool:
+    """Keep the env file when volumes are kept. A later install reuses its passwords."""
+    payload = read_volume_env(root)
+    if payload is None:
+        return False
+    write_volume_env(root, payload)
     return True
 
 
@@ -184,10 +207,16 @@ def _drop_legacy_tree(path: Path, successor: Path) -> str | None:
 
 
 def remove_purge_files(root: str | Path = "/", run=None) -> list[str]:
-    """Stop and disable every unit, then delete the files. Docker volumes are not touched."""
+    """Stop and disable every unit, then delete the files. Docker volumes are not touched.
+
+    The env bytes are read first and written again after the trees are removed, so
+    the recovery copy survives whichever of uninstall or postrm deletes /etc/wingman.
+    """
     runner = run if run is not None else subprocess.run
     base = Path(root)
-    preserve_volume_env(base)
+    payload = read_volume_env(base)
+    if payload is not None:
+        write_volume_env(base, payload)
     for name in units_to_stop():
         runner(["systemctl", "stop", name], check=False)
         runner(["systemctl", "disable", name], check=False)
@@ -221,4 +250,6 @@ def remove_purge_files(root: str | Path = "/", run=None) -> list[str]:
         elif path.exists():
             path.unlink()
             removed.append(str(path))
+    if payload is not None:
+        write_volume_env(base, payload)
     return removed

@@ -19,7 +19,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.progress import InstallLog, plain_why
 from lib.units import PURGE_UNIT_FILES, remove_purge_files
-from lib.volumes import VolumeChoice, load_kept_env, reconcile_database, volume_reset_message
+from lib.volumes import (
+    VolumeChoice,
+    list_kept_volumes,
+    load_kept_env,
+    recheck_kept_volumes,
+    reconcile_database,
+    volume_reset_message,
+)
 from lib.webui import WebUI, WebUIError, admin_password_update
 from lib.wizard import WAITING_NOTE, setup_failure_message
 
@@ -41,8 +48,10 @@ class KeptVolumeReinstallTests(unittest.TestCase):
         units = postrm.split("units=(", 1)[1].split(")", 1)[0]
         self.assertLess(units.index("wingman-admin-agent.service"), units.index("wingman-job@.service"))
         self.assertLess(postrm.index("/var/lib/wingman/recovery/env"), postrm.index('systemctl stop'))
-        self.assertLess(postrm.index('systemctl stop "${unit}"'), postrm.index('rm -f "/etc/systemd/system/${unit}"'))
+        self.assertLess(postrm.index('systemctl stop "${unit}"'), postrm.index('rm -f "${root}/etc/systemd/system/${unit}"'))
         self.assertIn("install -m 0600", postrm)
+        # The copy is written again after the trees are removed.
+        self.assertLess(postrm.index('rm -rf "${root}/opt/localdesk"'), postrm.rindex("install -m 0600"))
         setup_source = (ROOT / "lib" / "setup.py").read_text().split("def _apply", 1)[1]
         self.assertLess(setup_source.index("reconcile_database("), setup_source.index('log.begin("prepare")'))
 
@@ -101,12 +110,104 @@ class KeptVolumeReinstallTests(unittest.TestCase):
             self.assertNotIn(DB_SECRET, joined)
             self.assertNotIn("$apr1$", joined)
 
+    def test_recovery_env_survives_uninstall_then_postrm_and_postrm_alone(self):
+        env_text = f"POSTGRES_PASSWORD={DB_SECRET}\nWEBUI_ADMIN_PASSWORD={ADMIN_SECRET}\n"
+        postrm = ROOT / "packaging" / "postrm"
+
+        def run_postrm(base: Path) -> None:
+            completed = subprocess.run(
+                ["bash", str(postrm), "purge"],
+                env={**os.environ, "WINGMAN_PURGE_ROOT": str(base)},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+
+        def assert_recovery(base: Path) -> None:
+            recovery = base / "var" / "lib" / "wingman" / "recovery" / "env"
+            self.assertEqual(recovery.read_text(), env_text)
+            self.assertEqual(stat.S_IMODE(recovery.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(recovery.parent.stat().st_mode), 0o700)
+            self.assertFalse((base / "etc" / "wingman").exists())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env_dir = base / "etc" / "wingman"
+            env_dir.mkdir(parents=True)
+            (env_dir / "env").write_text(env_text)
+            os.chmod(env_dir / "env", 0o600)
+            remove_purge_files(base, run=lambda *args, **kwargs: None)
+            self.assertFalse(env_dir.exists())
+            run_postrm(base)
+            assert_recovery(base)
+            loaded = load_kept_env(base / "etc" / "wingman", recovery=base / "var" / "lib" / "wingman" / "recovery" / "env")
+            self.assertEqual(loaded["POSTGRES_PASSWORD"], DB_SECRET)
+            self.assertEqual(loaded["WEBUI_ADMIN_PASSWORD"], ADMIN_SECRET)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env_dir = base / "etc" / "wingman"
+            env_dir.mkdir(parents=True)
+            (env_dir / "env").write_text(env_text)
+            os.chmod(env_dir / "env", 0o600)
+            run_postrm(base)
+            assert_recovery(base)
+
+    def test_recheck_refuses_kept_volumes_when_docker_comes_up_without_a_saved_env(self):
+        class Done:
+            def __init__(self, stdout: str, returncode: int = 0):
+                self.stdout = stdout
+                self.returncode = returncode
+
+        def present(argv, capture_output=True, text=True, check=False):
+            del argv, capture_output, text, check
+            return Done("localdesk_pgdata\nlocaldesk_webui\n")
+
+        with self.assertRaises(VolumeChoice) as caught:
+            recheck_kept_volumes({}, False, run=present, remove=lambda names: None)
+        text = str(caught.exception)
+        self.assertIn("localdesk_pgdata", text)
+        self.assertIn("localdesk_webui", text)
+        self.assertIn("docker volume rm", text)
+        self.assertIn("backup", text.lower())
+        self.assertIn("/var/lib/wingman/recovery/env", text)
+        self.assertGreater(len(text), 280)
+
+        def refuse(found):
+            raise AssertionError(found)
+
+        kept, names = recheck_kept_volumes(
+            {"POSTGRES_PASSWORD": DB_SECRET, "WEBUI_ADMIN_PASSWORD": ADMIN_SECRET},
+            False,
+            run=present,
+            remove=refuse,
+        )
+        self.assertEqual(kept["POSTGRES_PASSWORD"], DB_SECRET)
+        self.assertEqual(names, ["localdesk_pgdata", "localdesk_webui"])
+
+        def unreadable(argv, capture_output=True, text=True, check=False):
+            del argv, capture_output, text, check
+            return Done("", 1)
+
+        with self.assertRaises(VolumeChoice) as blocked:
+            list_kept_volumes(unreadable, strict=True)
+        self.assertIn("will not guess", str(blocked.exception))
+        self.assertEqual(list_kept_volumes(unreadable, strict=False), [])
+
+        setup_source = (ROOT / "lib" / "setup.py").read_text().split("def _apply", 1)[1]
+        self.assertLess(setup_source.index("prepare_host("), setup_source.index("recheck_kept_volumes("))
+        self.assertLess(setup_source.index("recheck_kept_volumes("), setup_source.index("build_env("))
+        cli = (ROOT / "lib" / "cli.py").read_text().split("def cmd_uninstall", 1)[1].split("\ndef ", 1)[0]
+        self.assertLess(cli.index("preserve_volume_env"), cli.index('_compose("down")'))
+
     def test_purge_removes_the_egress_proxy_drop_in_and_leaves_other_files(self):
         postrm = (ROOT / "packaging" / "postrm").read_text()
         dropin = "/etc/systemd/system/wingman-egress-proxy.service.d/path.conf"
-        self.assertIn(f'rm -f "{dropin}"', postrm)
-        self.assertIn("rmdir /etc/systemd/system/wingman-egress-proxy.service.d", postrm)
+        self.assertIn('rm -f "${root}' + dropin + '"', postrm)
+        self.assertIn('rmdir "${root}/etc/systemd/system/wingman-egress-proxy.service.d"', postrm)
         self.assertNotIn("rm -rf /etc/systemd/system/wingman-egress-proxy.service.d", postrm)
+        self.assertNotIn('rm -rf "${root}/etc/systemd/system/wingman-egress-proxy.service.d"', postrm)
         self.assertLess(postrm.index(dropin), postrm.index("daemon-reload"))
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
