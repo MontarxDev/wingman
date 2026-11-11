@@ -43,4 +43,6 @@ RUN find /opt/scanner -type d -exec chmod 0755 {} + \
     && find /opt/scanner -type f -exec chmod 0644 {} +
 
 # The entrypoint starts as root, claims only the socket volume, then setuid 65532.
+ARG WINGMAN_BUILD_COMMIT=unknown
+LABEL org.opencontainers.image.revision="${WINGMAN_BUILD_COMMIT}"
 ENTRYPOINT ["python", "-u", "/opt/scanner/skillspector-entrypoint.py"]

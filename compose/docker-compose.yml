@@ -349,6 +349,7 @@ services:
       dockerfile: compose/skillspector.Dockerfile
       args:
         PYTHON_IMAGE: ${PYTHON_IMAGE}
+        WINGMAN_BUILD_COMMIT: ${WINGMAN_BUILD_COMMIT:-unknown}
     network_mode: "none"
     restart: unless-stopped
     # Root only for the entrypoint, which chowns the socket volume and then
@@ -471,6 +472,7 @@ services:
       context: ${WINGMAN_INSTALL_DIR}/sandbox
       args:
         OPEN_TERMINAL_IMAGE: ${OPEN_TERMINAL_IMAGE}
+        WINGMAN_BUILD_COMMIT: ${WINGMAN_BUILD_COMMIT:-unknown}
     image: wingman-code-runner:${WINGMAN_VERSION}
     restart: unless-stopped
     env_file:

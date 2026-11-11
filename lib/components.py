@@ -127,18 +127,11 @@ class ComponentBook:
             if path.is_file():
                 version = path.read_text().strip()
                 break
-        commit = "unavailable"
-        try:
-            import subprocess
+        from lib.build_stamp import read_stamp
 
-            commit = subprocess.check_output(
-                ["git", "-C", str(self.install if (self.install / ".git").exists() else ROOT), "rev-parse", "HEAD"],
-                text=True,
-                timeout=2,
-                stderr=subprocess.DEVNULL,
-            ).strip() or "unavailable"
-        except (OSError, subprocess.SubprocessError):
-            commit = "unavailable"
+        commit = read_stamp(self.install)
+        if commit == "unknown" and self.install.resolve() != ROOT.resolve():
+            commit = read_stamp(ROOT)
         return {"name": "Wingman", "version": version, "commit": commit}
 
     def snapshots(self) -> list[dict]:
