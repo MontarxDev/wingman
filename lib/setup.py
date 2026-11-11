@@ -912,6 +912,7 @@ def _apply(raw: dict, log=log_print) -> dict:
         load_kept_env,
         recheck_kept_volumes,
         reconcile_database,
+        require_typed_delete,
     )
 
     existing = load_kept_env(STATE)
@@ -919,6 +920,7 @@ def _apply(raw: dict, log=log_print) -> dict:
         volumes = list_kept_volumes()
     except OSError:
         volumes = []
+    require_typed_delete(answers.get("reset_volumes"), answers.get("confirm_delete"), volumes)
     existing = reconcile_database(
         existing,
         volumes,

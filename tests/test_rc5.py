@@ -18,14 +18,17 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.progress import InstallLog, plain_why
-from lib.units import PURGE_UNIT_FILES, remove_purge_files
+from lib.units import PURGE_UNIT_FILES, RecoveryRefused, legacy_recovery_bytes, remove_purge_files, write_volume_env
 from lib.volumes import (
     VolumeChoice,
+    describe_kept_volumes,
     list_kept_volumes,
     load_kept_env,
     recheck_kept_volumes,
     reconcile_database,
+    require_typed_delete,
     volume_reset_message,
+    volume_status_message,
 )
 from lib.webui import WebUI, WebUIError, admin_password_update
 from lib.wizard import WAITING_NOTE, setup_failure_message
@@ -49,9 +52,9 @@ class KeptVolumeReinstallTests(unittest.TestCase):
         self.assertLess(units.index("wingman-admin-agent.service"), units.index("wingman-job@.service"))
         self.assertLess(postrm.index("/var/lib/wingman/recovery/env"), postrm.index('systemctl stop'))
         self.assertLess(postrm.index('systemctl stop "${unit}"'), postrm.index('rm -f "${root}/etc/systemd/system/${unit}"'))
-        self.assertIn("install -m 0600", postrm)
+        self.assertIn("install -o root -g root -m 0600 -T", postrm)
         # The copy is written again after the trees are removed.
-        self.assertLess(postrm.index('rm -rf "${root}/opt/localdesk"'), postrm.rindex("install -m 0600"))
+        self.assertLess(postrm.index('rm -rf "${root}/opt/localdesk"'), postrm.rindex("write_recovery"))
         setup_source = (ROOT / "lib" / "setup.py").read_text().split("def _apply", 1)[1]
         self.assertLess(setup_source.index("reconcile_database("), setup_source.index('log.begin("prepare")'))
 
@@ -85,7 +88,7 @@ class KeptVolumeReinstallTests(unittest.TestCase):
             self.assertFalse(env_dir.exists())
             self.assertGreaterEqual(len(removed), 16)
             self.assertTrue((volume / "PG_VERSION").is_file())
-            recovery = base / "var" / "lib" / "wingman" / "recovery" / "env"
+            recovery = base / "var" / "lib" / "wingman-recovery" / "env"
             self.assertEqual(recovery.read_text(), env_text)
             self.assertEqual(stat.S_IMODE(recovery.stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(recovery.parent.stat().st_mode), 0o700)
@@ -116,23 +119,43 @@ class KeptVolumeReinstallTests(unittest.TestCase):
 
         def run_postrm(base: Path) -> None:
             completed = subprocess.run(
-                ["bash", str(postrm), "purge"],
-                env={**os.environ, "WINGMAN_PURGE_ROOT": str(base)},
+                [
+                    "sudo",
+                    "-n",
+                    "env",
+                    "WINGMAN_TEST_MODE=1",
+                    f"WINGMAN_PURGE_ROOT={base}",
+                    "bash",
+                    str(postrm),
+                    "purge",
+                ],
                 text=True,
                 capture_output=True,
                 check=False,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
 
-        def assert_recovery(base: Path) -> None:
-            recovery = base / "var" / "lib" / "wingman" / "recovery" / "env"
-            self.assertEqual(recovery.read_text(), env_text)
-            self.assertEqual(stat.S_IMODE(recovery.stat().st_mode), 0o600)
-            self.assertEqual(stat.S_IMODE(recovery.parent.stat().st_mode), 0o700)
+        def assert_recovery(base: Path, *, root_owned: bool) -> None:
+            recovery = base / "var" / "lib" / "wingman-recovery" / "env"
+            body = subprocess.run(["sudo", "-n", "cat", str(recovery)], capture_output=True, text=True, check=False)
+            self.assertEqual(body.returncode, 0, body.stderr)
+            self.assertEqual(body.stdout, env_text)
+            info = subprocess.run(
+                ["sudo", "-n", "stat", "-c", "%a %u %g", str(recovery), str(recovery.parent)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            file_mode, file_uid, file_gid = info.stdout.splitlines()[0].split()
+            dir_mode, dir_uid, dir_gid = info.stdout.splitlines()[1].split()
+            self.assertEqual(file_mode, "600")
+            self.assertEqual(dir_mode, "700")
+            if root_owned:
+                self.assertEqual((file_uid, file_gid, dir_uid, dir_gid), ("0", "0", "0", "0"))
             self.assertFalse((base / "etc" / "wingman").exists())
 
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
+        base = Path(tempfile.mkdtemp())
+        try:
             env_dir = base / "etc" / "wingman"
             env_dir.mkdir(parents=True)
             (env_dir / "env").write_text(env_text)
@@ -140,19 +163,146 @@ class KeptVolumeReinstallTests(unittest.TestCase):
             remove_purge_files(base, run=lambda *args, **kwargs: None)
             self.assertFalse(env_dir.exists())
             run_postrm(base)
-            assert_recovery(base)
-            loaded = load_kept_env(base / "etc" / "wingman", recovery=base / "var" / "lib" / "wingman" / "recovery" / "env")
+            assert_recovery(base, root_owned=False)
+            loaded = load_kept_env(base / "etc" / "wingman", recovery=base / "var" / "lib" / "wingman-recovery" / "env")
             self.assertEqual(loaded["POSTGRES_PASSWORD"], DB_SECRET)
             self.assertEqual(loaded["WEBUI_ADMIN_PASSWORD"], ADMIN_SECRET)
+        finally:
+            subprocess.run(["sudo", "-n", "rm", "-rf", str(base)], check=False)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
+        base = Path(tempfile.mkdtemp())
+        try:
             env_dir = base / "etc" / "wingman"
             env_dir.mkdir(parents=True)
             (env_dir / "env").write_text(env_text)
             os.chmod(env_dir / "env", 0o600)
             run_postrm(base)
-            assert_recovery(base)
+            assert_recovery(base, root_owned=True)
+        finally:
+            subprocess.run(["sudo", "-n", "rm", "-rf", str(base)], check=False)
+
+    def test_saved_settings_are_not_described_as_missing(self):
+        names = ["localdesk_pgdata", "localdesk_webui"]
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "env").write_text(f"POSTGRES_PASSWORD={DB_SECRET}\n")
+            os.chmod(state / "env", 0o600)
+            found = describe_kept_volumes(state, names)
+            (state / "env").write_text("OTHER=1\n")
+            missing = describe_kept_volumes(state, names)
+        self.assertIn("Saved settings were found", found["message"])
+        self.assertIn("is kept", found["message"])
+        self.assertNotIn("No saved copy", found["message"])
+        self.assertNotIn(DB_SECRET, found["message"])
+        self.assertIn("No saved copy", missing["message"])
+        self.assertEqual(missing["message"], volume_status_message(names, {}))
+        self.assertNotIn("will not delete", missing["message"].lower())
+
+    def test_delete_lists_the_volumes_and_waits_for_the_word_delete(self):
+        names = ["localdesk_pgdata", "localdesk_webui"]
+        with self.assertRaises(VolumeChoice) as caught:
+            require_typed_delete(True, "", names)
+        text = str(caught.exception)
+        self.assertIn("localdesk_pgdata", text)
+        self.assertIn("localdesk_webui", text)
+        self.assertIn("Type delete", text)
+        self.assertIn("--reset-volumes", text)
+        removed = []
+        require_typed_delete(True, "delete", names)
+        reconcile_database({"POSTGRES_PASSWORD": DB_SECRET}, names, True, remove=removed.append)
+        self.assertEqual(removed, [names])
+
+    def test_a_planted_recovery_dir_or_symlink_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            planted = base / "var" / "lib" / "wingman-recovery"
+            planted.mkdir(parents=True)
+            os.chmod(planted, 0o750)
+            with self.assertRaises(RecoveryRefused):
+                write_volume_env(base, b"X=1\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            parent = base / "var" / "lib"
+            parent.mkdir(parents=True)
+            (parent / "wingman-recovery").symlink_to(tmp)
+            with self.assertRaises(RecoveryRefused):
+                write_volume_env(base, b"X=1\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            home = base / "var" / "lib" / "wingman"
+            home.mkdir(parents=True)
+            (home / "recovery").symlink_to(tmp)
+            with self.assertRaises(RecoveryRefused):
+                legacy_recovery_bytes(base)
+        script = r"""
+import os, pwd, stat, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, os.environ["WINGMAN_ROOT"])
+from lib.units import RecoveryRefused, write_volume_env
+root = Path(tempfile.mkdtemp())
+planted = root / "var" / "lib" / "wingman-recovery"
+planted.mkdir(parents=True, mode=0o700)
+user = pwd.getpwnam("nobody")
+os.chown(planted, user.pw_uid, user.pw_gid)
+os.chmod(planted, 0o700)
+try:
+    write_volume_env(root, b"X=1\n")
+except RecoveryRefused:
+    pass
+else:
+    raise SystemExit("planted directory was accepted")
+fresh = Path(tempfile.mkdtemp())
+dest = write_volume_env(fresh, b"K=v\n")
+file_stat = dest.stat()
+dir_stat = dest.parent.stat()
+assert stat.S_IMODE(file_stat.st_mode) == 0o600
+assert file_stat.st_uid == 0 and file_stat.st_gid == 0
+assert stat.S_IMODE(dir_stat.st_mode) == 0o700
+assert dir_stat.st_uid == 0 and dir_stat.st_gid == 0
+import shutil
+shutil.rmtree(root)
+shutil.rmtree(fresh)
+print("ok")
+"""
+        completed = subprocess.run(
+            ["sudo", "-n", "env", f"WINGMAN_ROOT={ROOT}", sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+        self.assertIn("ok", completed.stdout)
+
+    def test_purge_root_is_ignored_without_the_test_flag(self):
+        postrm = ROOT / "packaging" / "postrm"
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            bindir = base / "bin"
+            bindir.mkdir()
+            log = base / "commands"
+            for name in ("rm", "rmdir", "systemctl", "install", "mktemp", "chmod", "cat", "stat"):
+                path = bindir / name
+                path.write_text(f"#!/bin/sh\nprintf '%s\\n' \"{name} $*\" >> '{log}'\nexit 0\n")
+                path.chmod(0o755)
+            sentinel = base / "sentinel"
+            (sentinel / "etc" / "wingman").mkdir(parents=True)
+            (sentinel / "etc" / "wingman" / "env").write_text("POSTGRES_PASSWORD=not-used\n")
+            env = os.environ.copy()
+            env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+            env["WINGMAN_PURGE_ROOT"] = str(sentinel)
+            env.pop("WINGMAN_TEST_MODE", None)
+            completed = subprocess.run(
+                ["bash", str(postrm), "purge"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            text = log.read_text()
+            self.assertNotIn(str(sentinel), text)
+            self.assertIn("/opt/wingman", text)
+            self.assertTrue((sentinel / "etc" / "wingman" / "env").is_file())
 
     def test_recheck_refuses_kept_volumes_when_docker_comes_up_without_a_saved_env(self):
         class Done:
@@ -194,6 +344,8 @@ class KeptVolumeReinstallTests(unittest.TestCase):
             list_kept_volumes(unreadable, strict=True)
         self.assertIn("will not guess", str(blocked.exception))
         self.assertEqual(list_kept_volumes(unreadable, strict=False), [])
+        self.assertEqual(blocked.exception.choice, "docker")
+        self.assertNotIn("No saved copy", str(blocked.exception))
 
         setup_source = (ROOT / "lib" / "setup.py").read_text().split("def _apply", 1)[1]
         self.assertLess(setup_source.index("prepare_host("), setup_source.index("recheck_kept_volumes("))
@@ -428,6 +580,11 @@ class WizardFailureTests(unittest.TestCase):
             self.assertIn(WAITING_NOTE, progress["error"])
             self.assertIn("admin password", progress["error"])
             self.assertIn("localdesk_pgdata", progress["error"])
+            self.assertIn("Restore the env file", progress["error"])
+            self.assertIn("type the old passwords", progress["error"])
+            self.assertIn("start empty", progress["error"])
+            self.assertIn("--reset-volumes", progress["error"])
+            self.assertNotIn("will not delete", progress["error"].lower())
             self.assertNotIn("did not finish", progress["error"])
             self.assertNotIn("Preparing the server did not finish", progress["error"])
             self.assertEqual(progress["failure"]["choice"], "volumes")

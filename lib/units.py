@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
+import stat
 import subprocess
+import time
 from pathlib import Path
 
 UNITS = (
@@ -93,32 +96,133 @@ def units_to_stop() -> list[str]:
     return ordered
 
 
+class RecoveryRefused(OSError):
+    """A recovery path is a symlink or is not owned by root."""
+
+
 def recovery_env_path(root: str | Path = "/") -> Path:
+    return Path(root) / "var" / "lib" / "wingman-recovery" / "env"
+
+
+def legacy_recovery_path(root: str | Path = "/") -> Path:
     return Path(root) / "var" / "lib" / "wingman" / "recovery" / "env"
+
+
+def _open_nofollow(path: Path, flags: int) -> int:
+    try:
+        return os.open(path, flags | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.EPERM, errno.ENOTDIR):
+            raise RecoveryRefused(f"refusing symlink {path}") from exc
+        raise
+
+
+def read_env_bytes(path: Path) -> bytes | None:
+    """Read a regular env file. A symlink is refused. A missing file is empty."""
+    try:
+        fd = _open_nofollow(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise RecoveryRefused(f"refusing {path}: not a regular file")
+        return os.read(fd, 1_000_000)
+    finally:
+        os.close(fd)
+
+
+def legacy_recovery_bytes(root: str | Path = "/") -> bytes | None:
+    """One-time read of the old recovery file.
+
+    A symlink anywhere under the old path is refused. The recovery directory
+    and the env file must be owned by root. The wingman home above them is
+    not trusted, which is why a planted directory there is not read.
+    """
+    current = Path(root)
+    parts = ("var", "lib", "wingman", "recovery", "env")
+    for index, part in enumerate(parts):
+        current = current / part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(info.st_mode):
+            raise RecoveryRefused(f"refusing symlink {current}")
+        if index >= 3 and (info.st_uid != 0 or info.st_gid != 0):
+            raise RecoveryRefused(f"refusing {current}: not owned by root")
+    return read_env_bytes(current)
+
+
+def write_volume_env(root: str | Path, payload: bytes) -> Path:
+    """Write /var/lib/wingman-recovery/env without following a symlink.
+
+    The directory is created at 0700 and owned by root when this process is
+    root. An existing directory that is not 0700, or that root does not own,
+    is refused and is not replaced.
+    """
+    parent = Path(root) / "var" / "lib"
+    parent.mkdir(parents=True, exist_ok=True)
+    dest_dir = parent / "wingman-recovery"
+    created = False
+    try:
+        dirfd = os.open(dest_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        os.mkdir(dest_dir, 0o700)
+        created = True
+        dirfd = os.open(dest_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.EPERM, errno.ENOTDIR):
+            raise RecoveryRefused(f"refusing recovery directory {dest_dir}") from exc
+        raise
+    try:
+        if created:
+            try:
+                os.fchown(dirfd, 0, 0)
+            except OSError:
+                if os.geteuid() == 0:
+                    raise
+            os.fchmod(dirfd, 0o700)
+        info = os.fstat(dirfd)
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            raise RecoveryRefused(f"refusing {dest_dir}: mode is not 0700")
+        if os.geteuid() == 0:
+            if info.st_uid != 0 or info.st_gid != 0:
+                raise RecoveryRefused(f"refusing {dest_dir}: not owned by root")
+        elif info.st_uid != os.geteuid() or info.st_gid != os.getegid():
+            raise RecoveryRefused(f"refusing {dest_dir}: not owned by the writer")
+        tmp_name = f".env-{os.getpid()}-{time.time_ns()}"
+        fd = os.open(
+            tmp_name,
+            os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY,
+            0o600,
+            dir_fd=dirfd,
+        )
+        try:
+            os.write(fd, payload)
+            os.fchmod(fd, 0o600)
+            if os.geteuid() == 0:
+                os.fchown(fd, 0, 0)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, "env", src_dir_fd=dirfd, dst_dir_fd=dirfd)
+        os.fsync(dirfd)
+    finally:
+        os.close(dirfd)
+    return dest_dir / "env"
 
 
 def read_volume_env(root: str | Path = "/") -> bytes | None:
     """Bytes of the live env, or of a recovery copy already written."""
     base = Path(root)
-    for path in (base / "etc" / "wingman" / "env", recovery_env_path(base)):
-        if path.is_file():
-            return path.read_bytes()
-    return None
-
-
-def write_volume_env(root: str | Path, payload: bytes) -> Path:
-    """Write the recovery copy last. Purge deletes /etc/wingman after this is read."""
-    dest = recovery_env_path(root)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(dest.parent, 0o700)
-    dest.write_bytes(payload)
-    os.chmod(dest, 0o600)
-    for path in (dest.parent, dest):
-        try:
-            os.chown(path, 0, 0)
-        except OSError:
-            pass
-    return dest
+    live = read_env_bytes(base / "etc" / "wingman" / "env")
+    if live:
+        return live
+    current = read_env_bytes(recovery_env_path(base))
+    if current:
+        return current
+    return legacy_recovery_bytes(base)
 
 
 def preserve_volume_env(root: str | Path = "/") -> bool:

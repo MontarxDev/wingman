@@ -6,7 +6,7 @@ set -euo pipefail
 # then reports "No module named lib.cli".
 can_read_file() {
   [[ -f "$1" ]] || return 1
-  : < "$1" || return 1
+  : < "$1" 2>/dev/null || return 1
 }
 
 install_readable() {
@@ -15,14 +15,17 @@ install_readable() {
 
 ROOT="/opt/wingman"
 if [[ -d "${ROOT}" ]] && ! install_readable; then
-  echo "wingman needs root or the LocalDesk-Admins/Wingman admin group for this command: run sudo wingman $*" >&2
+  echo "wingman needs root for this command: run sudo wingman $*" >&2
   exit 1
 fi
 if ! install_readable; then
-  ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  fallback="$(dirname "${BASH_SOURCE[0]}")/.."
+  if [[ -d "${fallback}" ]]; then
+    ROOT="$(cd "${fallback}" 2>/dev/null && pwd)" || ROOT=""
+  fi
 fi
 if ! install_readable; then
-  echo "wingman needs root or the LocalDesk-Admins/Wingman admin group for this command: run sudo wingman $*" >&2
+  echo "wingman needs root for this command: run sudo wingman $*" >&2
   exit 1
 fi
 

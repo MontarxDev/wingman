@@ -43,7 +43,7 @@ class WheelhouseInstallTests(unittest.TestCase):
         self.assertIn("/usr/bin/wingman", script[purge:])
         self.assertIn("Docker volumes", script[purge:])
         self.assertLess(script.rindex("find /etc/systemd/system"), script.rindex("cleanup_e2e_venv"))
-        self.assertIn("/var/lib/wingman/recovery/env", script[purge:])
+        self.assertIn("/var/lib/wingman-recovery/env", script[purge:])
         self.assertLess(purge, script.index("recovery env missing after purge"))
         self.assertEqual(script.count("tests/e2e_wizard.py"), 2)
         self.assertEqual(script.count("tests/permissions.py"), 2)
@@ -58,7 +58,7 @@ class WheelhouseInstallTests(unittest.TestCase):
     def test_an_unreadable_install_says_to_use_sudo_instead_of_a_traceback(self) -> None:
         launcher = (ROOT / "bin" / "wingman").read_text()
         self.assertLess(
-            launcher.index("wingman needs root or the LocalDesk-Admins/Wingman admin group"),
+            launcher.index("wingman needs root for this command: run sudo wingman"),
             launcher.index("exec python3 -P -m lib.cli"),
         )
         with tempfile.TemporaryDirectory() as raw:

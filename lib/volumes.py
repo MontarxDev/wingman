@@ -13,6 +13,16 @@ class VolumeChoice(RuntimeError):
 
     choice = "volumes"
 
+    def __init__(self, message: str = "", volumes=None):
+        super().__init__(message)
+        self.volumes = list(volumes or [])
+
+
+class DockerUnreadable(VolumeChoice):
+    """The volume list could not be read. This is not the missing-env choice."""
+
+    choice = "docker"
+
 
 def matching_volumes(names) -> list[str]:
     found = []
@@ -48,24 +58,62 @@ def volume_reset_message(names) -> str:
         "Docker volumes from an earlier install are still here ("
         + listed
         + "). They keep the previous database password and the previous admin password. "
-        "No saved copy of /etc/wingman/env was found at /var/lib/wingman/recovery/env, "
-        "so a new password would not match those volumes and chat sign-in would fail. "
-        "Restore that file from backup into /etc/wingman/env or /var/lib/wingman/recovery/env and run the install again, "
-        "or start empty by running docker volume rm on "
+        "No saved copy of /etc/wingman/env was found at /var/lib/wingman-recovery/env. "
+        "An older copy at /var/lib/wingman/recovery/env is read only when it is owned by root and is not a symlink. "
+        "Choose one of three ways to continue. "
+        "Restore the env file from backup into /etc/wingman/env or /var/lib/wingman-recovery/env and run the install again. "
+        "Or type the old passwords: the previous database password and the previous admin password. "
+        "Or delete these volumes and start empty by running docker volume rm on "
         + listed
-        + " (or choose reset). "
-        "Wingman will not delete those volumes and will not invent a password while they exist."
+        + ". On the command line, pass --reset-volumes and type delete when asked. "
+        "Deleting them removes the previous database and chats."
     )
+
+
+def saved_settings_message(names) -> str:
+    listed = ", ".join(matching_volumes(names))
+    return f"Saved settings were found. The data in these volumes is kept: {listed}."
+
+
+def volume_status_message(names, existing) -> str:
+    """Warn about a missing env only when the kept env has no database password."""
+    listed = matching_volumes(names)
+    if not listed:
+        return ""
+    saved = str((existing or {}).get("POSTGRES_PASSWORD") or "").strip()
+    if saved:
+        return saved_settings_message(listed)
+    return volume_reset_message(listed)
+
+
+def describe_kept_volumes(state, names) -> dict:
+    return {
+        "volumes": matching_volumes(names),
+        "message": volume_status_message(names, load_kept_env(state)),
+    }
 
 
 def docker_volumes_unreadable_message() -> str:
     return (
         "Docker is installed, but its volume list could not be read. "
         "Wingman will not guess that no volumes are left, because a new password would not match a kept database. "
-        "Start Docker and run the install again. "
-        "If localdesk_* or wingman_* volumes are still present and /var/lib/wingman/recovery/env is missing, "
-        "restore /etc/wingman/env from backup or run docker volume rm on those volumes to start empty. "
-        "Wingman will not delete volumes automatically."
+        "Start Docker and use Retry. No volumes were changed."
+    )
+
+
+def require_typed_delete(reset, confirm, volumes) -> None:
+    """Refuse to delete volumes until the operator types delete."""
+    if not _wants_reset(reset):
+        return
+    if str(confirm or "").strip() == "delete":
+        return
+    names = matching_volumes(volumes)
+    listed = ", ".join(names) if names else "localdesk_* and wingman_* volumes"
+    raise VolumeChoice(
+        "These volumes will be removed: "
+        + listed
+        + ". Type delete to confirm. On the command line, pass --reset-volumes and type delete when asked.",
+        names,
     )
 
 
@@ -86,14 +134,14 @@ def list_kept_volumes(run=None, *, strict: bool = False) -> list[str]:
         )
     except OSError:
         if strict:
-            raise VolumeChoice(docker_volumes_unreadable_message()) from None
+            raise DockerUnreadable(docker_volumes_unreadable_message()) from None
         return []
     code = getattr(completed, "returncode", 0)
     stdout = getattr(completed, "stdout", "") or ""
     if isinstance(stdout, bytes):
         stdout = stdout.decode()
     if strict and code not in (0, None):
-        raise VolumeChoice(docker_volumes_unreadable_message())
+        raise DockerUnreadable(docker_volumes_unreadable_message())
     return matching_volumes(stdout.splitlines())
 
 
@@ -134,14 +182,34 @@ def _docker_volume_rm(names: list[str]) -> None:
 
 
 def load_kept_env(state, recovery=None) -> dict:
-    """Read the live env, or the copy purge saved because the volumes were kept."""
-    from lib.render_env import parse_env
+    """Read the live env, or the copy purge saved because the volumes were kept.
 
-    paths = [Path(state) / "env", Path(recovery) if recovery else Path("/var/lib/wingman/recovery/env")]
-    for path in paths:
-        if path.is_file():
-            return parse_env(path.read_text())
-    return {}
+    The old path under the wingman home is read once, and only when every
+    component of that path is a real directory or file owned by root where
+    the recovery directory and the file themselves must be root-owned.
+    A symlink is refused.
+    """
+    from lib.render_env import parse_env
+    from lib.units import RecoveryRefused, legacy_recovery_bytes, read_env_bytes, recovery_env_path
+
+    def parsed(blob: bytes | None) -> dict | None:
+        if not blob:
+            return None
+        return parse_env(blob.decode())
+
+    live = parsed(read_env_bytes(Path(state) / "env"))
+    if live:
+        return live
+    if recovery is not None:
+        return parsed(read_env_bytes(Path(recovery))) or {}
+    current = parsed(read_env_bytes(recovery_env_path("/")))
+    if current:
+        return current
+    try:
+        old = parsed(legacy_recovery_bytes("/"))
+    except RecoveryRefused as exc:
+        raise VolumeChoice(str(exc)) from None
+    return old or {}
 
 
 def reconcile_database(
@@ -170,7 +238,7 @@ def reconcile_database(
         kept["WEBUI_ADMIN_PASSWORD"] = admin
     saved = kept.get("POSTGRES_PASSWORD", "").strip()
     if databases and not saved and not _wants_reset(reset):
-        raise VolumeChoice(volume_reset_message(names))
+        raise VolumeChoice(volume_reset_message(names), names)
     if names and _wants_reset(reset):
         (remove or _docker_volume_rm)(names)
         kept.pop("POSTGRES_PASSWORD", None)

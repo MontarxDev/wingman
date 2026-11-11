@@ -146,7 +146,24 @@ def cmd_install(args) -> None:
     if getattr(args, "pull_only", False):
         raw["pull_only"] = True
     if getattr(args, "reset_volumes", False):
+        from lib.volumes import list_kept_volumes
+
+        try:
+            names = list_kept_volumes()
+        except OSError:
+            names = []
+        listed = ", ".join(names) if names else "localdesk_* and wingman_* volumes"
+        print(f"These volumes will be removed: {listed}", file=sys.stderr)
+        print("Type delete to confirm. The flag is --reset-volumes.", file=sys.stderr)
+        typed = sys.stdin.readline()
+        if typed.strip() != "delete":
+            raise SystemExit(
+                "Volumes were not removed. Pass --reset-volumes and type delete to remove "
+                + listed
+                + "."
+            )
         raw["reset_volumes"] = True
+        raw["confirm_delete"] = "delete"
     from lib.progress import InstallLog
 
     tracker = InstallLog(path=setup.STATE / "install.log", echo=print, tty=sys.stderr)
@@ -933,7 +950,7 @@ def main() -> None:
     install.add_argument(
         "--reset-volumes",
         action="store_true",
-        help="Delete leftover localdesk_* and wingman_* Docker volumes and start with an empty database.",
+        help="Delete leftover localdesk_* and wingman_* Docker volumes and start with an empty database. Lists those volumes and asks you to type delete.",
     )
     install.add_argument("--classic", action="store_true", help="Line-by-line questions instead of the arrow-key installer")
     install.set_defaults(func=cmd_install)

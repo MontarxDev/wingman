@@ -476,8 +476,13 @@
       <h2>Review</h2>
       <div class="guide" data-guide="review"></div>
       <dl id="review"></dl>
-      <label class="check"><input type="checkbox" id="reset-volumes"> Delete existing localdesk_* and wingman_* Docker volumes and start empty. This removes the previous database and chats.</label>
-      <p class="note" id="volume-note">If Docker volumes from an earlier install are still present, they keep the previous database password and the previous admin password. Leave this unchecked to reuse a saved password. If that file is gone, install stops and lets you delete localdesk_* and wingman_* volumes or type the previous passwords. Checking reset deletes those volumes.</p>
+      <label class="check"><input type="checkbox" id="reset-volumes"> Delete existing localdesk_* and wingman_* Docker volumes and start empty. This removes the previous database and chats. On the command line the flag is --reset-volumes.</label>
+      <div id="review-delete" hidden>
+        <p id="review-delete-list" class="note"></p>
+        <label for="review-delete-confirm">Type delete to remove these volumes</label>
+        <input id="review-delete-confirm" autocomplete="off">
+      </div>
+      <p class="note" id="volume-note">If Docker volumes from an earlier install are still present, they keep the previous database password and the previous admin password. When saved settings are found, the data is kept. If that file is gone, choose one of three ways: restore the env file, type the old passwords, or delete the named volumes and start empty. Deleting requires you to type delete. On the command line the flag is --reset-volumes.</p>
       <h3 class="quiet">Security checks</h3>
       <p class="note" id="security-note">Image scans and advisory notes appear here after the first weekly check.</p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button id="install" type="button">Install</button></div>
@@ -505,17 +510,27 @@
       <div id="volume-choice" hidden>
         <p id="volume-choice-text" class="banner bad"></p>
         <div class="actions">
-          <button type="button" id="volume-reset">Delete localdesk_* and wingman_* volumes and start empty</button>
-          <button type="button" class="secondary" id="volume-keep">Keep the volumes and enter the previous passwords</button>
+          <button type="button" id="volume-reset">Delete these volumes and start empty</button>
+          <button type="button" class="secondary" id="volume-keep">Type the old passwords</button>
+        </div>
+        <div id="volume-delete" hidden>
+          <p id="volume-delete-list" class="note"></p>
+          <label for="volume-delete-confirm">Type delete to remove these volumes</label>
+          <input id="volume-delete-confirm" autocomplete="off">
+          <div class="actions"><button type="button" id="volume-delete-go">Delete these volumes and start empty</button></div>
         </div>
         <div id="volume-restore" hidden>
           <label for="restore-postgres">Previous database password</label>
           <input id="restore-postgres" type="password" autocomplete="new-password">
           <label for="restore-admin">Previous admin password</label>
           <input id="restore-admin" type="password" autocomplete="new-password">
-          <p class="note">These passwords are sent only to this setup page. They are not printed in the log.</p>
+          <p class="note">These passwords are sent only to this setup page. They are not printed in the log. Restoring the env file from backup is the other way to keep these volumes.</p>
           <div class="actions"><button type="button" id="volume-restore-go">Continue with these passwords</button></div>
         </div>
+      </div>
+      <div id="docker-choice" hidden>
+        <p id="docker-choice-text" class="banner bad"></p>
+        <div class="actions"><button type="button" id="docker-retry">Retry</button></div>
       </div>
     </section>
 
@@ -960,6 +975,7 @@
         grace_minutes: picked("grace-minutes") || "15",
         branding: collectBrand(),
         reset_volumes: $("reset-volumes").checked,
+        confirm_delete: typedDelete() ? "delete" : "",
         restore_postgres_password: $("restore-postgres") ? $("restore-postgres").value : "",
         restore_admin_password: $("restore-admin") ? $("restore-admin").value : ""
       };
@@ -1113,11 +1129,26 @@
       });
     }
 
+    let keptVolumes = [];
+
+    function typedDelete() {
+      return ["volume-delete-confirm", "review-delete-confirm"].some((id) => {
+        const field = $(id);
+        return field && field.value.trim() === "delete";
+      });
+    }
+
+    function volumeList(names) {
+      return (names && names.length) ? names.join(", ") : "localdesk_* and wingman_* volumes";
+    }
+
     function loadVolumeNote() {
       api("/api/volumes").then((payload) => {
+        keptVolumes = payload.volumes || [];
         if (payload.volumes && payload.volumes.length && payload.message) {
           $("volume-note").textContent = payload.message;
         }
+        $("review-delete-list").textContent = "These volumes will be removed: " + volumeList(keptVolumes) + ". Type delete to confirm. The command-line flag is --reset-volumes.";
       }).catch(() => {});
     }
 
@@ -1311,11 +1342,17 @@
       banner($("progress-error"), false, progress.error || "");
       $("wizard-waiting").hidden = false;
       const failure = progress.failure || {};
+      $("volume-choice").hidden = true;
+      $("docker-choice").hidden = true;
+      $("volume-delete").hidden = true;
       if (failure.choice === "volumes") {
         $("volume-choice").hidden = false;
         $("volume-choice-text").textContent = failure.why || progress.error || "";
-      } else {
-        $("volume-choice").hidden = true;
+        const names = failure.volumes && failure.volumes.length ? failure.volumes : keptVolumes;
+        $("volume-delete-list").textContent = "These volumes will be removed: " + volumeList(names) + ". Type delete to confirm.";
+      } else if (failure.choice === "docker") {
+        $("docker-choice").hidden = false;
+        $("docker-choice-text").textContent = failure.why || progress.error || "";
       }
     }
 
@@ -1326,6 +1363,8 @@
       }
       $("install").disabled = true;
       $("volume-choice").hidden = true;
+      $("docker-choice").hidden = true;
+      $("volume-delete").hidden = true;
       $("volume-restore").hidden = true;
       $("wizard-waiting").hidden = true;
       $("progress-error").hidden = true;
@@ -1370,7 +1409,15 @@
         $("install").disabled = false;
       }
     });
-    $("volume-reset").addEventListener("click", async () => {
+    $("volume-reset").addEventListener("click", () => {
+      $("volume-delete").hidden = false;
+      $("volume-delete-confirm").focus();
+    });
+    $("volume-delete-go").addEventListener("click", async () => {
+      if ($("volume-delete-confirm").value.trim() !== "delete") {
+        banner($("progress-error"), false, "Type delete to remove the listed volumes.");
+        return;
+      }
       $("reset-volumes").checked = true;
       $("restore-postgres").value = "";
       $("restore-admin").value = "";
@@ -1381,6 +1428,18 @@
         $("wizard-waiting").hidden = false;
         $("install").disabled = false;
       }
+    });
+    $("docker-retry").addEventListener("click", async () => {
+      try {
+        await startInstall(collect());
+      } catch (error) {
+        banner($("progress-error"), false, error.message);
+        $("wizard-waiting").hidden = false;
+        $("install").disabled = false;
+      }
+    });
+    $("reset-volumes").addEventListener("change", () => {
+      $("review-delete").hidden = !$("reset-volumes").checked;
     });
     $("volume-keep").addEventListener("click", () => {
       $("volume-restore").hidden = false;

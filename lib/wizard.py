@@ -164,19 +164,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.server.state.progress)
             return
         if path == "/api/volumes":
-            from lib.volumes import list_kept_volumes, volume_reset_message
+            from lib.volumes import describe_kept_volumes, list_kept_volumes
 
             try:
                 names = list_kept_volumes()
             except OSError:
                 names = []
-            self._json(
-                200,
-                {
-                    "volumes": names,
-                    "message": volume_reset_message(names) if names else "",
-                },
-            )
+            self._json(200, describe_kept_volumes(STATE_DIR, names))
             return
         self._json(404, {"error": "not found"})
 

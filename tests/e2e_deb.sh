@@ -135,15 +135,24 @@ if command -v docker >/dev/null 2>&1; then
   echo "Docker volumes kept:"
   printf '%s\n' "${volumes}"
 fi
-recovery=/var/lib/wingman/recovery/env
+recovery=/var/lib/wingman-recovery/env
+recovery_dir=/var/lib/wingman-recovery
 if [[ ! -f "${recovery}" ]]; then
   echo "recovery env missing after purge" >&2
   exit 1
 fi
 recovery_mode="$(stat -c %a "${recovery}")"
 recovery_owner="$(stat -c %u "${recovery}")"
-if [[ "${recovery_mode}" != "600" || "${recovery_owner}" != "0" ]]; then
-  echo "recovery env is mode ${recovery_mode} uid ${recovery_owner}, expected 600 root" >&2
+recovery_group="$(stat -c %g "${recovery}")"
+dir_mode="$(stat -c %a "${recovery_dir}")"
+dir_owner="$(stat -c %u "${recovery_dir}")"
+dir_group="$(stat -c %g "${recovery_dir}")"
+if [[ "${recovery_mode}" != "600" || "${recovery_owner}" != "0" || "${recovery_group}" != "0" ]]; then
+  echo "recovery env is mode ${recovery_mode} uid ${recovery_owner} gid ${recovery_group}, expected 600 root:root" >&2
+  exit 1
+fi
+if [[ "${dir_mode}" != "700" || "${dir_owner}" != "0" || "${dir_group}" != "0" ]]; then
+  echo "recovery dir is mode ${dir_mode} uid ${dir_owner} gid ${dir_group}, expected 700 root:root" >&2
   exit 1
 fi
 
