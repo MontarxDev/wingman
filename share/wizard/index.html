@@ -476,8 +476,13 @@
       <h2>Review</h2>
       <div class="guide" data-guide="review"></div>
       <dl id="review"></dl>
-      <label class="check"><input type="checkbox" id="reset-volumes"> Delete existing localdesk_* and wingman_* Docker volumes and start empty. This removes the previous database and chats.</label>
-      <p class="note" id="volume-note">If Docker volumes from an earlier install are still present, they keep the previous database password and the previous admin password. Leave this unchecked to reuse a saved password. If that file is gone, install stops and lets you delete localdesk_* and wingman_* volumes or type the previous passwords. Checking reset deletes those volumes.</p>
+      <label class="check"><input type="checkbox" id="reset-volumes"> Delete existing localdesk_* and wingman_* Docker volumes and start empty. This removes the previous database and chats. On the command line the flag is --reset-volumes.</label>
+      <div id="review-delete" hidden>
+        <p id="review-delete-list" class="note"></p>
+        <label for="review-delete-confirm">Type delete to remove these volumes</label>
+        <input id="review-delete-confirm" autocomplete="off">
+      </div>
+      <p class="note" id="volume-note">If Docker volumes from an earlier install are still present, they keep the previous database password and the previous admin password. When saved settings are found, the data is kept. If that file is gone, choose one of three ways: restore the env file, type the old passwords, or delete the named volumes and start empty. Deleting requires you to type delete. On the command line the flag is --reset-volumes.</p>
       <h3 class="quiet">Security checks</h3>
       <p class="note" id="security-note">Image scans and advisory notes appear here after the first weekly check.</p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button id="install" type="button">Install</button></div>
@@ -505,17 +510,28 @@
       <div id="volume-choice" hidden>
         <p id="volume-choice-text" class="banner bad"></p>
         <div class="actions">
-          <button type="button" id="volume-reset">Delete localdesk_* and wingman_* volumes and start empty</button>
-          <button type="button" class="secondary" id="volume-keep">Keep the volumes and enter the previous passwords</button>
+          <button type="button" id="volume-reset">Delete these volumes and start empty</button>
+          <button type="button" class="secondary" id="volume-keep">Type the old passwords</button>
+          <button type="button" class="secondary" id="volume-restored">I Restored the Env File, Check Again</button>
+        </div>
+        <div id="volume-delete" hidden>
+          <p id="volume-delete-list" class="note"></p>
+          <label for="volume-delete-confirm">Type delete to remove these volumes</label>
+          <input id="volume-delete-confirm" autocomplete="off">
+          <div class="actions"><button type="button" id="volume-delete-go" disabled>Delete these volumes and start empty</button></div>
         </div>
         <div id="volume-restore" hidden>
           <label for="restore-postgres">Previous database password</label>
           <input id="restore-postgres" type="password" autocomplete="new-password">
           <label for="restore-admin">Previous admin password</label>
           <input id="restore-admin" type="password" autocomplete="new-password">
-          <p class="note">These passwords are sent only to this setup page. They are not printed in the log.</p>
+          <p class="note">These passwords are sent only to this setup page. They are not printed in the log. Restoring the env file from backup is the other way to keep these volumes.</p>
           <div class="actions"><button type="button" id="volume-restore-go">Continue with these passwords</button></div>
         </div>
+      </div>
+      <div id="docker-choice" hidden>
+        <p id="docker-choice-text" class="banner bad"></p>
+        <div class="actions"><button type="button" id="docker-retry">Retry</button></div>
       </div>
     </section>
 
@@ -960,6 +976,8 @@
         grace_minutes: picked("grace-minutes") || "15",
         branding: collectBrand(),
         reset_volumes: $("reset-volumes").checked,
+        confirm_delete: typedDelete() ? "delete" : "",
+        confirm_volumes: keptVolumes.slice(),
         restore_postgres_password: $("restore-postgres") ? $("restore-postgres").value : "",
         restore_admin_password: $("restore-admin") ? $("restore-admin").value : ""
       };
@@ -1113,12 +1131,67 @@
       });
     }
 
+    let keptVolumes = [];
+    let volumeState = "unknown";
+
+    function typedDelete() {
+      return ["volume-delete-confirm", "review-delete-confirm"].some((id) => {
+        const field = $(id);
+        return field && field.value.trim() === "delete";
+      });
+    }
+
+    function volumeList(names) {
+      return (names && names.length) ? names.join(", ") : "None found";
+    }
+
+    function syncInstall() {
+      const reset = $("reset-volumes");
+      const blocked = volumeState === "unreadable" || volumeState === "failed";
+      if (blocked) {
+        reset.checked = false;
+        reset.disabled = true;
+      } else {
+        reset.disabled = false;
+      }
+      const wantsDelete = reset.checked;
+      $("install").disabled = wantsDelete && !typedDelete();
+      const go = $("volume-delete-go");
+      if (go) go.disabled = ($("volume-delete-confirm").value.trim() !== "delete");
+    }
+
+    function paintVolumes(state, names, message) {
+      volumeState = state;
+      keptVolumes = (names || []).slice();
+      const note = message || (state === "none" ? "None found" : state === "failed" ? "Couldn't list volumes" : "Couldn't read Docker");
+      $("volume-note").textContent = note;
+      if (state === "listed") {
+        $("review-delete-list").textContent = "These volumes will be removed: " + volumeList(keptVolumes) + ". Type delete to confirm. The command-line flag is --reset-volumes.";
+      } else if (state === "none") {
+        $("review-delete-list").textContent = "None found";
+      } else if (state === "failed") {
+        $("review-delete-list").textContent = "Couldn't list volumes";
+      } else if (note.indexOf("isn't installed") >= 0 || note.indexOf("not on PATH") >= 0) {
+        $("review-delete-list").textContent = "Docker isn't installed or is not on PATH";
+      } else {
+        $("review-delete-list").textContent = "Couldn't read Docker";
+      }
+      syncInstall();
+    }
+
     function loadVolumeNote() {
       api("/api/volumes").then((payload) => {
-        if (payload.volumes && payload.volumes.length && payload.message) {
-          $("volume-note").textContent = payload.message;
+        const names = payload.volumes || [];
+        if (payload.status === "unreadable" || (payload.delete_allowed === false && payload.status !== "none")) {
+          paintVolumes("unreadable", [], payload.message || "Couldn't read Docker");
+        } else if (payload.status === "none" || !names.length) {
+          paintVolumes("none", [], "None found");
+        } else {
+          paintVolumes("listed", names, payload.message);
         }
-      }).catch(() => {});
+      }).catch(() => {
+        paintVolumes("failed", [], "Couldn't list volumes");
+      });
     }
 
     function go(next) {
@@ -1311,22 +1384,41 @@
       banner($("progress-error"), false, progress.error || "");
       $("wizard-waiting").hidden = false;
       const failure = progress.failure || {};
+      $("volume-choice").hidden = true;
+      $("docker-choice").hidden = true;
+      $("volume-delete").hidden = true;
       if (failure.choice === "volumes") {
         $("volume-choice").hidden = false;
         $("volume-choice-text").textContent = failure.why || progress.error || "";
-      } else {
-        $("volume-choice").hidden = true;
+        const names = Array.isArray(failure.volumes) ? failure.volumes : keptVolumes;
+        keptVolumes = names.slice();
+        $("volume-delete-list").textContent = names.length
+          ? "These volumes will be removed: " + names.join(", ") + ". Type delete to confirm."
+          : "None found";
+        syncInstall();
+      } else if (failure.choice === "docker") {
+        $("docker-choice").hidden = false;
+        const why = failure.why || progress.error || "";
+        $("docker-choice-text").textContent = why;
+        volumeState = "unreadable";
+        $("reset-volumes").checked = false;
+        $("reset-volumes").disabled = true;
+        syncInstall();
       }
     }
 
-    async function startInstall(payload) {
+    async function startInstall(payload, keepPanels) {
       if (installTimer) {
         clearInterval(installTimer);
         installTimer = null;
       }
       $("install").disabled = true;
-      $("volume-choice").hidden = true;
-      $("volume-restore").hidden = true;
+      if (!keepPanels) {
+        $("volume-choice").hidden = true;
+        $("docker-choice").hidden = true;
+        $("volume-delete").hidden = true;
+        $("volume-restore").hidden = true;
+      }
       $("wizard-waiting").hidden = true;
       $("progress-error").hidden = true;
       show("step-progress");
@@ -1340,7 +1432,7 @@
           installTimer = null;
           if (progress.error) {
             showFailure(progress);
-            $("install").disabled = false;
+            syncInstall();
             return;
           }
           const result = progress.result || {};
@@ -1370,30 +1462,62 @@
         $("install").disabled = false;
       }
     });
-    $("volume-reset").addEventListener("click", async () => {
-      $("reset-volumes").checked = true;
-      $("restore-postgres").value = "";
-      $("restore-admin").value = "";
+    async function retryChoice(button, panels) {
+      const label = button.textContent;
+      button.setAttribute("aria-busy", "true");
+      button.textContent = "Retrying…";
       try {
-        await startInstall(collect());
+        await startInstall(collect(), true);
       } catch (error) {
         banner($("progress-error"), false, error.message);
         $("wizard-waiting").hidden = false;
-        $("install").disabled = false;
+        panels.forEach((id) => {
+          const node = $(id);
+          if (node) node.hidden = false;
+        });
+        syncInstall();
+      } finally {
+        button.removeAttribute("aria-busy");
+        button.textContent = label;
       }
+    }
+
+    $("volume-reset").addEventListener("click", () => {
+      $("volume-delete").hidden = false;
+      $("volume-delete-confirm").focus();
+      syncInstall();
+    });
+    $("volume-delete-confirm").addEventListener("input", syncInstall);
+    $("review-delete-confirm").addEventListener("input", syncInstall);
+    $("volume-delete-go").addEventListener("click", async () => {
+      if ($("volume-delete-confirm").value.trim() !== "delete") {
+        banner($("progress-error"), false, "Type delete to remove the listed volumes.");
+        return;
+      }
+      $("reset-volumes").checked = true;
+      $("restore-postgres").value = "";
+      $("restore-admin").value = "";
+      await retryChoice($("volume-delete-go"), ["volume-choice", "volume-delete"]);
+    });
+    $("docker-retry").addEventListener("click", async () => {
+      await retryChoice($("docker-retry"), ["docker-choice"]);
+    });
+    $("reset-volumes").addEventListener("change", () => {
+      $("review-delete").hidden = !$("reset-volumes").checked;
+      syncInstall();
     });
     $("volume-keep").addEventListener("click", () => {
       $("volume-restore").hidden = false;
     });
+    $("volume-restored").addEventListener("click", async () => {
+      $("reset-volumes").checked = false;
+      $("restore-postgres").value = "";
+      $("restore-admin").value = "";
+      await retryChoice($("volume-restored"), ["volume-choice"]);
+    });
     $("volume-restore-go").addEventListener("click", async () => {
       $("reset-volumes").checked = false;
-      try {
-        await startInstall(collect());
-      } catch (error) {
-        banner($("progress-error"), false, error.message);
-        $("wizard-waiting").hidden = false;
-        $("install").disabled = false;
-      }
+      await retryChoice($("volume-restore-go"), ["volume-choice", "volume-restore"]);
     });
 
     window.wingmanPaneize = paneize;

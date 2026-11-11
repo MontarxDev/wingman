@@ -156,6 +156,7 @@ class PurgeReinstallTests(unittest.TestCase):
             volumes,
             True,
             remove=deleted.append,
+            confirm_volumes=["localdesk_pgdata", "wingman_ollama"],
         )
         self.assertEqual(deleted, [["localdesk_pgdata", "wingman_ollama"]])
         self.assertNotIn("POSTGRES_PASSWORD", cleared)
