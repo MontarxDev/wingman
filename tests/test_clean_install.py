@@ -53,7 +53,7 @@ class WheelhouseInstallTests(unittest.TestCase):
     def test_an_unreadable_install_says_to_use_sudo_instead_of_a_traceback(self) -> None:
         launcher = (ROOT / "bin" / "wingman").read_text()
         self.assertLess(
-            launcher.index("wingman needs root or the LocalDesk-Admins/Wingman admin group"),
+            launcher.index("wingman needs root for this command"),
             launcher.index("exec python3 -P -m lib.cli"),
         )
         with tempfile.TemporaryDirectory() as raw:
