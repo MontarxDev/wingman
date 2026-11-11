@@ -435,6 +435,41 @@ cmd_base_mint() {
   step "mint223 base ready"
 }
 
+# GitHub source archives have one top-level directory. A flat archive does not.
+stage_ac7_src() {
+  local dest="$1"
+  local archive="$2"
+  local entries=()
+  local entry
+  local only
+  rm -rf "${dest}"
+  mkdir -p "${dest}"
+  tar -xf "${archive}" -C "${dest}"
+  if [[ ! -f "${dest}/tests/test_rc8.py" ]]; then
+    shopt -s nullglob dotglob
+    for entry in "${dest}"/*; do
+      entries+=("${entry}")
+    done
+    shopt -u nullglob dotglob
+    if [[ "${#entries[@]}" -eq 1 && -d "${entries[0]}" ]]; then
+      only="${entries[0]}"
+      mv "${only}" "${dest}.lift"
+      rmdir "${dest}"
+      mv "${dest}.lift" "${dest}"
+    fi
+  fi
+  if [[ ! -f "${dest}/tests/test_rc8.py" ]]; then
+    echo "missing tests/test_rc8.py in ${dest} after extracting ${archive}" >&2
+    echo "top level:" >&2
+    shopt -s nullglob dotglob
+    for entry in "${dest}"/*; do
+      basename "${entry}" >&2
+    done
+    shopt -u nullglob dotglob
+    exit 1
+  fi
+}
+
 cmd_test() {
   local distro="$1"
   local deb="$2"
@@ -496,8 +531,11 @@ cmd_test() {
   step "copy package and source"
   scp_to "${deb}" "/home/wing/${deb_base}"
   scp_to "${tarball}" "/home/wing/ac7-src.tar.gz"
-  ssh_guest "rm -rf ~/ac7-src && mkdir -p ~/ac7-src && tar -xf ~/ac7-src.tar.gz -C ~/ac7-src"
-  ssh_guest 'test -f ~/ac7-src/tests/test_rc8.py'
+  ssh_guest bash -s <<EOF
+set -euo pipefail
+$(declare -f stage_ac7_src)
+stage_ac7_src "\$HOME/ac7-src" "\$HOME/ac7-src.tar.gz"
+EOF
   cat >"${EVIDENCE}/summary.txt" <<'EOF'
 AC-7 results are e2e-mode installs, not a default guided install.
 setup.env is mode 0600 and matches tests/e2e_deb.sh:
