@@ -101,6 +101,33 @@ class KeptVolumeReinstallTests(unittest.TestCase):
             self.assertNotIn(DB_SECRET, joined)
             self.assertNotIn("$apr1$", joined)
 
+    def test_purge_removes_the_egress_proxy_drop_in_and_leaves_other_files(self):
+        postrm = (ROOT / "packaging" / "postrm").read_text()
+        dropin = "/etc/systemd/system/wingman-egress-proxy.service.d/path.conf"
+        self.assertIn(f'rm -f "{dropin}"', postrm)
+        self.assertIn("rmdir /etc/systemd/system/wingman-egress-proxy.service.d", postrm)
+        self.assertNotIn("rm -rf /etc/systemd/system/wingman-egress-proxy.service.d", postrm)
+        self.assertLess(postrm.index(dropin), postrm.index("daemon-reload"))
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            drop = base / "etc" / "systemd" / "system" / "wingman-egress-proxy.service.d"
+            drop.mkdir(parents=True)
+            (drop / "path.conf").write_text("PATH=/usr/bin\n")
+            removed = remove_purge_files(base, run=lambda *args, **kwargs: None)
+            self.assertFalse((drop / "path.conf").exists())
+            self.assertFalse(drop.exists())
+            self.assertTrue(any(path.endswith("path.conf") for path in removed))
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            drop = base / "etc" / "systemd" / "system" / "wingman-egress-proxy.service.d"
+            drop.mkdir(parents=True)
+            (drop / "path.conf").write_text("PATH=/usr/bin\n")
+            (drop / "local-extra.conf").write_text("kept\n")
+            remove_purge_files(base, run=lambda *args, **kwargs: None)
+            self.assertFalse((drop / "path.conf").exists())
+            self.assertEqual((drop / "local-extra.conf").read_text(), "kept\n")
+            self.assertTrue(drop.is_dir())
+
     def test_missing_env_shows_the_full_volume_choice(self):
         names = ["localdesk_pgdata", "wingman_ollama"]
         with self.assertRaises(VolumeChoice) as caught:

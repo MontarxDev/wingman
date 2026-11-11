@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="/opt/wingman"
+# The package tree is mode 0750. A normal account cannot read it, and the
+# fallback below would then point Python at /usr and report a missing module.
+if [[ -d "${ROOT}" && ! -r "${ROOT}/lib/setup.py" ]]; then
+  echo "wingman needs root or the LocalDesk-Admins/Wingman admin group for this command: run sudo wingman $*" >&2
+  exit 1
+fi
 if [[ ! -f "${ROOT}/lib/setup.py" ]]; then
   ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fi

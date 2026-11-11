@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # Install the Wingman .deb on this Ubuntu machine and run the wizard end to end.
+#
+# WINGMAN_E2E_HOLD_BEFORE_PURGE=1 waits after "End-to-end install passed."
+# until /run/wingman-e2e-continue exists, or for WINGMAN_E2E_HOLD_SECONDS
+# (default 600). CI does not set it. While it waits, run: sudo wingman status
+# Then continue with: sudo touch /run/wingman-e2e-continue
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -49,9 +54,9 @@ apt-get update
 apt-get install -y python3-venv python3-pip "${ROOT}/dist/wingman_"*"_amd64.deb"
 
 python3 -m venv /opt/wingman-e2e-venv
-/opt/wingman-e2e-venv/bin/pip install --upgrade pip
-/opt/wingman-e2e-venv/bin/pip install playwright
-/opt/wingman-e2e-venv/bin/playwright install --with-deps chromium
+cleanup_e2e_venv() {
+  rm -rf /opt/wingman-e2e-venv
+}
 dump_e2e_failure() {
   echo "diag dump: webui-guard ollama-proxy ollama open-webui"
   docker compose --env-file /etc/wingman/env -f /opt/wingman/compose/docker-compose.yml logs --tail 300 webui-guard ollama-proxy ollama open-webui || true
@@ -65,6 +70,10 @@ on_err() {
   exit "${status}"
 }
 trap on_err ERR
+trap cleanup_e2e_venv EXIT
+/opt/wingman-e2e-venv/bin/pip install --upgrade pip
+/opt/wingman-e2e-venv/bin/pip install playwright
+/opt/wingman-e2e-venv/bin/playwright install --with-deps chromium
 
 /opt/wingman-e2e-venv/bin/python "${ROOT}/tests/e2e_wizard.py"
 # Probes only. A timeout here is a diag line, not a failed install.
@@ -78,8 +87,27 @@ if ! grep -F "Using the bundled SkillSpector wheelhouse. Wheels were not downloa
 fi
 echo "End-to-end install passed."
 
+# Off unless the Tester sets it. CI leaves this unset and purges immediately.
+if [[ "${WINGMAN_E2E_HOLD_BEFORE_PURGE:-}" == "1" ]]; then
+  hold_seconds="${WINGMAN_E2E_HOLD_SECONDS:-600}"
+  echo "Holding before purge for ${hold_seconds}s. Next command: sudo wingman status"
+  echo "Continue the purge with: sudo touch /run/wingman-e2e-continue"
+  waited=0
+  while [[ ! -f /run/wingman-e2e-continue ]]; do
+    if [[ "${waited}" -ge "${hold_seconds}" ]]; then
+      echo "Hold timed out after ${hold_seconds}s. Continuing to purge." >&2
+      break
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  rm -f /run/wingman-e2e-continue
+fi
+
 # uninstall --yes only stops services. --purge deletes Wingman files and units
 # and keeps Docker volumes. apt purge removes the package itself.
+# A standard install keeps localdesk_caddy-config, localdesk_caddy-data,
+# localdesk_ollama, localdesk_pgdata, localdesk_skillspector, and localdesk_webui.
 wingman uninstall --yes --purge
 DEBIAN_FRONTEND=noninteractive apt-get purge -y wingman
 left=0
@@ -107,3 +135,4 @@ if command -v docker >/dev/null 2>&1; then
   echo "Docker volumes kept:"
   printf '%s\n' "${volumes}"
 fi
+cleanup_e2e_venv

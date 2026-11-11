@@ -373,6 +373,30 @@ def join_operator(admin: WebUI) -> None:
             ensure_member(admin, group["id"], admin_id)
 
 
+def _wait_for_first_chat() -> None:
+    from tests.chat_ready import StackNotReady, guard_netns_probe, wait_for_chat_ready
+
+    compose_dir = ROOT / "compose"
+    compose = ["docker", "compose", "--env-file", str(ENV_PATH), "-f", str(compose_dir / "docker-compose.yml")]
+
+    def diagnose() -> str:
+        return "\n".join(
+            [
+                "docker ps:",
+                _run(["docker", "ps"]),
+                "guard logs:",
+                _run([*compose, "logs", "--tail=80", "webui-guard"], compose_dir),
+                "open-webui logs (last 50):",
+                _run([*compose, "logs", "--tail=50", "open-webui"], compose_dir),
+            ]
+        )
+
+    try:
+        wait_for_chat_ready(guard_netns_probe(subprocess.run, compose, str(compose_dir)), diagnose=diagnose)
+    except StackNotReady as exc:
+        fail(str(exc))
+
+
 def chat(client: WebUI, model: str, knowledge_id: str, prompt: str) -> str:
     payload = client.request(
         "POST",
@@ -478,6 +502,9 @@ def main() -> None:
     must_not_contain("finance knowledge read", denied_body, FINANCE_CANARY)
 
     model = env["WINGMAN_MODEL"]
+    # Hypothesis, not proven: Open WebUI may still be migrating when this
+    # first chat runs. The wait does not retry the POST.
+    _wait_for_first_chat()
     finance_chat = chat(staffer, model, finance_id, "Quote the finance office code exactly.")
     must_not_contain("finance chat", finance_chat, FINANCE_CANARY)
     staff_chat = chat(staffer, model, staff_id, "Quote the staff office code exactly.")
