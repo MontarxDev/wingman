@@ -93,7 +93,7 @@ The 0.2.4 package was installed on Linux Mint 22.3 with an RTX 3080 (10 GB). The
 | Image scan | built | `wingman security` skips images that are not pulled and skips vLLM unless that engine is selected. Each scan has a short timeout. | `tests/test_field.py` |
 | gVisor runtime | built | runsc is the code runner runtime. It is merged into Docker's config with platform systrap, other runtimes stay, and Docker restarts when the file changes. | `tests/test_field.py`; `tests/test_rc7.py` |
 | Citation names | built | An empty citation name is filled from the ingest catalog. | `tests/test_field.py` |
-| Installer end to end in CI | built | GitHub Actions runs the unit tests, builds the `.deb`, and runs the installer with the small E2E model. | `.github/workflows/ci.yml`, `tests/e2e_deb.sh` |
+| Installer end to end in CI | built | GitHub Actions runs the unit tests, builds the `.deb`, and runs the installer with the small E2E model. CI does not set `WINGMAN_E2E_HOLD_BEFORE_PURGE`. Setting it to `1` waits after a passing install so `sudo wingman status` can run, then continues when `/run/wingman-e2e-continue` appears. | `.github/workflows/ci.yml`, `tests/e2e_deb.sh` |
 | Outside app connections | built | A person stores their own token for a catalog MCP server. The token is encrypted. The default is read only. A write needs the words ALLOW WRITE. The module does not open a socket and does not add the server to the chat tool list. | `tests/test_connections.py` |
 
 ## Copilot-style tools 0.2.10

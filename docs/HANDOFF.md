@@ -109,7 +109,7 @@ sudo wingman restore /srv/wingman/backups/manual/postgres.sql
 
 The restic repository is `/srv/wingman/restic`. Its password is `RESTIC_PASSWORD` in `/etc/wingman/env` and is not printed. Do not delete `localdesk_*` Docker volumes unless you mean to erase chats and models.
 
-`sudo wingman uninstall --yes` stops services and keeps files and data. `sudo wingman uninstall --yes --purge` deletes Wingman's files and units and keeps Docker volumes. `sudo apt purge wingman` removes the package. `--purge` copies `/etc/wingman/env` to `/var/lib/wingman/recovery/env`. A later install over the kept volumes reads that copy. If it is missing, the wizard shows the full explanation and asks for a volume reset or the previous database and admin passwords.
+`sudo wingman uninstall --yes` stops services and keeps files and data. `sudo wingman uninstall --yes --purge` deletes Wingman's files and units, including `/etc/systemd/system/wingman-egress-proxy.service.d/path.conf`, and keeps Docker volumes. A standard install leaves `localdesk_caddy-config`, `localdesk_caddy-data`, `localdesk_ollama`, `localdesk_pgdata`, `localdesk_skillspector`, and `localdesk_webui`. `sudo apt purge wingman` removes the package and does that same cleanup. `--purge` copies `/etc/wingman/env` to `/var/lib/wingman/recovery/env` and leaves that copy in place. A later install over the kept volumes reads that copy. If it is missing, the wizard shows the full explanation and asks for a volume reset or the previous database and admin passwords. Erase a volume by hand with `docker volume rm <name>` only when you mean to delete that data.
 
 ## Automated checks
 

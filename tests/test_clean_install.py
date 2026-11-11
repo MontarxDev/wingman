@@ -42,6 +42,37 @@ class WheelhouseInstallTests(unittest.TestCase):
         self.assertIn("/opt/wingman", script[purge:])
         self.assertIn("/usr/bin/wingman", script[purge:])
         self.assertIn("Docker volumes", script[purge:])
+        self.assertLess(script.rindex("find /etc/systemd/system"), script.rindex("cleanup_e2e_venv"))
+        self.assertIn("trap cleanup_e2e_venv EXIT", script)
+        self.assertIn("rm -rf /opt/wingman-e2e-venv", script)
+        hold = script.index('if [[ "${WINGMAN_E2E_HOLD_BEFORE_PURGE:-}" == "1" ]]; then')
+        self.assertIn("/run/wingman-e2e-continue", script)
+        self.assertLess(script.index("End-to-end install passed."), hold)
+        self.assertLess(hold, script.index("wingman uninstall --yes --purge"))
+
+    def test_an_unreadable_install_says_to_use_sudo_instead_of_a_traceback(self) -> None:
+        launcher = (ROOT / "bin" / "wingman").read_text()
+        self.assertLess(
+            launcher.index("wingman needs root or the LocalDesk-Admins/Wingman admin group"),
+            launcher.index("exec python3 -P -m lib.cli"),
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            blocked = Path(raw) / "opt" / "wingman"
+            (blocked / "lib").mkdir(parents=True)
+            (blocked / "lib" / "setup.py").write_text("secret = 'not-for-this-test'\n")
+            script = launcher.replace('ROOT="/opt/wingman"', f'ROOT="{blocked}"', 1)
+            path = Path(raw) / "wingman"
+            path.write_text(script)
+            path.chmod(0o755)
+            blocked.chmod(0)
+            try:
+                completed = subprocess.run(["bash", str(path), "version"], capture_output=True, text=True, check=False)
+            finally:
+                blocked.chmod(0o755)
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("run sudo wingman", completed.stderr)
+        self.assertNotIn("No module named", completed.stderr + completed.stdout)
+        self.assertNotIn("Traceback", completed.stderr + completed.stdout)
 
     def test_a_missing_wheelhouse_stops_before_the_image_build(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

@@ -50,6 +50,11 @@ done
 
 rm -rf /opt/localdesk /opt/wingman /srv/localdesk /srv/wingman /etc/localdesk /etc/wingman
 
+# egress.sh writes this drop-in. Remove that file, then the directory only when
+# nothing else is in it. Do not delete an unknown file from the directory.
+rm -f "/etc/systemd/system/wingman-egress-proxy.service.d/path.conf"
+rmdir /etc/systemd/system/wingman-egress-proxy.service.d 2>/dev/null || true
+
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
 fi

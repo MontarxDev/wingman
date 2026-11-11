@@ -110,7 +110,7 @@ sudo wingman components
 sudo wingman uninstall --yes
 ```
 
-`sudo wingman uninstall --yes` stops services and keeps files and data. `sudo wingman uninstall --yes --purge` deletes Wingman's files and units and keeps Docker volumes. `sudo apt purge wingman` removes the package.
+`sudo wingman uninstall --yes` stops services and keeps files and data. `sudo wingman uninstall --yes --purge` deletes Wingman's files and units, including the egress proxy `path.conf` drop-in, and keeps Docker volumes. A standard install leaves `localdesk_caddy-config`, `localdesk_caddy-data`, `localdesk_ollama`, `localdesk_pgdata`, `localdesk_skillspector`, and `localdesk_webui`. `sudo apt purge wingman` removes the package and does that same cleanup. It keeps `/var/lib/wingman/recovery/env`. Erase a volume by hand with `docker volume rm <name>` only when you mean to delete that data.
 
 `wingman update` prints the pinned changelog, checks registry digests, asks you to type `yes`, and takes an encrypted backup before it pulls. `wingman components` lists every pinned component, the installed version, and any newer digest recorded on the server. An update still waits for `--yes`, takes a backup, and rolls back if the health check fails. ClamAV signatures are the only automatic update. `wingman help clamav` (and `restic`, `kuma`, `n8n`, `laya`) explains the optional pieces.
 

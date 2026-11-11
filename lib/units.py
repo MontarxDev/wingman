@@ -198,6 +198,18 @@ def remove_purge_files(root: str | Path = "/", run=None) -> list[str]:
         if path.is_symlink() or path.is_file():
             path.unlink()
             removed.append(str(path))
+    dropin = unit_dir / "wingman-egress-proxy.service.d" / "path.conf"
+    if dropin.is_symlink() or dropin.is_file():
+        dropin.unlink()
+        removed.append(str(dropin))
+    dropin_dir = unit_dir / "wingman-egress-proxy.service.d"
+    if dropin_dir.is_dir() and not dropin_dir.is_symlink():
+        try:
+            dropin_dir.rmdir()
+        except OSError:
+            pass
+        else:
+            removed.append(str(dropin_dir))
     for relative in PURGE_DIRECTORIES:
         path = base / relative
         if path.is_symlink():
