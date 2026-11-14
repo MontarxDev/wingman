@@ -2,6 +2,8 @@
 
 Run these on the Omarchy host as `davis`. There is no host sudo. QEMU is `$QROOT/usr/bin` (`QROOT` defaults to `~/wingman-test/qroot`), and `qemu-img` needs `LD_LIBRARY_PATH=$QROOT/usr/lib` (the scripts set that for their own QEMU calls). The SSH key is `~/wingman-test/vm/key`. One guest at a time. Ubuntu 26.04 is deferred and is not tested.
 
+Guests are capped at 2 vCPU and 6G RAM (`AC7_SMP` defaults to 2, `AC7_MEM_MB` defaults to 6144). The script refuses a larger size. Set `AC7_MEM_MB=4096` when someone is using the Omarchy PC. 4 vCPU / 8G is not allowed; that size knocked the host offline.
+
 `fetch_images.sh` prints `hostname` and `whoami` first. A real download runs only when those are `omarchy` and `davis`. `--dry-run` still prints them, then HEADs the images and downloads only the checksum files.
 
 ## Order
