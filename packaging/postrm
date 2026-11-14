@@ -80,7 +80,7 @@ write_recovery() {
     owner="$(stat -c %u "${recovery_dir}")"
     group="$(stat -c %g "${recovery_dir}")"
     if [[ "${mode}" != "700" || "${owner}" != "0" || "${group}" != "0" ]]; then
-      echo "refusing recovery directory ${recovery_dir}" >&2
+      echo "The recovery directory must be owned by root and have mode 0700: ${recovery_dir}" >&2
       exit 1
     fi
   else

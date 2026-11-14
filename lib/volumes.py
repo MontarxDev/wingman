@@ -58,8 +58,7 @@ def volume_reset_message(names) -> str:
         "Docker volumes from an earlier install are still here ("
         + listed
         + "). They keep the previous database password and the previous admin password. "
-        "No saved copy of /etc/wingman/env was found at /var/lib/wingman-recovery/env. "
-        "An older copy at /var/lib/wingman/recovery/env is read only when it is owned by root and is not a symlink. "
+        "No saved copy of /etc/wingman/env was found at /var/lib/wingman-recovery/env or at the older path /var/lib/wingman/recovery/env. "
         "Choose one of three ways to continue. "
         "Restore the env file from backup into /etc/wingman/env or /var/lib/wingman-recovery/env and run the install again. "
         "Or type the old passwords: the previous database password and the previous admin password. "
@@ -104,7 +103,6 @@ def docker_missing_message() -> str:
 def docker_volumes_unreadable_message() -> str:
     return (
         "Couldn't read Docker. "
-        "The volume list could not be read. "
         "Wingman will not guess that no volumes are left, because a new password would not match a kept database. "
         "Start Docker and use Retry. No volumes were changed."
     )
@@ -227,10 +225,9 @@ def _docker_volume_rm(names: list[str]) -> None:
 def load_kept_env(state, recovery=None) -> dict:
     """Read the live env, or the copy purge saved because the volumes were kept.
 
-    The old path under the wingman home is read once, and only when every
-    component of that path is a real directory or file owned by root where
-    the recovery directory and the file themselves must be root-owned.
-    A symlink is refused.
+    The old path under the wingman home is used only if the new recovery
+    file is missing. After a successful write to the new path, that leftover
+    copy is removed. A symlink or a file not owned by root is not used.
     """
     from lib.render_env import parse_env
     from lib.units import RecoveryRefused, legacy_recovery_bytes, new_recovery_bytes, read_checked_path, read_env_bytes
@@ -250,8 +247,12 @@ def load_kept_env(state, recovery=None) -> dict:
         return current
     try:
         old = parsed(legacy_recovery_bytes("/"))
-    except RecoveryRefused as exc:
-        raise VolumeChoice(str(exc)) from None
+    except RecoveryRefused:
+        raise VolumeChoice(
+            "The older saved env file could not be used. "
+            "Restore a copy of /etc/wingman/env into /var/lib/wingman-recovery/env, "
+            "type the previous passwords, or delete the volumes and start empty."
+        ) from None
     return old or {}
 
 

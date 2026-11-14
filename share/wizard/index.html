@@ -482,7 +482,7 @@
         <label for="review-delete-confirm">Type delete to remove these volumes</label>
         <input id="review-delete-confirm" autocomplete="off">
       </div>
-      <p class="note" id="volume-note">If Docker volumes from an earlier install are still present, they keep the previous database password and the previous admin password. When saved settings are found, the data is kept. If that file is gone, choose one of three ways: restore the env file, type the old passwords, or delete the named volumes and start empty. Deleting requires you to type delete. On the command line the flag is --reset-volumes.</p>
+      <p class="note" id="volume-note">If Docker volumes from an earlier install are still present, they keep the previous database password and the previous admin password. When saved settings are found, the data is kept. If /var/lib/wingman-recovery/env is gone, choose one of three ways: restore the env file, type the old passwords, or delete the named volumes and start empty. Deleting requires you to type delete.</p>
       <h3 class="quiet">Security checks</h3>
       <p class="note" id="security-note">Image scans and advisory notes appear here after the first weekly check.</p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button id="install" type="button">Install</button></div>
@@ -512,7 +512,7 @@
         <div class="actions">
           <button type="button" id="volume-reset">Delete these volumes and start empty</button>
           <button type="button" class="secondary" id="volume-keep">Type the old passwords</button>
-          <button type="button" class="secondary" id="volume-restored">I Restored the Env File, Check Again</button>
+          <button type="button" class="secondary" id="volume-restored">I restored the env file, check again</button>
         </div>
         <div id="volume-delete" hidden>
           <p id="volume-delete-list" class="note"></p>
@@ -1427,6 +1427,12 @@
         try {
           const progress = await api("/api/progress");
           paintProgress(progress);
+          if (!progress.error && !progress.failure) {
+            $("volume-choice").hidden = true;
+            $("docker-choice").hidden = true;
+            $("volume-delete").hidden = true;
+            $("volume-restore").hidden = true;
+          }
           if (!progress.done) return;
           clearInterval(installTimer);
           installTimer = null;
@@ -1464,6 +1470,7 @@
     });
     async function retryChoice(button, panels) {
       const label = button.textContent;
+      button.disabled = true;
       button.setAttribute("aria-busy", "true");
       button.textContent = "Retrying…";
       try {
@@ -1477,6 +1484,7 @@
         });
         syncInstall();
       } finally {
+        button.disabled = false;
         button.removeAttribute("aria-busy");
         button.textContent = label;
       }

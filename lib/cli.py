@@ -152,23 +152,22 @@ def cmd_install(args) -> None:
             names = list_kept_volumes(strict=True)
         except DockerUnreadable as exc:
             raise SystemExit(str(exc) + " Delete is disabled.") from None
-        if names:
+        if not names:
+            print("None found", file=sys.stderr)
+        else:
             listed = ", ".join(names)
             print(f"These volumes will be removed: {listed}", file=sys.stderr)
-        else:
-            listed = "None found"
-            print("None found", file=sys.stderr)
-        print("Type delete to confirm. The flag is --reset-volumes.", file=sys.stderr)
-        typed = sys.stdin.readline()
-        if typed.strip() != "delete":
-            raise SystemExit(
-                "Volumes were not removed. Pass --reset-volumes and type delete to remove "
-                + listed
-                + "."
-            )
-        raw["reset_volumes"] = True
-        raw["confirm_delete"] = "delete"
-        raw["confirm_volumes"] = names
+            print("Type delete to confirm. The flag is --reset-volumes.", file=sys.stderr)
+            typed = sys.stdin.readline()
+            if typed.strip() != "delete":
+                raise SystemExit(
+                    "Volumes were not removed. Pass --reset-volumes and type delete to remove "
+                    + listed
+                    + "."
+                )
+            raw["reset_volumes"] = True
+            raw["confirm_delete"] = "delete"
+            raw["confirm_volumes"] = names
     from lib.progress import InstallLog
 
     tracker = InstallLog(path=setup.STATE / "install.log", echo=print, tty=sys.stderr)
