@@ -1,10 +1,10 @@
-# Requirements matrix for 1.0.1
+# Requirements matrix for 1.0.2
 
 Each row is something asked for across this installer. **Status** is Done, Partial, or Not done. **Where** is the code or page that implements it. **Test** is the check that proves that row. A unit test does not log into a live directory, call Microsoft Graph, or apply the firewall. The rc7 restore test runs restic and psql when `WINGMAN_TEST_DATABASE` is set. The full installer proof is the CI job `e2e` (`sudo bash tests/e2e_deb.sh`). That script does not wait unless `WINGMAN_E2E_HOLD_BEFORE_PURGE=1` is set; CI does not set it. The hold stops after the install passes, prints `sudo wingman status`, and continues when `/run/wingman-e2e-continue` appears or `WINGMAN_E2E_HOLD_SECONDS` (default 600) elapses. That job installs the `.deb`, finishes the wizard, and runs `tests/permissions.py`. It skips Docling, the code runner, Laya, vLLM, the firewall, the GPU, the capability self-test, ClamAV, Uptime Kuma, and supply downloads other than the SkillSpector wheels, which are already in the package. It pins `qwen2.5:0.5b`.
 
 The engineering checklist behind the security rows is `docs/control-matrix.md`. This page is not an attestation.
 
-Known limits of this 1.0.1 package: chat is down for about 15 seconds during a restore and the site shows a maintenance page; the first reply after the model has been idle takes about a minute while the model loads; component update and revert have not been exercised against a real newer version; the repository is private, so downloading the package requires a GitHub login that can read it.
+Known limits of this 1.0.2 package: chat is down for about 15 seconds during a restore and the site shows a maintenance page; the first reply after the model has been idle takes about a minute while the model loads; component update and revert have not been exercised against a real newer version; the source repository is private; the supported download is the public GitHub Release on MontarxDev/wingman-download.
 
 | Requirement | Status | Where | Test |
 | --- | --- | --- | --- |

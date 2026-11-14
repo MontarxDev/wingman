@@ -4,20 +4,20 @@ Wingman turns an Ubuntu 24.04 server into a private chat assistant for a team of
 
 Two installers share one setup program (`lib/setup.py`):
 
-- The supported path is the `.deb` attached to a GitHub Release. The repository is private, so a raw `install.sh` one-liner returns 404.
+- The supported path is the `.deb` attached to a GitHub Release on the public [wingman-download](https://github.com/MontarxDev/wingman-download) repository. The source repository is private, so a raw `install.sh` one-liner returns 404.
 - `sudo wingman install --config answers.json` after that package is installed
 - `sudo apt install ./wingman_<version>_amd64.deb`, then a browser wizard at `http://127.0.0.1:8790/setup` on the server (SSH tunnel from another computer). The wizard exits when install finishes. A failed install stays on that port and says it is still waiting.
 
 ## Quick start
 
-Download `wingman_1.0.1_amd64.deb` and `SHA256SUMS` from the GitHub Release, check the hash, and install. The repository is private, so that download requires a GitHub login that can read it:
+Download `wingman_1.0.2_amd64.deb` and `SHA256SUMS` from the [public GitHub Release](https://github.com/MontarxDev/wingman-download/releases), check the hash, and install:
 
 ```bash
 sha256sum -c SHA256SUMS
-sudo apt install ./wingman_1.0.1_amd64.deb
+sudo apt install ./wingman_1.0.2_amd64.deb
 ```
 
-A token that can read release assets can download the same file. See `docs/QUICKSTART.md`. The Release `.deb` is the supported install. `https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh` is the script on `main` after this branch is merged. That address returns 404 while the repository is private, and it is not the supported install. GitHub Releases attaches `wingman_<version>_amd64.deb` when a `v*` tag is pushed. You can also build that file with `bash packaging/build-deb.sh` and install `wingman_1.0.1_amd64.deb`. The build requires the 66 locked wheels already staged in `supply/wheels`. It checks them against `supply/skillspector.lock.json` and does not download them.
+See `docs/QUICKSTART.md`. The Release `.deb` is the supported install. `https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh` is the script on `main` after this branch is merged. That address returns 404 while the source repository is private, and it is not the supported install. You can also build that file with `bash packaging/build-deb.sh` and install `wingman_1.0.2_amd64.deb`. The build requires the 66 locked wheels already staged in `supply/wheels`. It checks them against `supply/skillspector.lock.json` and does not download them.
 
 The package includes those locked SkillSpector wheels. The scanner image is built from that copy and does not download wheels. The install still downloads apt packages (Docker and the other host tools), container images, and the chat and embedding models. It is not a fully offline install.
 

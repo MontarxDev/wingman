@@ -402,7 +402,7 @@ class SkillPermissionTests(unittest.TestCase):
         self.assertIn("Skills", html)
         self.assertIn('data-help="skills-pending"', html)
         self.assertNotIn("innerHTML", html + script + user_page)
-        self.assertIn("wingman_1.0.1_amd64.deb", (ROOT / "README.md").read_text())
+        self.assertIn(f"wingman_{(ROOT / "VERSION").read_text().strip()}_amd64.deb", (ROOT / "README.md").read_text())
 
 
 if __name__ == "__main__":
