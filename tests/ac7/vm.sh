@@ -13,6 +13,11 @@ KEY="${HOME}/wingman-test/vm/key"
 PUB="${HOME}/wingman-test/vm/key.pub"
 SSH_PORT="${AC7_SSH_PORT:-2222}"
 TIMEOUT="${AC7_TIMEOUT_SECONDS:-1140}"
+# Guest size cap (user-approved 2026-11-12): at most 2 vCPU / 6G.
+# 4 vCPU / 8G knocked Omarchy offline. Override downward with AC7_SMP and AC7_MEM_MB
+# (use 4096 when someone is using the PC).
+AC7_SMP="${AC7_SMP:-2}"
+AC7_MEM_MB="${AC7_MEM_MB:-6144}"
 RUN="${AC7_DIR}/run"
 LOGDIR="${AC7_DIR}/logs"
 EVIDENCE_ROOT="${AC7_EVIDENCE:-${AC7_DIR}/evidence}"
@@ -193,6 +198,23 @@ start_http() {
   cp "/proc/${pid}/cmdline" "${RUN}/http.cmdline"
 }
 
+require_guest_size() {
+  local smp="${AC7_SMP}"
+  local mem="${AC7_MEM_MB}"
+  if ! [[ "${smp}" =~ ^[0-9]+$ && "${mem}" =~ ^[0-9]+$ ]]; then
+    echo "AC7_SMP and AC7_MEM_MB must be integers (got smp=${smp} mem=${mem})" >&2
+    exit 1
+  fi
+  if (( smp < 1 || smp > 2 )); then
+    echo "refusing guest smp=${smp}: cap is 2 vCPU" >&2
+    exit 1
+  fi
+  if (( mem < 1024 || mem > 6144 )); then
+    echo "refusing guest memory ${mem} MB: cap is 6144 MB (6G)" >&2
+    exit 1
+  fi
+}
+
 start_qemu() {
   local name="$1"
   shift
@@ -200,9 +222,10 @@ start_qemu() {
   local pid
   SERIAL_LOG="${LOGDIR}/${name}-serial.log"
   rm -f "${pidfile}" "${RUN}/qemu.cmdline"
-  step "start qemu ${name}"
+  require_guest_size
+  step "start qemu ${name} (${AC7_SMP} vCPU / ${AC7_MEM_MB} MB)"
   qemu_env "${QEMU}" \
-    -enable-kvm -cpu host -m 8192 -smp 4 \
+    -enable-kvm -cpu host -m "${AC7_MEM_MB}" -smp "${AC7_SMP}" \
     -pidfile "${pidfile}" \
     -display none \
     -serial "file:${SERIAL_LOG}" \
