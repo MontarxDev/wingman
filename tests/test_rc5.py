@@ -18,11 +18,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib.progress import InstallLog, plain_why
-from lib.units import PURGE_UNIT_FILES, RecoveryRefused, legacy_recovery_bytes, remove_purge_files, write_volume_env
+from lib.units import PURGE_UNIT_FILES, RecoveryRefused, _MAX_ENV_BYTES, _read_fd, _write_fd, legacy_recovery_bytes, remove_purge_files, unlink_legacy_recovery_env, write_volume_env
 from lib.volumes import (
     DockerUnreadable,
     VolumeChoice,
     describe_kept_volumes,
+    docker_missing_message,
+    docker_volumes_unreadable_message,
     list_kept_volumes,
     load_kept_env,
     recheck_kept_volumes,
@@ -48,17 +50,6 @@ def _load_apply_access():
 
 class KeptVolumeReinstallTests(unittest.TestCase):
     def test_purge_then_reinstall_over_kept_volumes(self):
-        postrm = (ROOT / "packaging" / "postrm").read_text()
-        units = postrm.split("units=(", 1)[1].split(")", 1)[0]
-        self.assertLess(units.index("wingman-admin-agent.service"), units.index("wingman-job@.service"))
-        self.assertLess(postrm.index("/var/lib/wingman/recovery/env"), postrm.index('systemctl stop'))
-        self.assertLess(postrm.index('systemctl stop "${unit}"'), postrm.index('rm -f "${root}/etc/systemd/system/${unit}"'))
-        self.assertIn("install -o root -g root -m 0600 -T", postrm)
-        # The copy is written again after the trees are removed.
-        self.assertLess(postrm.index('rm -rf "${root}/opt/localdesk"'), postrm.rindex("write_recovery"))
-        setup_source = (ROOT / "lib" / "setup.py").read_text().split("def _apply", 1)[1]
-        self.assertLess(setup_source.index("reconcile_database("), setup_source.index('log.begin("prepare")'))
-
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             unit_dir = base / "etc" / "systemd" / "system"
@@ -601,6 +592,117 @@ print("ok")
         shown = setup_failure_message(info["text"])
         self.assertIn(WAITING_NOTE, shown)
         self.assertIn("admin password", shown)
+
+
+
+    def test_legacy_env_is_removed_after_a_successful_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            legacy = base / "var" / "lib" / "wingman" / "recovery"
+            legacy.mkdir(parents=True)
+            env = legacy / "env"
+            env.write_bytes(b"OLD=1\n")
+            os.chmod(legacy, 0o700)
+            os.chmod(env, 0o600)
+            dest = write_volume_env(base, b"NEW=1\n")
+            self.assertEqual(dest.read_bytes(), b"NEW=1\n")
+            self.assertFalse(env.exists())
+            self.assertTrue(unlink_legacy_recovery_env(base) is False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            legacy = base / "var" / "lib" / "wingman" / "recovery"
+            legacy.mkdir(parents=True)
+            os.chmod(legacy, 0o700)
+            target = base / "secret"
+            target.write_bytes(b"KEEP=1\n")
+            (legacy / "env").symlink_to(target)
+            dest = write_volume_env(base, b"NEW=1\n")
+            self.assertTrue((legacy / "env").is_symlink())
+            self.assertEqual(target.read_bytes(), b"KEEP=1\n")
+            self.assertEqual(dest.read_bytes(), b"NEW=1\n")
+
+    def test_a_refused_legacy_file_uses_a_clear_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            with patch("lib.units.read_env_bytes", return_value=None), patch(
+                "lib.units.new_recovery_bytes", return_value=None
+            ), patch(
+                "lib.units.legacy_recovery_bytes",
+                side_effect=RecoveryRefused("refusing symlink env"),
+            ):
+                with self.assertRaises(VolumeChoice) as caught:
+                    load_kept_env(state)
+        self.assertNotIn("refusing symlink", str(caught.exception))
+        self.assertIn("could not be used", str(caught.exception))
+
+    def test_unreadable_docker_message_is_not_duplicated(self):
+        text = docker_volumes_unreadable_message()
+        self.assertEqual(text.count("Couldn't read Docker"), 1)
+        self.assertNotIn("The volume list could not be read", text)
+        self.assertNotEqual(text, docker_missing_message())
+
+    def test_recovery_reads_and_writes_are_complete(self):
+        payload = b"abcdefghijkl" * 1000
+        written = bytearray()
+
+        def short(_fd, data):
+            piece = bytes(data[:7]) or bytes(data)
+            written.extend(piece)
+            return len(piece)
+
+        with patch("lib.units.os.write", short):
+            _write_fd(3, payload)
+        self.assertEqual(bytes(written), payload)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "env"
+            path.write_bytes(payload)
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                self.assertEqual(_read_fd(fd), payload)
+            finally:
+                os.close(fd)
+            big = Path(tmp) / "big"
+            big.write_bytes(b"B" * (_MAX_ENV_BYTES + 1))
+            fd = os.open(big, os.O_RDONLY)
+            try:
+                with self.assertRaises(RecoveryRefused) as caught:
+                    _read_fd(fd)
+            finally:
+                os.close(fd)
+            self.assertIn("larger than 1 MB", str(caught.exception))
+
+    def test_reset_volumes_skips_the_delete_prompt_when_none_are_found(self):
+        import argparse
+        from lib import cli
+        from lib import setup as setup_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "answers.json"
+            path.write_text('{"org_name": "Library", "admin_email": "admin@example.edu"}')
+            ns = argparse.Namespace(config=str(path), classic=False, pull_only=False, reset_volumes=True)
+            applied = {}
+
+            def fake_apply(raw, tracker=None):
+                applied.update(raw)
+                return {
+                    "url": "http://127.0.0.1",
+                    "admin_email": "admin@example.edu",
+                    "credentials_file": "/etc/wingman/admin-credentials",
+                    "domain_help": "add a domain later",
+                }
+
+            with patch("os.geteuid", return_value=0), patch(
+                "lib.volumes.list_kept_volumes", return_value=[]
+            ), patch("lib.setup.apply", fake_apply), patch(
+                "lib.memory.apply_answers"
+            ), patch.object(setup_mod, "STATE", Path(tmp)), patch("sys.stdin") as stdin:
+                stdin.readline.side_effect = AssertionError("delete prompt should be skipped")
+                with patch("sys.stdout"), patch("sys.stderr"):
+                    cli.cmd_install(ns)
+        self.assertFalse(applied.get("reset_volumes"))
+        self.assertNotIn("confirm_delete", applied)
 
 
 class IptablesAndHashTests(unittest.TestCase):

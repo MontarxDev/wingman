@@ -127,7 +127,7 @@ def read_env_bytes(path: Path) -> bytes | None:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise RecoveryRefused(f"refusing {path}: not a regular file")
-        return os.read(fd, 1_000_000)
+        return _read_fd(fd)
     finally:
         os.close(fd)
 
@@ -179,7 +179,7 @@ def _read_anchored(root: str | Path, parts: tuple[str, ...], trusted_from: int) 
                 elif mode != 0o700:
                     raise RecoveryRefused(f"refusing {name}: mode is not 0700")
             if last:
-                return os.read(current, 1_000_000)
+                return _read_fd(current)
     finally:
         os.close(current)
 
@@ -210,6 +210,77 @@ def read_checked_path(path: Path) -> bytes | None:
         parts = path.parts[1:]
         return _read_anchored("/", parts, len(parts))
     return _read_anchored(".", tuple(path.parts), len(path.parts))
+
+
+
+_MAX_ENV_BYTES = 1_000_000
+
+
+def _read_fd(fd: int, limit: int = _MAX_ENV_BYTES) -> bytes:
+    """Read a file descriptor fully. Refuse a truncated secret file."""
+    chunks: list[bytes] = []
+    got = 0
+    while True:
+        piece = os.read(fd, min(65536, (limit - got) + 1))
+        if not piece:
+            break
+        got += len(piece)
+        if got > limit:
+            raise RecoveryRefused("refusing env: file is larger than 1 MB")
+        chunks.append(piece)
+    return b"".join(chunks)
+
+
+def _write_fd(fd: int, payload: bytes) -> None:
+    """Write every byte. os.write can return a short count."""
+    view = memoryview(payload)
+    written = 0
+    while written < len(view):
+        count = os.write(fd, view[written:])
+        if count == 0:
+            raise OSError("short write to recovery env")
+        written += count
+
+
+def unlink_legacy_recovery_env(root: str | Path = "/") -> bool:
+    """Remove the leftover secret copy after a successful write to the new path.
+
+    Walks var/lib/wingman/recovery with directory fds and O_NOFOLLOW. Unlinks
+    env only when it is a regular file owned by root, or by the writer when
+    this process is not root. Symlinks and foreign-owned files are left alone.
+    """
+    dir_parts = ("var", "lib", "wingman", "recovery")
+    try:
+        current = os.open(os.fspath(root), os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return False
+    try:
+        for name in dir_parts:
+            try:
+                opened = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+            except (FileNotFoundError, OSError):
+                return False
+            os.close(current)
+            current = opened
+        try:
+            fd = os.open("env", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=current)
+        except (FileNotFoundError, OSError):
+            return False
+        try:
+            info = os.fstat(fd)
+        finally:
+            os.close(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        if os.geteuid() == 0:
+            if info.st_uid != 0 or info.st_gid != 0:
+                return False
+        elif info.st_uid != os.geteuid() or info.st_gid != os.getegid():
+            return False
+        os.unlink("env", dir_fd=current)
+        return True
+    finally:
+        os.close(current)
 
 
 def write_volume_env(root: str | Path, payload: bytes) -> Path:
@@ -257,7 +328,7 @@ def write_volume_env(root: str | Path, payload: bytes) -> Path:
             dir_fd=dirfd,
         )
         try:
-            os.write(fd, payload)
+            _write_fd(fd, payload)
             os.fchmod(fd, 0o600)
             if os.geteuid() == 0:
                 os.fchown(fd, 0, 0)
@@ -275,6 +346,10 @@ def write_volume_env(root: str | Path, payload: bytes) -> Path:
             raise
     finally:
         os.close(dirfd)
+    try:
+        unlink_legacy_recovery_env(root)
+    except OSError:
+        pass
     return dest_dir / "env"
 
 

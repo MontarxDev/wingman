@@ -15,7 +15,11 @@ install_readable() {
 
 ROOT="/opt/wingman"
 if [[ -d "${ROOT}" ]] && ! install_readable; then
-  echo "wingman needs root for this command: run sudo wingman $*" >&2
+  if [[ $# -gt 0 ]]; then
+    echo "wingman needs root for this command: run sudo wingman $*, or ask an administrator." >&2
+  else
+    echo "wingman needs root for this command: run sudo wingman, or ask an administrator." >&2
+  fi
   exit 1
 fi
 if ! install_readable; then
@@ -25,7 +29,11 @@ if ! install_readable; then
   fi
 fi
 if ! install_readable; then
-  echo "wingman needs root for this command: run sudo wingman $*" >&2
+  if [[ $# -gt 0 ]]; then
+    echo "wingman needs root for this command: run sudo wingman $*, or ask an administrator." >&2
+  else
+    echo "wingman needs root for this command: run sudo wingman, or ask an administrator." >&2
+  fi
   exit 1
 fi
 
