@@ -20,6 +20,7 @@ class MintPreseedTests(unittest.TestCase):
             "ubiquity partman-partitioning/confirm_write_new_label boolean true",
             "ubiquity partman/confirm boolean true",
             "d-i debconf/priority select critical",
+            "ubiquity ubiquity/frontend string noninteractive",
         ):
             self.assertIn(key, text)
 
@@ -27,6 +28,7 @@ class MintPreseedTests(unittest.TestCase):
         text = VM.read_text(encoding="utf-8")
         self.assertIn("console=ttyS0", text)
         self.assertIn("debian-installer/framebuffer=false", text)
+        self.assertIn("ubiquity/frontend=noninteractive", text)
         self.assertNotIn("automatic-ubiquity noprompt quiet url=", text)
 
 
