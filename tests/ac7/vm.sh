@@ -635,7 +635,7 @@ cmd_test() {
   esac
   overlay="${AC7_DIR}/overlays/${distro}-test.qcow2"
   rm -f "${overlay}"
-  qemu_env "${QIMG}" create -f qcow2 -F qcow2 -b "${base}" "${overlay}"
+  qemu_env "${QIMG}" create -f qcow2 -F qcow2 -b "${base}" "${overlay}" 40G
   refuse_shared_disk "${overlay}"
   if [[ "${distro}" == "mint223" ]]; then
     start_qemu "${distro}-test" \
