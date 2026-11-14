@@ -1,0 +1,16 @@
+#cloud-config
+hostname: wingvm
+fqdn: wingvm.local
+manage_etc_hosts: true
+package_update: true
+ssh_pwauth: false
+disable_root: true
+users:
+  - name: wing
+    gecos: Wingman AC-7
+    groups: sudo
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+      - __SSH_PUBKEY__
