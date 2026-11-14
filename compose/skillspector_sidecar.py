@@ -162,6 +162,24 @@ def _observe_launch(pid: int, expected: list[str]) -> str:
     return "scanner-cred " + " ".join(parts)
 
 
+def _wait_for_scanner_cred(pid: int, expected: list[str], still_running, timeout: float = 2.0) -> str:
+    """Retry a two-read observation until it is established or the child is gone.
+
+    A shebang exec can still be in progress on the first snapshot, which looks
+    unestablished. The unit tests already wait for this; the live launch path
+    must wait too.
+    """
+    observed = "scanner-cred unestablished"
+    deadline = time.monotonic() + timeout
+    while True:
+        observed = _observe_launch(pid, expected)
+        if "interpreter=" in observed:
+            return observed
+        if not still_running() or time.monotonic() >= deadline:
+            return observed
+        time.sleep(0.02)
+
+
 def _run_pinned(binary: str, root: Path) -> dict:
     if not _live or not _credentials_allow_scan():
         return _unscanned_directory()
@@ -173,7 +191,7 @@ def _run_pinned(binary: str, root: Path) -> dict:
         text=True,
         env=build_scan_env(llm=False),
     )
-    sys.stderr.write(_observe_launch(proc.pid, command) + "\n")
+    sys.stderr.write(_wait_for_scanner_cred(proc.pid, command, lambda: proc.poll() is None) + "\n")
     sys.stderr.flush()
     try:
         stdout, stderr = proc.communicate(timeout=120)
