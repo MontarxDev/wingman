@@ -84,7 +84,7 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in self.book.list_rows() if row["auto"]], ["clamav-signatures"])
         self.assertFalse(self._row("faster-whisper")["updatable"])
         self.assertFalse(self._row("Monday.com")["updatable"])
-        self.assertEqual(self._row("Wingman")["installed"], "1.0.1")
+        self.assertEqual(self._row("Wingman")["installed"], (ROOT / "VERSION").read_text().strip())
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         upload = workflow.split("upload-artifact", 1)[1]
         self.assertIn("retention-days: 1", upload)

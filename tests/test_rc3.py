@@ -522,7 +522,8 @@ class PackageTests(unittest.TestCase):
         env.pop("LOCALDESK_GPG_FINGERPRINT", None)
         first = subprocess.run(["bash", "packaging/build-deb.sh"], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
         self.assertEqual(first.returncode, 0, first.stderr)
-        deb = ROOT / "dist" / "wingman_1.0.1_amd64.deb"
+        version = (ROOT / "VERSION").read_text().strip()
+        deb = ROOT / "dist" / f"wingman_{version}_amd64.deb"
         one = hashlib.sha256(deb.read_bytes()).hexdigest()
         second = subprocess.run(["bash", "packaging/build-deb.sh"], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
         self.assertEqual(second.returncode, 0, second.stderr)

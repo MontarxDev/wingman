@@ -265,7 +265,8 @@ class PackageModeTests(unittest.TestCase):
         env["SOURCE_DATE_EPOCH"] = "1700000000"
         env.pop("WINGMAN_GPG_FINGERPRINT", None)
         env.pop("LOCALDESK_GPG_FINGERPRINT", None)
-        deb = ROOT / "dist" / "wingman_1.0.1_amd64.deb"
+        version = (ROOT / "VERSION").read_text().strip()
+        deb = ROOT / "dist" / f"wingman_{version}_amd64.deb"
         hashes = []
         for umask in ("022", "0002"):
             proc = subprocess.run(

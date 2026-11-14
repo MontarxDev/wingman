@@ -1,6 +1,6 @@
 # Wingman quick start
 
-One page for the person installing **1.0.1** on the office server. Staff instructions are in `docs/USER.md`. Directory work for Microsoft 365 or Active Directory is in `docs/HANDOFF.md`. The review of this version is `docs/v2-review.md`.
+One page for the person installing **1.0.2** on the office server. Staff instructions are in `docs/USER.md`. Directory work for Microsoft 365 or Active Directory is in `docs/HANDOFF.md`. The review of this version is `docs/v2-review.md`.
 
 ## What you need
 
@@ -8,11 +8,11 @@ A mainstream Linux server you can SSH to as root. Ubuntu 22.04 or 24.04, Debian 
 
 ## Install on Ubuntu, Debian, or Mint
 
-Download `wingman_1.0.1_amd64.deb` and `SHA256SUMS` from the GitHub Release. A raw copy of install.sh is not a supported install on these systems.
+Download `wingman_1.0.2_amd64.deb` and `SHA256SUMS` from the [public GitHub Release](https://github.com/MontarxDev/wingman-download/releases). A raw copy of install.sh is not a supported install on these systems.
 
 ```bash
 sha256sum -c SHA256SUMS
-sudo apt install ./wingman_1.0.1_amd64.deb
+sudo apt install ./wingman_1.0.2_amd64.deb
 ```
 
 The package includes the 66 locked SkillSpector wheels. The scanner image is built from those files and does not download them. The install still downloads apt packages, container images, and the chat and embedding models. It is not a fully offline install.
