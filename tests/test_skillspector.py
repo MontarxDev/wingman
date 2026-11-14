@@ -632,6 +632,55 @@ class HostScanRouteTests(unittest.TestCase):
             self.assertNotIn("evil.example", json.dumps(saved))
         self.assertFalse(gone.exists())
 
+    def test_launch_waits_for_a_shebang_exec_before_recording_credentials(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "skillspector_wait_cred", ROOT / "compose" / "skillspector_sidecar.py"
+        )
+        sidecar = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sidecar)
+        expected = [
+            "/opt/skillspector-venv/bin/skillspector",
+            "scan",
+            "/scan/skillspector-bad",
+            "--format",
+            "json",
+            "--no-llm",
+        ]
+        established = (
+            "scanner-cred pid=9 start=100 interpreter=python3.12 "
+            "argv=/usr/local/bin/python3.12|/opt/skillspector-venv/bin/skillspector|"
+            "scan|/scan/skillspector-bad|--format|json|--no-llm "
+            "Uid=65532,65532,65532,65532 Gid=65532,65532,65532,65532 Groups= "
+            "CapInh=0000000000000000 CapPrm=0000000000000000 "
+            "CapEff=0000000000000000 CapAmb=0000000000000000 NoNewPrivs=1"
+        )
+        calls = {"n": 0}
+
+        def observe(pid: int, command: list[str]) -> str:
+            self.assertEqual(pid, 7)
+            self.assertEqual(command, expected)
+            calls["n"] += 1
+            if calls["n"] < 3:
+                return "scanner-cred unestablished"
+            return established
+
+        sidecar._observe_launch = observe
+        sleeps: list[float] = []
+        sidecar.time.sleep = sleeps.append
+        observed = sidecar._wait_for_scanner_cred(7, expected, lambda: True)
+        self.assertEqual(observed, established)
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(sleeps, [0.02, 0.02])
+
+        calls["n"] = 0
+        sleeps.clear()
+        gone = sidecar._wait_for_scanner_cred(7, expected, lambda: False)
+        self.assertEqual(gone, "scanner-cred unestablished")
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(sleeps, [])
+
     def test_the_wheelhouse_lock_keeps_pip_out_of_the_wheels(self) -> None:
         lock = json.loads((ROOT / "supply" / "skillspector.lock.json").read_text())
         pin = json.loads((ROOT / "supply" / "skillspector.pin").read_text())
