@@ -135,4 +135,39 @@ if command -v docker >/dev/null 2>&1; then
   echo "Docker volumes kept:"
   printf '%s\n' "${volumes}"
 fi
+recovery=/var/lib/wingman-recovery/env
+recovery_dir=/var/lib/wingman-recovery
+if [[ ! -f "${recovery}" ]]; then
+  echo "recovery env missing after purge" >&2
+  exit 1
+fi
+recovery_mode="$(stat -c %a "${recovery}")"
+recovery_owner="$(stat -c %u "${recovery}")"
+recovery_group="$(stat -c %g "${recovery}")"
+dir_mode="$(stat -c %a "${recovery_dir}")"
+dir_owner="$(stat -c %u "${recovery_dir}")"
+dir_group="$(stat -c %g "${recovery_dir}")"
+if [[ "${recovery_mode}" != "600" || "${recovery_owner}" != "0" || "${recovery_group}" != "0" ]]; then
+  echo "recovery env is mode ${recovery_mode} uid ${recovery_owner} gid ${recovery_group}, expected 600 root:root" >&2
+  exit 1
+fi
+if [[ "${dir_mode}" != "700" || "${dir_owner}" != "0" || "${dir_group}" != "0" ]]; then
+  echo "recovery dir is mode ${dir_mode} uid ${dir_owner} gid ${dir_group}, expected 700 root:root" >&2
+  exit 1
+fi
+
+# Reinstall over the kept volumes. The recovery env supplies the old passwords.
+# Do not pass --reset and do not delete the volumes.
+install -d -m 0750 /etc/wingman
+cat > /etc/wingman/setup.env <<'EOF'
+WINGMAN_E2E=1
+WINGMAN_SKIP_FIREWALL=1
+WINGMAN_SKIP_GPU=1
+WINGMAN_FORBID_WHEEL_FETCH=1
+EOF
+chmod 600 /etc/wingman/setup.env
+apt-get install -y "${ROOT}/dist/wingman_"*"_amd64.deb"
+/opt/wingman-e2e-venv/bin/python "${ROOT}/tests/e2e_wizard.py"
+/opt/wingman-e2e-venv/bin/python "${ROOT}/tests/permissions.py"
+echo "Reinstall over kept volumes passed."
 cleanup_e2e_venv

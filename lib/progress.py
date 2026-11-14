@@ -142,7 +142,7 @@ def _secret(text: str) -> bool:
 def plain_why(exc: BaseException, step_name: str) -> str:
     raw = str(exc).strip()
     text = " ".join(raw.split())
-    if getattr(exc, "choice", "") == "volumes" and text:
+    if getattr(exc, "choice", "") in {"volumes", "docker"} and text:
         return text
     if _secret(raw):
         return "A required command stopped. The detail was withheld because it looked like a secret."
@@ -316,6 +316,9 @@ class InstallLog:
         choice = getattr(exc, "choice", "") or ""
         if choice:
             info["choice"] = choice
+        volumes = getattr(exc, "volumes", None)
+        if volumes:
+            info["volumes"] = list(volumes)
         with self._lock:
             self.failure = info
         self._stop.set()

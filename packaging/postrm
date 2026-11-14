@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # Purge runs after the package files are gone, so this list cannot live only in Python.
+# WINGMAN_PURGE_ROOT is ignored unless WINGMAN_TEST_MODE=1. Tests set both so
+# this does not stop the host's units or write the host recovery file.
 set -euo pipefail
 
 if [[ "${1:-}" != "purge" ]]; then
   exit 0
+fi
+
+if [[ "${WINGMAN_TEST_MODE:-}" == "1" ]]; then
+  root="${WINGMAN_PURGE_ROOT:-}"
+else
+  root=""
 fi
 
 units=(
@@ -29,32 +37,86 @@ units=(
   localdesk-setup.service
 )
 
-# Volumes stay. Keep the env that holds their passwords before the state dir is removed.
-if [[ -f /etc/wingman/env ]]; then
-  install -d -m 0700 /var/lib/wingman/recovery
-  install -m 0600 /etc/wingman/env /var/lib/wingman/recovery/env
+# Volumes stay. Read the env before anything removes /etc/wingman, then write
+# /var/lib/wingman-recovery/env again after the trees are gone.
+# The installer still reads an old copy at /var/lib/wingman/recovery/env once,
+# and only when that directory and file are owned by root and are not symlinks.
+env_file="${root}/etc/wingman/env"
+recovery_dir="${root}/var/lib/wingman-recovery"
+recovery_file="${recovery_dir}/env"
+saved=""
+cleanup_saved() {
+  if [[ -n "${saved}" ]]; then
+    rm -f "${saved}"
+  fi
+}
+trap cleanup_saved EXIT
+
+refuse_symlink() {
+  local path="$1"
+  if [[ -L "${path}" ]]; then
+    echo "refusing symlink: ${path}" >&2
+    exit 1
+  fi
+}
+
+if [[ -e "${env_file}" || -L "${env_file}" ]]; then
+  refuse_symlink "${env_file}"
+  refuse_symlink "$(dirname "${env_file}")"
+  saved="$(mktemp)"
+  chmod 0600 "${saved}"
+  cat -- "${env_file}" > "${saved}"
 fi
+
+write_recovery() {
+  local mode owner group
+  if [[ -z "${saved}" || ! -f "${saved}" ]]; then
+    return 0
+  fi
+  refuse_symlink "${recovery_dir}"
+  refuse_symlink "${recovery_file}"
+  if [[ -d "${recovery_dir}" ]]; then
+    mode="$(stat -c %a "${recovery_dir}")"
+    owner="$(stat -c %u "${recovery_dir}")"
+    group="$(stat -c %g "${recovery_dir}")"
+    if [[ "${mode}" != "700" || "${owner}" != "0" || "${group}" != "0" ]]; then
+      echo "The recovery directory must be owned by root and have mode 0700: ${recovery_dir}" >&2
+      exit 1
+    fi
+  else
+    mkdir -p -- "${root}/var/lib"
+    install -d -o root -g root -m 0700 -- "${recovery_dir}"
+  fi
+  install -o root -g root -m 0600 -T -- "${saved}" "${recovery_file}"
+}
+
+write_recovery
 
 # Stop and disable one unit at a time. One systemctl command stops at a bad
 # template name and would delete the admin agent while it is still running.
-for unit in "${units[@]}"; do
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl stop "${unit}" || true
-    systemctl disable "${unit}" || true
-  fi
-done
+if [[ -z "${root}" ]]; then
+  for unit in "${units[@]}"; do
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl stop "${unit}" || true
+      systemctl disable "${unit}" || true
+    fi
+  done
+fi
 
 for unit in "${units[@]}"; do
-  rm -f "/etc/systemd/system/${unit}"
+  rm -f "${root}/etc/systemd/system/${unit}"
 done
 
-rm -rf /opt/localdesk /opt/wingman /srv/localdesk /srv/wingman /etc/localdesk /etc/wingman
+rm -rf "${root}/opt/localdesk" "${root}/opt/wingman" "${root}/srv/localdesk" "${root}/srv/wingman" "${root}/etc/localdesk" "${root}/etc/wingman"
 
 # egress.sh writes this drop-in. Remove that file, then the directory only when
 # nothing else is in it. Do not delete an unknown file from the directory.
-rm -f "/etc/systemd/system/wingman-egress-proxy.service.d/path.conf"
-rmdir /etc/systemd/system/wingman-egress-proxy.service.d 2>/dev/null || true
+# Do not remove /var/lib/wingman-recovery.
+rm -f "${root}/etc/systemd/system/wingman-egress-proxy.service.d/path.conf"
+rmdir "${root}/etc/systemd/system/wingman-egress-proxy.service.d" 2>/dev/null || true
 
-if command -v systemctl >/dev/null 2>&1; then
+write_recovery
+
+if [[ -z "${root}" ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
 fi
