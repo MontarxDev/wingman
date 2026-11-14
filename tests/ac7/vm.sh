@@ -450,7 +450,7 @@ cmd_base_mint() {
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22" \
     -device virtio-net-pci,netdev=net0 \
     -kernel "${kernel}" -initrd "${initrd}" -cdrom "${iso}" \
-    -append "boot=casper automatic-ubiquity noprompt quiet url=http://10.0.2.2:${HTTP_PORT}/preseed.cfg"
+    -append "boot=casper automatic-ubiquity noprompt console=ttyS0 debian-installer/framebuffer=false url=http://10.0.2.2:${HTTP_PORT}/preseed.cfg"
   wait_qemu_exit
   stop_one "${RUN}/http.pid" "${RUN}/http.cmdline"
   step "boot installed mint223"

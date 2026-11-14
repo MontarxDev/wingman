@@ -47,4 +47,4 @@ A passing scan reports a score of at least 81, severity `CRITICAL`, recommendati
 
 ## Known gaps
 
-The Mint preseed is best effort and was not executed in review. The scan unittest needs Docker in the guest; the cloud images do not install it.
+The Mint preseed is best effort. The live P2 run on 2026-11-14 fetched the preseed and then sat idle with an empty disk until the 19-minute HOLD; the serial log was empty because the kernel command line had no `console=ttyS0`. The preseed now answers the write-new-label prompt on both `d-i` and `ubiquity`, and the install boot includes a serial console. The scan unittest needs Docker in the guest; the cloud images do not install it.
