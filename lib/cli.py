@@ -325,6 +325,8 @@ def cmd_update(args) -> None:
     from lib.env_scope import ensure_service_env_dir
 
     ensure_service_env_dir(setup.STATE / "env")
+    _compose("stop")
+    setup.refresh_ollama_network(print)
     _compose("pull")
     _compose("up", "-d")
     print("Updated to the pinned versions in VERSIONS. Containers were not floated to latest.")
@@ -418,11 +420,12 @@ def _auth_detail(exc: WebUIError) -> str:
 def _rollback_added_user(client, user_id: str, email: str) -> None:
     from lib.retrieval import remove_totp
 
-    if user_id:
-        try:
-            client.request("DELETE", f"/api/v1/users/{user_id}", ok=(200, 204))
-        except Exception as exc:
-            print(f"Could not remove {email} after the failure: {exc}")
+    if not user_id:
+        return
+    try:
+        client.request("DELETE", f"/api/v1/users/{user_id}", ok=(200, 204))
+    except Exception as exc:
+        print(f"Could not remove {email} after the failure: {exc}")
     remove_totp(setup.STATE / "secrets", email)
 
 

@@ -834,7 +834,7 @@ class ReviewFixTests(unittest.TestCase):
             text = proxy.read_text()
             self.assertIn("WINGMAN_ALIAS_MAIN=wingman-main", text)
             self.assertIn("WINGMAN_ROLE_MAIN=llama3.1:8b", text)
-            self.assertEqual(calls, [("pull",), ("up", "-d")])
+            self.assertEqual(calls, [("stop",), ("pull",), ("up", "-d")])
 
             root = Path(tmp) / "root"
             etc = root / "etc" / "wingman"

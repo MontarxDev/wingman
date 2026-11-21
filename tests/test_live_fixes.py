@@ -620,6 +620,46 @@ class AddUserRollbackTests(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertTrue(second)
 
+    def test_a_rejected_existing_email_keeps_that_users_secret(self):
+        from lib import cli
+        from lib.retrieval import enroll_totp
+        from lib.webui import WebUIError
+
+        seen = []
+
+        class Fake:
+            def __init__(self, *args, **kwargs):
+                del args, kwargs
+
+            def signin(self):
+                return {}
+
+            def request(self, method, path, payload=None, **kwargs):
+                del payload, kwargs
+                seen.append((method, path))
+                if path.endswith("/add"):
+                    raise WebUIError(400, '{"detail":"email already taken"}', path)
+                return {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "env").write_text("WEBUI_ADMIN_EMAIL=admin@example.edu\nWEBUI_ADMIN_PASSWORD=secret\n")
+            original = cli.setup.STATE
+            cli.setup.STATE = state
+            try:
+                kept = enroll_totp(state / "secrets", "ada@example.edu")
+                secret_path = state / "secrets" / "totp" / "ada@example.edu"
+                before = secret_path.read_text()
+                with patch.object(cli, "WebUI", Fake), patch.object(cli, "join_default_chat_group", lambda *args: ""):
+                    with self.assertRaises(SystemExit):
+                        cli.cmd_add_user(type("A", (), {"name": "Ada", "email": "ada@example.edu"})())
+                self.assertTrue(secret_path.is_file())
+                self.assertEqual(secret_path.read_text(), before)
+                self.assertEqual(secret_path.read_text().strip(), kept)
+                self.assertFalse(any(method == "DELETE" for method, _path in seen))
+            finally:
+                cli.setup.STATE = original
+
 
 class GateRoleFileTests(unittest.TestCase):
     def test_a_role_file_changes_the_picker_without_a_restart(self):
@@ -657,6 +697,44 @@ class GateRoleFileTests(unittest.TestCase):
                 env_file.write_text("WINGMAN_ROLE_MAIN=llama3.1:8b\nWINGMAN_ROLE_FAST=\n")
                 cleared = json.loads(gate._filter_model_list(body, "ada@example.edu", {}))
                 self.assertEqual([row["id"] for row in cleared["data"]], ["wingman-main"])
+
+    def test_a_readable_role_file_does_not_restore_a_cleared_role(self):
+        from lib.chatgate import Gate, _gate_role_env
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "secrets").mkdir()
+            (root / "access.yaml").write_text("groups: [staff]\n")
+            (root / "retrieval-catalog.json").write_text("{}\n")
+            (root / "membership.json").write_text("{}\n")
+            gate = Gate(
+                upstream="http://127.0.0.1:9",
+                policy_path=root / "access.yaml",
+                catalog_path=root / "retrieval-catalog.json",
+                membership_path=root / "membership.json",
+                secrets_dir=root / "secrets",
+            )
+            gate._chat_admin = lambda email, headers: False
+            body = json.dumps({"data": [{"id": "wingman-main"}, {"id": "wingman-fast"}, {"id": "llama3.2:1b"}]}).encode()
+            env_file = root / "chat-gate.env"
+            env_file.write_text("WINGMAN_ROLE_MAIN=llama3.1:8b\n")
+            startup = {
+                "WINGMAN_GATE_ENV": str(env_file),
+                "WINGMAN_ROLE_MAIN": "old-main",
+                "WINGMAN_ROLE_FAST": "llama3.2:1b",
+                "WINGMAN_ALIAS_FAST": "wingman-fast",
+            }
+            with patch.dict(os.environ, startup, clear=False):
+                merged = _gate_role_env()
+                shown = json.loads(gate._filter_model_list(body, "ada@example.edu", {}))
+            self.assertEqual(merged.get("WINGMAN_ROLE_MAIN"), "llama3.1:8b")
+            self.assertFalse(str(merged.get("WINGMAN_ROLE_FAST") or "").strip())
+            self.assertFalse(str(merged.get("WINGMAN_ALIAS_FAST") or "").strip())
+            self.assertEqual([row["id"] for row in shown["data"]], ["wingman-main"])
+            missing = root / "missing.env"
+            with patch.dict(os.environ, {**startup, "WINGMAN_GATE_ENV": str(missing)}, clear=False):
+                fallback = _gate_role_env()
+            self.assertEqual(fallback.get("WINGMAN_ROLE_FAST"), "llama3.2:1b")
 
     def test_chat_admin_cache_expires_and_skips_failures(self):
         from datetime import datetime, timedelta, timezone
@@ -737,3 +815,76 @@ class ProjectorPinTests(unittest.TestCase):
         ]
         pinned = replace(sample, files=sample.files + (("ollama-projector", digest),))
         verify_ollama_manifest(pinned, {"layers": layers}, pins["ollama-model"])
+
+
+class OllamaNetUpgradeTests(unittest.TestCase):
+    def _update(self, docker):
+        import argparse
+
+        from lib import cli, setup
+
+        calls = []
+
+        def compose(*args):
+            calls.append(("compose",) + tuple(args))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            state.mkdir(exist_ok=True)
+            (state / "env").write_text("WINGMAN_ENGINE=ollama\n")
+            with (
+                patch("lib.supply.assert_versions_match_lock"),
+                patch("lib.supply.assert_minimums"),
+                patch("lib.supply.update_briefing", return_value=""),
+                patch("lib.supply.verify_live_digests"),
+                patch.object(cli, "cmd_backup"),
+                patch.object(setup, "_retire_laya"),
+                patch.object(cli, "_compose", side_effect=compose),
+                patch.object(setup, "STATE", state),
+                patch("lib.setup.subprocess.run", side_effect=docker),
+            ):
+                cli.cmd_update(argparse.Namespace(yes=True, check=False))
+        return calls
+
+    def test_a_wrong_ollama_subnet_is_removed_after_the_stack_stops(self):
+        seen = []
+
+        def docker(argv, **kwargs):
+            del kwargs
+            seen.append(tuple(argv))
+            if tuple(argv[:3]) == ("docker", "network", "inspect") and str(argv[-1]).endswith("_ollama_net"):
+                payload = [{"Name": argv[-1], "IPAM": {"Config": [{"Subnet": "172.18.0.0/16"}]}}]
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
+            if tuple(argv[:3]) == ("docker", "network", "inspect"):
+                payload = [{"Name": argv[-1], "IPAM": {"Config": [{"Subnet": "172.30.80.0/24"}]}}]
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        calls = self._update(docker)
+        inspects = [row for row in seen if row[:3] == ("docker", "network", "inspect")]
+        removed = [row for row in seen if row[:3] == ("docker", "network", "rm")]
+        self.assertEqual(inspects, [("docker", "network", "inspect", "localdesk_ollama_net")])
+        self.assertEqual(removed, [("docker", "network", "rm", "localdesk_ollama_net")])
+        stop_at = calls.index(("compose", "stop"))
+        self.assertLess(stop_at, len(calls))
+        self.assertIn(("compose", "pull"), calls)
+        self.assertIn(("compose", "up", "-d"), calls)
+        self.assertLess(calls.index(("compose", "stop")), calls.index(("compose", "pull")))
+
+    def test_the_right_subnet_and_other_networks_stay(self):
+        seen = []
+
+        def docker(argv, **kwargs):
+            del kwargs
+            seen.append(tuple(argv))
+            if tuple(argv[:3]) == ("docker", "network", "inspect"):
+                payload = [{"Name": argv[-1], "IPAM": {"Config": [{"Subnet": "172.30.81.0/24"}]}}]
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        self._update(docker)
+        self.assertEqual(
+            [row for row in seen if row[:3] == ("docker", "network", "inspect")],
+            [("docker", "network", "inspect", "localdesk_ollama_net")],
+        )
+        self.assertEqual([row for row in seen if row[:3] == ("docker", "network", "rm")], [])

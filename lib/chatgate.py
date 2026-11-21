@@ -180,15 +180,15 @@ def _lock_key(email: str, client: str) -> str:
     return f"{email.strip().lower()}|{client.strip() or 'unknown'}"
 
 
-def _gate_file_env() -> dict:
-    """Role lines for the chat gate. Read on each request so a swap applies without a restart."""
+def _gate_file_env() -> dict | None:
+    """Role lines for the chat gate. None when the file cannot be read."""
     path = os.environ.get("WINGMAN_GATE_ENV", "/opt/wingman/chat-gate.env")
-    found = {}
     try:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
     except OSError:
-        return {}
+        return None
+    found = {}
     for line in text.splitlines():
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -198,9 +198,21 @@ def _gate_file_env() -> dict:
 
 
 def _gate_role_env() -> dict:
-    """The env file wins for role keys. Anything it does not set stays on the process environment."""
-    merged = dict(os.environ)
-    for key, value in _gate_file_env().items():
+    """Role and alias keys come from the env file when it can be read.
+
+    A cleared role is absent from that file. It must not come back from the
+    environment this process was started with. A missing file still uses that
+    environment.
+    """
+    file_env = _gate_file_env()
+    if file_env is None:
+        return dict(os.environ)
+    merged = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("WINGMAN_ROLE_") and not key.startswith("WINGMAN_ALIAS_")
+    }
+    for key, value in file_env.items():
         if key.startswith("WINGMAN_ROLE_") or key.startswith("WINGMAN_ALIAS_"):
             merged[key] = value
     return merged

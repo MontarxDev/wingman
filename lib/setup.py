@@ -1575,6 +1575,68 @@ def _compose_project_rows(text: str) -> list:
     return list(parsed)
 
 
+OLLAMA_NET_SUBNET = "172.30.81.0/24"
+
+
+def compose_project_name() -> str:
+    """The compose project. Existing volumes stay on this name."""
+    for line in COMPOSE.read_text().splitlines():
+        if line.startswith("name:"):
+            return line.split(":", 1)[1].strip()
+    return "localdesk"
+
+
+def refresh_ollama_network(log=log_print, runner=None) -> bool:
+    """Drop ollama_net when an older install created it on another subnet.
+
+    Call this after the stack is stopped. Compose recreates the network on the
+    next start. A missing network and the pinned subnet are left alone. No
+    other network is removed.
+    """
+    name = f"{compose_project_name()}_ollama_net"
+
+    def run(argv):
+        if runner is not None:
+            return runner(argv)
+        return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+    try:
+        inspected = run(["docker", "network", "inspect", name])
+    except OSError as exc:
+        log(f"Could not inspect {name}: {exc}")
+        return False
+    if not _command_ok(inspected):
+        return False
+    text = inspected if isinstance(inspected, str) else str(getattr(inspected, "stdout", "") or "")
+    try:
+        payload = json.loads(text or "[]")
+    except json.JSONDecodeError:
+        log(f"Could not read {name}. It was left in place.")
+        return False
+    if isinstance(payload, list) and payload:
+        row = payload[0]
+    elif isinstance(payload, dict):
+        row = payload
+    else:
+        row = {}
+    configs = ((row or {}).get("IPAM") or {}).get("Config") or []
+    subnet = ""
+    if configs and isinstance(configs[0], dict):
+        subnet = str(configs[0].get("Subnet") or "")
+    if subnet == OLLAMA_NET_SUBNET:
+        return False
+    try:
+        removed = run(["docker", "network", "rm", name])
+    except OSError as exc:
+        log(f"Could not remove {name}: {exc}")
+        return False
+    if _command_ok(removed):
+        log(f"Removed {name} so it can be recreated on {OLLAMA_NET_SUBNET}.")
+        return True
+    log(f"{name} is on {subnet or 'an unknown subnet'} and could not be removed.")
+    return False
+
+
 def _command_ok(result) -> bool:
     """A string or a zero exit is success. A failed compose down is not."""
     if result is None or isinstance(result, str):
