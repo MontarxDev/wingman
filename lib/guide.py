@@ -1950,6 +1950,20 @@ MODEL_OPTIONS: tuple[Option, ...] = (
         ),
     ),
     _opt(
+        "granite3.1-moe:1b",
+        "Granite 3.1 MoE 1B",
+        (
+            "An IBM chat model small enough for a 2-core CPU.",
+            "Apache-2.0 weights, and the company is based in the United States.",
+            "It can be the main model when a larger file would be too slow.",
+        ),
+        (
+            "Weaker writing than an 8B model.",
+            "The library tag is the Q8_0 weights, about 1.3 GB.",
+            "A machine with more cores can hold a larger model.",
+        ),
+    ),
+    _opt(
         "granite3.3:2b",
         "Granite 3.3 2B",
         (

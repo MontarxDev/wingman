@@ -351,6 +351,16 @@ CATALOG: tuple[Candidate, ...] = (
         quality=4,
     ),
     _chat(
+        "granite3.1-moe:1b",
+        "granite3.1-moe",
+        1.3,
+        24,
+        8,
+        64,
+        ollama_gb=1.32,
+        quality=3,
+    ),
+    _chat(
         "granite3.3:2b",
         "granite3.3",
         2,
@@ -1142,7 +1152,8 @@ def _eval_engine(
         if not hardware.pool and candidate.params_b > _cpu_param_cap(hardware.cpu_cores) + 1e-9:
             cap = _cpu_param_cap(hardware.cpu_cores)
             reasons.append(
-                f"this CPU has {hardware.cpu_cores} cores; a {candidate.params_b:g}B model would be too slow, so the limit here is {cap:g}B"
+                f"this CPU has {hardware.cpu_cores} cores; a {candidate.params_b:g}B model would be too slow, "
+                f"so the limit here is {cap:g}B. Pick a smaller model, or allow more cores."
             )
     parallel = max(1, int(users)) if engine == "vllm" else 1
     budget = _budget(hardware, engine)
@@ -1315,6 +1326,12 @@ def rank(
             empty = "No vLLM model fits. " + (_vllm_gpu_ok(hardware)[1] or "The AWQ weights plus KV cache are larger than the GPU.")
         elif requested == "both":
             empty = "No model fits in both Ollama and vLLM on this computer. Pick one engine."
+        elif not hardware.pool and any("too slow" in (row.get("reason") or "") for row in rejected):
+            cap = _cpu_param_cap(hardware.cpu_cores)
+            empty = (
+                f"No catalog model fits this CPU. This computer has {hardware.cpu_cores} cores, "
+                f"so the limit is {cap:g}B. Pick a smaller model, or allow more cores."
+            )
         note = empty
     else:
         note = "Recommended for this computer: " + recommended["id"] + ". " + recommended["why"]
@@ -1373,6 +1390,52 @@ def tensor_split(tensor_parallel: int, gpu_count: int) -> int:
     return max(1, width)
 
 
+def _best_us_main(catalog, cap: float) -> Candidate | None:
+    """Largest US chat model that stays under a CPU parameter cap."""
+    best = None
+    for item in catalog:
+        if not us_company(item) or "main" not in item.roles or not item.tools or not item.instruct:
+            continue
+        if item.context < MIN_CONTEXT or not item.ollama_tag or item.params_b > cap + 1e-9:
+            continue
+        if best is None or item.params_b > best.params_b:
+            best = item
+    return best
+
+
+def _fit_small_us_cpu_roles(roles: dict, hardware: Hardware, catalog) -> dict:
+    """On a 2-core US-only CPU, keep main and fast inside the speed gate."""
+    cap = _cpu_param_cap(hardware.cpu_cores)
+    small = _best_us_main(catalog, cap)
+    updated = {str(key): str(value) for key, value in roles.items()}
+    for role, model_id in list(updated.items()):
+        item = find_candidate(model_id, catalog)
+        if item is not None and us_company(item):
+            continue
+        fallback = find_candidate(FINANCE_ROLES.get(role, ""), catalog)
+        if fallback is not None and us_company(fallback):
+            updated[role] = fallback.id
+        elif small is not None:
+            updated[role] = small.id
+    for role in ("main", "fast"):
+        item = find_candidate(updated.get(role, ""), catalog)
+        too_big = item is None or item.params_b > cap + 1e-9
+        wrong_role = role == "main" and (item is None or "main" not in item.roles)
+        if (too_big or wrong_role) and small is not None:
+            updated[role] = small.id
+    return updated
+
+
+def _cpu_default_ok(item: Candidate | None, hardware: Hardware, us_only: bool) -> bool:
+    if item is None or item.non_commercial:
+        return False
+    if us_only and not us_company(item):
+        return False
+    if not hardware.gpus and item.params_b > _cpu_param_cap(hardware.cpu_cores) + 1e-9:
+        return False
+    return True
+
+
 def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
     """Resolve the chat model, engine, and side models for one install."""
     users = max(1, int(answers.get("concurrent_users") or 4))
@@ -1413,9 +1476,26 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
                     f"{requested} is not in the capability catalog, so tool calling cannot be confirmed. "
                     f"Run: sudo wingman models install {requested}"
                 )
-            if reasons and not allow_unfit:
+            foreign = us_only and found is not None and not us_company(found)
+            speed_bound = (
+                not hardware.pool
+                and hardware.cpu_cores <= 2
+                and any("too slow" in reason for reason in reasons)
+            )
+            if (foreign or speed_bound) and report.get("recommended"):
+                chosen = report["recommended"]
+                warning = (
+                    f"{requested} does not fit this CPU. "
+                    + " ".join(dict.fromkeys(reasons))
+                    + f" Using {chosen['id']}."
+                ).strip()
+            elif reasons and not allow_unfit:
                 raise ValueError(f"{requested} does not fit. " + "; ".join(dict.fromkeys(reasons)))
-            if found is None:
+            elif foreign and not allow_unfit:
+                raise ValueError(
+                    f"{requested} is not a US-maker model. Pick a smaller model, or allow more cores."
+                )
+            elif found is None:
                 warning = (
                     f"{requested} is not in the capability catalog. "
                     "The self-test will warn if tool calling, JSON, document generation, or a cited answer fails."
@@ -1429,7 +1509,7 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
                     "tensor_parallel": len(hardware.pool) or 1,
                     "why": warning,
                 }
-            else:
+            elif found is not None:
                 warning = f"{requested} is outside the fit estimate. " + "; ".join(dict.fromkeys(reasons))
                 chosen = {
                     "id": found.id,
@@ -1492,6 +1572,12 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
     if answers.get("role_map"):
         roles.update({str(key): str(value) for key, value in answers["role_map"].items() if value})
     roles.setdefault("task", "qwen2.5:0.5b")
+    if us_only and not hardware.pool and hardware.cpu_cores <= 2:
+        roles = _fit_small_us_cpu_roles(roles, hardware, catalog)
+        if roles.get("main"):
+            plan["model"] = roles["main"]
+            plan["default_model"] = roles["main"]
+            plan["ollama_model"] = roles["main"]
     residents = [("main", float(chosen.get("weight_gb") or resident_memory(str(plan["model"]))))]
     for role in ("embed", "rerank", "task"):
         chosen_id = embed if role == "embed" else reranker if role == "rerank" else roles["task"]
@@ -1943,8 +2029,8 @@ def engine_status_lines(env: dict) -> list[str]:
 
 CURATED = {
     "small-laptop": ("qwen2.5:0.5b", "qwen2.5:1.5b"),
-    "cpu": ("llama3.2:3b", "qwen2.5:7b"),
-    "amd": ("llama3.2:3b", "qwen2.5:7b"),
+    "cpu": ("llama3.2:3b", "qwen2.5:7b", "granite3.1-moe:1b"),
+    "amd": ("llama3.2:3b", "qwen2.5:7b", "granite3.1-moe:1b"),
     "nvidia-small": ("qwen2.5:7b", "qwen2.5:14b"),
     "nvidia": ("qwen2.5:14b", "qwen2.5:32b"),
 }
@@ -1999,22 +2085,22 @@ def machine_profile(hardware: Hardware, *, lspci: str = "", chassis: str = "") -
     }
 
 
-def suggest_defaults(hardware: Hardware, profile: dict | None = None) -> dict:
+def suggest_defaults(hardware: Hardware, profile: dict | None = None, *, us_only: bool = False) -> dict:
     profile = profile or machine_profile(hardware)
     tier = profile["tier"]
     engine = "vllm" if tier == "nvidia" else "ollama"
-    report = rank(hardware, users=1 if tier == "small-laptop" else 4, engine=engine)
+    report = rank(hardware, users=1 if tier == "small-laptop" else 4, engine=engine, us_only=us_only)
     recommended = report.get("recommended") or {}
     model = recommended.get("id") or ""
     picked = find_candidate(model) if model else None
-    if picked is None or picked.non_commercial:
+    if not _cpu_default_ok(picked, hardware, us_only):
         model = ""
         for model_id in CURATED.get(tier, CURATED["cpu"]):
             item = find_candidate(model_id)
-            if item is not None and not item.non_commercial:
+            if _cpu_default_ok(item, hardware, us_only):
                 model = model_id
                 break
-        model = model or "qwen2.5:1.5b"
+        model = model or ("granite3.1-moe:1b" if us_only else "qwen2.5:1.5b")
     if report.get("engine") in {"ollama", "vllm", "both"}:
         engine = report["engine"]
     if tier in {"cpu", "amd", "small-laptop"}:

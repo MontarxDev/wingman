@@ -114,6 +114,63 @@ class RankTests(unittest.TestCase):
         self.assertEqual(plan["engine"], "ollama")
         self.assertIn("vLLM", plan["model_warning"])
 
+    def test_two_core_us_only_cpu_picks_a_small_us_main_and_fast(self):
+        from lib.models import role_preset, us_company
+
+        machine = hw(16, 2, 80, ())
+        report = rank(machine, users=1, engine="ollama", us_only=True)
+        chosen = report["recommended"]
+        self.assertIsNotNone(chosen)
+        self.assertLessEqual(chosen["params_b"], 1.5)
+        picked = find_candidate(chosen["id"])
+        self.assertTrue(us_company(picked))
+        self.assertIn("main", picked.roles)
+        wider = rank(hw(32, 8, 200, ()), users=1, engine="ollama", us_only=True)
+        self.assertGreater(wider["recommended"]["params_b"], 1.5)
+
+        plan = plan_install(machine, {"engine": "ollama", "concurrent_users": 1, "us_only": True})
+        main = find_candidate(plan["role_map"]["main"])
+        fast = find_candidate(plan["role_map"]["fast"])
+        self.assertLessEqual(main.params_b, 1.5)
+        self.assertLessEqual(fast.params_b, 1.5)
+        self.assertIn("main", main.roles)
+        self.assertTrue({"fast", "main"} & set(fast.roles))
+        self.assertTrue(us_company(main))
+        self.assertTrue(us_company(fast))
+
+        for name in ("finance", "schools"):
+            preset = role_preset(name)
+            fitted = plan_install(
+                machine,
+                {
+                    "engine": "ollama",
+                    "concurrent_users": 1,
+                    "us_only": True,
+                    "role_map": dict(preset["roles"]),
+                    "model": preset["roles"]["main"],
+                },
+            )
+            for role, model_id in fitted["role_map"].items():
+                item = find_candidate(model_id)
+                self.assertIsNotNone(item, (name, role, model_id))
+                self.assertTrue(us_company(item), (name, role, model_id))
+            self.assertLessEqual(find_candidate(fitted["role_map"]["main"]).params_b, 1.5)
+            self.assertLessEqual(find_candidate(fitted["role_map"]["fast"]).params_b, 1.5)
+
+        only = replace(
+            find_candidate("llama3.2:3b"),
+            id="example-wide:3b",
+            ollama_tag="example-wide:3b",
+            family="example-wide",
+        )
+        with self.assertRaises(ValueError) as caught:
+            plan_install(
+                machine,
+                {"model": "example-wide:3b", "engine": "ollama", "us_only": True, "concurrent_users": 1},
+                catalog=(only,),
+            )
+        self.assertIn("Pick a smaller model, or allow more cores.", str(caught.exception))
+
     def test_old_compute_capability_cannot_use_vllm(self):
         report = rank(hw(64, 8, 400, (gpu(24, 6.1, "P100"),)), users=4)
         self.assertEqual(report["recommended"]["id"], "gpt-oss:20b")

@@ -83,6 +83,10 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
     "gemma2:2b": (
         ("ollama-model", "7462734796d67c40ecec2ca98eddf970e171dbb6b370e43fd633ee75b69abe1b"),
     ),
+    "granite3.1-moe:1b": (
+        # library tag granite3.1-moe:1b, registry.ollama.ai, 2026-11-21. The tag is Q8_0.
+        ("ollama-model", "cd60b3e8bb445d4c05e0b0b99b1bb41e8bb77211b161e783c71931168131df80"),
+    ),
     "granite3.3:2b": (
         ("ollama-model", "ac71e9e32c0bea919b409c5918f69ca74339854b0319c5065e4e9fb6d95c4852"),
     ),
@@ -217,6 +221,13 @@ MODEL_META: dict[str, dict] = {
         "roles": ("fast", "task", "help"),
         "min_memory_gb": 1.52,
         "revision": "",
+    },
+    "granite3.1-moe:1b": {
+        "maker": "IBM",
+        "hq_country": "US",
+        "licence": "Apache-2.0",
+        "roles": ("main", "fast"),
+        "min_memory_gb": 1.32,
     },
     "granite3.3:2b": {
         "maker": "IBM",
