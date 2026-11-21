@@ -226,9 +226,10 @@ def catalog() -> int:
     import urllib.request
 
     from lib.catalog_feed import CatalogError, ingest_feed, pinned_catalog_key
-    from lib.network import downloads_open, effective_mode, load_state
+    from lib.network import downloads_open, effective_mode, load_state, reconcile
 
     root = _state_root()
+    reconcile(root, audit_root=root / "audit")
     mode = effective_mode(load_state(root))
     if not downloads_open(mode):
         print("Catalog refresh is off while the server is air-gapped.")
@@ -272,9 +273,10 @@ def catalog() -> int:
 def model_update() -> int:
     """Check for pinned updates while the server is online. Downloads stay on the admin action."""
     from lib.catalog_feed import update_flags
-    from lib.network import downloads_open, effective_mode, load_state
+    from lib.network import downloads_open, effective_mode, load_state, reconcile
 
     root = _state_root()
+    reconcile(root, audit_root=root / "audit")
     mode = effective_mode(load_state(root))
     if not downloads_open(mode):
         print("Model update checks are off while the server is air-gapped.")
@@ -304,6 +306,22 @@ def network_boot() -> int:
     return 0
 
 
+def network_apply() -> int:
+    """Load the saved rules after Docker creates DOCKER-USER. A restart of Docker runs this again."""
+    from lib.network import NetworkError, apply_saved_rules
+    from lib.security.auditlog import append_event
+
+    root = _state_root()
+    try:
+        apply_saved_rules(root)
+    except NetworkError as exc:
+        append_event(root / "audit", "network.apply_failed", {"actor": "wingman", "reason": str(exc)})
+        print(str(exc))
+        return 0
+    print("Network rules applied.")
+    return 0
+
+
 def network_revert() -> int:
     from lib.network import revert_window
 
@@ -324,6 +342,7 @@ JOBS = {
     "catalog": catalog,
     "model-update": model_update,
     "network-boot": network_boot,
+    "network-apply": network_apply,
     "network-revert": network_revert,
 }
 

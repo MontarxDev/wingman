@@ -97,7 +97,11 @@ def _airgap_mode() -> bool:
     try:
         from lib.network import effective_mode, load_state
 
-        return effective_mode(load_state(root)) == "airgap"
+        state = load_state(root)
+        # Setup records the mode before the image pull and sets applied to false.
+        if state.get("applied") is False:
+            return False
+        return effective_mode(state) == "airgap"
     except Exception:
         return True
 

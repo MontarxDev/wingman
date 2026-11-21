@@ -35,6 +35,7 @@ units=(
   wingman-catalog.timer
   wingman-model-update.timer
   wingman-network-boot.service
+  wingman-network-apply.service
   wingman-network-window.service
   wingman-network-window.timer
   localdesk-job@.service

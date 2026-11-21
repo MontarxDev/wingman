@@ -650,6 +650,7 @@ def _download_pieces(env: dict, *, gpu: bool) -> tuple[list[tuple[str, float | N
     """
     from lib.models import find_candidate, install_ollama_pulls
 
+    _refuse_install_download()
     parts: list[tuple[str, float | None]] = [("base container images", float(_IMAGE_GB["base"]))]
     e2e = env.get("WINGMAN_E2E") == "1"
     if env.get("CONTENT_EXTRACTION_ENGINE") == "docling" and not e2e:
@@ -1274,6 +1275,9 @@ def _apply(raw: dict, log=log_print) -> dict:
     log("Restricting models to the selected groups.")
     _run(["python3", str(ROOT / "scripts" / "apply_access.py")], log, env={**os.environ, "WINGMAN_ENV": str(env_path), "WINGMAN_WEBUI": "http://127.0.0.1"})
     _close_setup_port()
+    from lib.network import enforce_installed_mode
+
+    enforce_installed_mode(STATE)
     if hasattr(log, "begin"):
         log.begin("ready")
     address = lan_ip()
@@ -1686,6 +1690,22 @@ def _preseed_reranker(env: dict, log) -> None:
     preseed_granite_cache(cache, fetch, env)
 
 
+def _refuse_install_download() -> None:
+    """Stop an install pull while air-gap is already enforced, and audit it.
+
+    Setup records the mode with applied set to false before these pulls, so
+    the first install is allowed. A later pull, after the mode is on, is not.
+    """
+    from lib.network import download_refusal
+    from lib.security.auditlog import append_event
+
+    reason = download_refusal(STATE)
+    if not reason:
+        return
+    append_event(STATE / "audit", "model.download.refused", {"actor": "installer", "reason": reason})
+    raise RuntimeError(reason)
+
+
 def download_installed_models(env: dict, log, *, compose=None, verify=None) -> list[str]:
     """Pull and hash-check every chat role except the embedding model.
 
@@ -1693,6 +1713,8 @@ def download_installed_models(env: dict, log, *, compose=None, verify=None) -> l
     afterwards. A reranker with no Ollama tag is left for its own snapshot.
     """
     from lib.models import OriginError, find_candidate, install_ollama_pulls
+
+    _refuse_install_download()
 
     embed_pull = str(env.get("WINGMAN_EMBED_MODEL") or "")
     embed_item = find_candidate(embed_pull)

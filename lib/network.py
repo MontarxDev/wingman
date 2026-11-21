@@ -4,9 +4,17 @@ Outbound traffic is never opened to the whole internet. Container HTTP and
 HTTPS stay on the egress proxy and its name allowlist. The host allows the
 package mirrors, the catalog, and ClamAV through the wingman-allow ipset, and
 the model hub only for the wingman-download user through the wingman-hub
-ipset. Air-gap drops container traffic on docker0, br-+, and the container
-subnet, and drops the host's own new outbound traffic. A timed window fails
-closed: a transient timer reverts it, and a new boot starts air-gapped.
+ipset. The egress proxy runs as that user, because an Ollama pull leaves the
+host through the proxy.
+
+Traffic that stays on one bridge is returned, and the host may reach a
+container on docker0 or br-+. Other container traffic to the internet is
+dropped. IPv6 has no allowlist: ip6tables drops it, with the same bridge and
+host-to-container exceptions. The allow and hub sets are IPv4.
+
+A timed window fails closed: a transient timer reverts it, and a new boot
+starts air-gapped. Addresses are resolved again when the catalog timer
+reconciles, because CDN addresses change.
 
 Internal allow entries are one host each, an IPv4 address or /32, or an IPv6
 address or /128. A wider prefix, including 0.0.0.0/0, is refused on purpose.
@@ -18,6 +26,7 @@ import ipaddress
 import json
 import os
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -225,7 +234,10 @@ def offline_flags(mode: str) -> dict[str, str]:
 
 
 def catalog_host(url: str) -> str:
-    """One hostname. A catalog URL that carries extra iptables text is refused."""
+    """One hostname. A catalog URL that carries extra iptables text is refused.
+
+    An explicit port is accepted only when it is 443.
+    """
     text = (url or "").strip()
     if not text:
         return ""
@@ -233,7 +245,10 @@ def catalog_host(url: str) -> str:
     host = (parsed.hostname or "").lower()
     if parsed.scheme not in {"https", "http"} or not _HOST_RE.fullmatch(host):
         raise NetworkError("The catalog address is not a single hostname.")
-    if host != (parsed.netloc or "").lower():
+    if parsed.username or parsed.password or parsed.port not in (None, 443):
+        raise NetworkError("The catalog address is not a single hostname.")
+    netloc = (parsed.netloc or "").lower()
+    if netloc not in {host, f"{host}:443"}:
         raise NetworkError("The catalog address is not a single hostname.")
     return host
 
@@ -281,10 +296,10 @@ def load_internal(root: Path) -> dict[str, list[str]]:
 
 
 def chain_jumps() -> list[str]:
-    """Appended, so they sit after the egress jump. One jump each, checked before adding."""
+    """Inserted at position 1. An appended jump is dead after ufw's OUTPUT ACCEPT or Docker's trailing RETURN."""
     return [
-        "-A DOCKER-USER -j WINGMAN-NETMODE",
-        "-A OUTPUT -j WINGMAN-OUT",
+        "iptables -C OUTPUT -j WINGMAN-OUT || iptables -I OUTPUT 1 -j WINGMAN-OUT",
+        "iptables -C DOCKER-USER -j WINGMAN-NETMODE || iptables -I DOCKER-USER 1 -j WINGMAN-NETMODE",
     ]
 
 
@@ -293,12 +308,13 @@ def render_rules(
     *,
     internal: dict[str, list[str]] | None = None,
     catalog: str = "",
+    resolvers: list[str] | None = None,
 ) -> list[str]:
     """Rules for WINGMAN-NETMODE and WINGMAN-OUT. The egress chain is not touched."""
     opening = mode in {"online", "window"}
     targets = internal or {key: [] for key in _INTERNAL_PORTS}
-    host = catalog_host(catalog) if catalog else ""
-    del host
+    if catalog:
+        catalog_host(catalog)
     rules = [
         ":WINGMAN-NETMODE - [0:0]",
         ":WINGMAN-OUT - [0:0]",
@@ -320,15 +336,70 @@ def render_rules(
                 )
                 rules.append(f"-A WINGMAN-OUT -d {shown} -p {proto} --dport {port} -j ACCEPT")
     if opening:
+        for address in resolver_addresses() if resolvers is None else resolvers:
+            shown = _one_host(address)
+            rules.append(f"-A WINGMAN-OUT -d {shown} -p udp --dport 53 -j ACCEPT")
+            rules.append(f"-A WINGMAN-OUT -d {shown} -p tcp --dport 53 -j ACCEPT")
         rules.append(f"-A WINGMAN-OUT -m set --match-set {ALLOW_SET} dst -j ACCEPT")
         rules.append(
             f"-A WINGMAN-OUT -m owner --uid-owner {DOWNLOAD_USER} -m set --match-set {HUB_SET} dst -j ACCEPT"
         )
+    # Same-bridge traffic is allowed in every mode. The subnet drop is only
+    # for packets that leave the container network.
+    rules.append("-A WINGMAN-NETMODE -i br-+ -o br-+ -j RETURN")
+    rules.append("-A WINGMAN-NETMODE -i docker0 -o docker0 -j RETURN")
     rules.append("-A WINGMAN-NETMODE -i docker0 -j DROP")
     rules.append("-A WINGMAN-NETMODE -i br-+ -j DROP")
-    rules.append(f"-A WINGMAN-NETMODE -s {CONTAINER_SUBNET} -j DROP")
+    rules.append(f"-A WINGMAN-NETMODE -s {CONTAINER_SUBNET} ! -d {CONTAINER_SUBNET} -j DROP")
+    # docker-proxy publishes container ports on 127.0.0.1. The host has to
+    # reach those before the final drop.
+    rules.append("-A WINGMAN-OUT -o docker0 -j ACCEPT")
+    rules.append("-A WINGMAN-OUT -o br-+ -j ACCEPT")
     rules.append("-A WINGMAN-OUT -j DROP")
     return rules
+
+
+def render_ip6_rules() -> list[str]:
+    """Drop IPv6. There is no IPv6 allowlist. Same-bridge and host-to-container stay open."""
+    return [
+        ":WINGMAN-NETMODE - [0:0]",
+        ":WINGMAN-OUT - [0:0]",
+        "-F WINGMAN-NETMODE",
+        "-F WINGMAN-OUT",
+        "-A WINGMAN-NETMODE -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN",
+        "-A WINGMAN-NETMODE -i br-+ -o br-+ -j RETURN",
+        "-A WINGMAN-NETMODE -i docker0 -o docker0 -j RETURN",
+        "-A WINGMAN-NETMODE -i docker0 -j DROP",
+        "-A WINGMAN-NETMODE -i br-+ -j DROP",
+        "-A WINGMAN-OUT -o lo -j ACCEPT",
+        "-A WINGMAN-OUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+        "-A WINGMAN-OUT -o docker0 -j ACCEPT",
+        "-A WINGMAN-OUT -o br-+ -j ACCEPT",
+        "-A WINGMAN-OUT -j DROP",
+    ]
+
+
+def resolver_addresses(path: Path | None = None) -> list[str]:
+    """Nameserver addresses from systemd-resolved, one host each."""
+    source = Path("/run/systemd/resolve/resolv.conf") if path is None else Path(path)
+    found: list[str] = []
+    if not source.is_file():
+        return found
+    try:
+        lines = source.read_text().splitlines()
+    except OSError:
+        return found
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2 or parts[0] != "nameserver":
+            continue
+        try:
+            shown = str(ipaddress.ip_address(parts[1]))
+        except ValueError:
+            continue
+        if shown not in found:
+            found.append(shown)
+    return found
 
 
 def render_restore(rules: list[str]) -> str:
@@ -346,22 +417,74 @@ def allow_names(mode: str, catalog: str = "") -> list[str]:
     return names
 
 
-def render_ipset(mode: str, catalog: str = "") -> str:
-    """The sets the host rules match. Air-gap flushes both sets and adds nothing."""
-    del mode, catalog
+def resolve_host_addresses(names: list[str], *, lookup=None) -> list[str]:
+    """IPv4 addresses for the ipsets. IPv6 is dropped by ip6tables, not listed here."""
+    import socket
+
+    resolve = lookup or socket.getaddrinfo
+    found: list[str] = []
+    seen: set[str] = set()
+    previous = socket.getdefaulttimeout()
+    socket.setdefaulttimeout(0.4)
+    try:
+        return _collect_addresses(names, resolve, found, seen)
+    finally:
+        socket.setdefaulttimeout(previous)
+
+
+def _collect_addresses(names: list[str], resolve, found: list[str], seen: set[str]) -> list[str]:
+    for name in names:
+        if not name:
+            continue
+        try:
+            infos = resolve(name, None)
+        except OSError:
+            continue
+        for info in infos:
+            raw = str(info[4][0]).split("%", 1)[0]
+            try:
+                address = ipaddress.ip_address(raw)
+            except ValueError:
+                continue
+            if address.version != 4:
+                continue
+            text = str(address)
+            if text not in seen:
+                seen.add(text)
+                found.append(text)
+    return found
+
+
+def render_ipset(mode: str, catalog: str = "", *, lookup=None) -> str:
+    """Both sets always exist. Online and a window add the resolved addresses."""
     lines = [
         f"create {ALLOW_SET} hash:ip family inet -exist",
         f"flush {ALLOW_SET}",
         f"create {HUB_SET} hash:ip family inet -exist",
         f"flush {HUB_SET}",
     ]
+    if mode in {"online", "window"}:
+        for address in resolve_host_addresses(allow_names(mode, catalog), lookup=lookup):
+            lines.append(f"add {ALLOW_SET} {address} -exist")
+        for address in resolve_host_addresses(list(MODEL_HUB_HOSTS), lookup=lookup):
+            lines.append(f"add {HUB_SET} {address} -exist")
     return "\n".join(lines) + "\n"
 
 
 def _accept_is_scoped(line: str) -> bool:
     if "-j ACCEPT" not in line and "-j RETURN" not in line:
         return True
-    markers = ("-d ", "--ctstate", "-o lo", "--match-set", "-i docker0", "-i br-+", "-s ")
+    markers = (
+        "-d ",
+        "--ctstate",
+        "-o lo",
+        "-o docker0",
+        "-o br-+",
+        "--match-set",
+        "-i docker0",
+        "-i br-+",
+        "-s ",
+    )
     return any(marker in line for marker in markers)
 
 
@@ -374,7 +497,7 @@ def rules_block_outbound(rules: list[str]) -> bool:
         return False
     if "-i docker0 -j DROP" not in text or "-i br-+ -j DROP" not in text:
         return False
-    if f"-s {CONTAINER_SUBNET} -j DROP" not in text:
+    if f"-s {CONTAINER_SUBNET} ! -d {CONTAINER_SUBNET} -j DROP" not in text:
         return False
     if "0.0.0.0/0" in text or "WINGMAN-EGRESS" in text:
         return False
@@ -400,26 +523,58 @@ def _invoke(argv: list[str], text: str, runner) -> int:
     return int(completed.returncode)
 
 
-def apply_network_rules(rules: list[str], *, runner=None, ipset_text: str = "") -> None:
-    """Load the two chains with iptables-restore --noflush. A second call does not duplicate jumps."""
-    if runner is None and not _privileged():
+def _ensure_chain(tool: str, chain: str, runner) -> None:
+    """Create DOCKER-USER when this boot has not started Docker yet. Docker keeps a chain that already exists."""
+    if _invoke([tool, "-n", "-L", chain], "", runner) == 0:
         return
+    if _invoke([tool, "-N", chain], "", runner) != 0:
+        raise NetworkError("The network rules could not be applied.")
+
+
+def _ensure_jump(tool: str, chain: str, target: str, runner) -> None:
+    """Position 1. A jump appended after an ACCEPT or RETURN never runs."""
+    if _invoke([tool, "-C", chain, "-j", target], "", runner) == 0:
+        return
+    if _invoke([tool, "-I", chain, "1", "-j", target], "", runner) != 0:
+        raise NetworkError("The network rules could not be applied.")
+
+
+def apply_network_rules(rules: list[str], *, runner=None, ipset_text: str = "") -> None:
+    """Load ipsets first, then the chains. The OUTPUT jump is installed before DOCKER-USER."""
+    if runner is None and not _privileged():
+        print(
+            "Network rules were not applied: this process is not root and no runner was given.",
+            file=sys.stderr,
+        )
+        return
+    if not ipset_text:
+        raise NetworkError("The network rules could not be applied.")
+    if _invoke(["ipset", "restore"], ipset_text, runner) != 0:
+        raise NetworkError("The network rules could not be applied.")
     if _invoke(["iptables-restore", "--noflush"], render_restore(rules), runner) != 0:
         raise NetworkError("The network rules could not be applied.")
-    for chain, target in (("DOCKER-USER", "WINGMAN-NETMODE"), ("OUTPUT", "WINGMAN-OUT")):
-        if _invoke(["iptables", "-C", chain, "-j", target], "", runner) == 0:
-            continue
-        if _invoke(["iptables", "-A", chain, "-j", target], "", runner) != 0:
-            raise NetworkError("The network rules could not be applied.")
-    if ipset_text and _invoke(["ipset", "restore"], ipset_text, runner) != 0:
+    _ensure_jump("iptables", "OUTPUT", "WINGMAN-OUT", runner)
+    _ensure_chain("iptables", "DOCKER-USER", runner)
+    _ensure_jump("iptables", "DOCKER-USER", "WINGMAN-NETMODE", runner)
+    ip6 = _invoke(["ip6tables-restore", "--noflush"], render_restore(render_ip6_rules()), runner)
+    if ip6 == 127:
+        print("ip6tables is not installed, so IPv6 was not dropped.", file=sys.stderr)
+        return
+    if ip6 != 0:
         raise NetworkError("The network rules could not be applied.")
+    _ensure_jump("ip6tables", "OUTPUT", "WINGMAN-OUT", runner)
+    _ensure_chain("ip6tables", "DOCKER-USER", runner)
+    _ensure_jump("ip6tables", "DOCKER-USER", "WINGMAN-NETMODE", runner)
 
 
 def download_refusal(root: Path) -> str:
     """Why a model pull is closed, or an empty string when it may proceed.
 
-    A server with no mode file is not enforcing a mode yet. Once the mode file
-    exists, the pull also has to see WINGMAN_OLLAMA_PULL=1.
+    A server with no mode file is not enforcing a mode yet, so a pull is
+    allowed. Setup writes the mode before it can download images and sets
+    applied to false. The rules are loaded only after the models are verified,
+    and until then a pull is still allowed. Once the mode is applied, the pull
+    also has to see WINGMAN_OLLAMA_PULL=1.
     """
     root = Path(root)
     flag = None
@@ -429,7 +584,10 @@ def download_refusal(root: Path) -> str:
             if line.startswith("WINGMAN_OLLAMA_PULL="):
                 flag = line.split("=", 1)[1].strip().strip('"')
     if (root / "network-mode.json").is_file():
-        if not downloads_open(effective_mode(load_state(root))):
+        state = load_state(root)
+        if state.get("applied") is False:
+            return ""
+        if not downloads_open(effective_mode(state)):
             return "Model downloads are off while the server is air-gapped."
         if flag != "1":
             return "Model downloads are off. WINGMAN_OLLAMA_PULL is not 1."
@@ -486,6 +644,12 @@ def _live_pending(pending, now: datetime | None = None):
 
 
 def _traffic_path(root: Path) -> Path:
+    """Counters are not stored under /etc/wingman. That tree is read-only for the proxy."""
+    override = os.environ.get("WINGMAN_TRAFFIC_PATH")
+    if override:
+        return Path(override)
+    if Path(root) == Path("/etc/wingman"):
+        return Path("/var/lib/wingman/network-traffic.json")
     return Path(root) / "network-traffic.json"
 
 
@@ -629,6 +793,7 @@ def _apply(
     state["kind"] = kind
     state["boot_id"] = boot_id or read_boot_id()
     state["pending"] = None
+    state["applied"] = True
     if mode == "window":
         span = hours if hours is not None else DEFAULT_HOURS
         state["hours"] = span
@@ -654,6 +819,10 @@ def _apply(
     try:
         if runner is not None or _privileged():
             apply_network_rules(rules, runner=runner, ipset_text=ipset_text)
+        if mode == "window":
+            _arm_window(root, int(state["hours"]), runner)
+        elif runner is not None or _privileged():
+            _stop_window_timer(runner)
     except NetworkError as exc:
         _audit(
             audit_root,
@@ -678,20 +847,18 @@ def _apply(
                 runner=runner,
                 _fallback=True,
             )
+        state["mode"] = "airgap"
+        state["alert"] = "network-apply-failed"
+        state["hours"] = 0
+        state["until"] = ""
+        state["window_opened"] = ""
+        _write_state(root, state)
+        raise NetworkError("The network rules could not be applied.") from exc
     _write_state(root, state)
     _write_text(Path(root) / "network-rules.v4", render_restore(rules))
     _write_text(Path(root) / "network-ipset.txt", ipset_text)
     _write_text(Path(root) / "network-allow-names.txt", "\n".join(allow_names(mode, catalog)) + "\n")
     _sync_runtime_env(root, mode)
-    if mode == "window":
-        units = Path(root) / "systemd"
-        units.mkdir(parents=True, exist_ok=True)
-        (units / "wingman-network-window.timer").write_text(window_timer(state["hours"]))
-        (units / "wingman-network-window.service").write_text(window_service())
-        argv = window_arm_argv(state["hours"])
-        _write_text(Path(root) / "network-window.argv", " ".join(argv) + "\n")
-        if runner is not None or _privileged():
-            _invoke(argv, "", runner)
     event = {
         "window.start": "network.window.start",
         "window.extend": "network.window.extend",
@@ -882,47 +1049,128 @@ def fail_closed_on_boot(root: Path, *, boot_id: str, now: datetime | None = None
 
 def reconcile(root: Path, *, now: datetime | None = None, boot_id: str = "", audit_root: Path | None = None) -> dict:
     state = load_state(root)
-    if state.get("mode") != "window":
-        return _view(state, now=now, boot_id=boot_id, root=root)
-    if effective_mode(state, now=now, boot_id=boot_id) == "airgap":
+    if state.get("mode") == "window" and effective_mode(state, now=now, boot_id=boot_id) == "airgap":
         return revert_window(root, now=now, boot_id=boot_id, audit_root=audit_root)
-    return _view(state, now=now, boot_id=boot_id, root=root)
+    # CDN addresses change. Resolve them again while the mode is still open.
+    mode = effective_mode(state, now=now, boot_id=boot_id)
+    if mode in {"online", "window"} and state.get("applied") is not False:
+        try:
+            apply_saved_rules(root)
+        except NetworkError:
+            pass
+    return _view(load_state(root), now=now, boot_id=boot_id, root=root)
 
 
-def apply_saved_rules(root: Path, *, runner=None) -> None:
-    """Apply the mode that is in effect now. Boot calls this after the window check."""
-    state = load_state(root)
-    mode = effective_mode(state)
+def _catalog_from_env(root: Path) -> str:
     catalog = ""
     env_path = Path(root) / "env"
     if env_path.is_file():
         for line in env_path.read_text().splitlines():
             if line.startswith("WINGMAN_CATALOG_URL="):
                 catalog = line.split("=", 1)[1].strip().strip('"')
-    rules = render_rules(mode, internal=load_internal(root), catalog=catalog)
-    apply_network_rules(rules, runner=runner, ipset_text=render_ipset(mode, catalog))
+    return catalog
+
+
+def apply_saved_rules(root: Path, *, runner=None) -> None:
+    """Apply the mode that is in effect now. A failed online apply loads the air-gap rules."""
+    state = load_state(root)
+    mode = effective_mode(state)
+    catalog = _catalog_from_env(root)
+    internal = load_internal(root)
+    rules = render_rules(mode, internal=internal, catalog=catalog)
+    try:
+        apply_network_rules(rules, runner=runner, ipset_text=render_ipset(mode, catalog))
+    except NetworkError:
+        if mode == "airgap":
+            raise
+        airgap_rules = render_rules("airgap", internal=internal, catalog=catalog)
+        apply_network_rules(airgap_rules, runner=runner, ipset_text=render_ipset("airgap", catalog))
+        failed = dict(state)
+        failed["mode"] = "airgap"
+        failed["alert"] = "network-apply-failed"
+        failed["applied"] = True
+        failed["hours"] = 0
+        failed["until"] = ""
+        failed["window_opened"] = ""
+        _write_state(root, failed)
+        _sync_runtime_env(root, "airgap")
+        raise NetworkError("The network rules could not be applied, so the server stayed air-gapped.")
 
 
 def seed_installed_mode(root: Path, mode: str, *, actor: str = "installer") -> dict:
+    """Record the mode. Setup loads the rules after the model pulls, not here."""
     chosen = mode_for_preset(mode)
     if chosen == "window":
         chosen = "airgap"
-    state = load_state(root)
     moment = _now()
+    state = dict(load_state(root))
+    state["mode"] = chosen
+    state["actor"] = actor
+    state["reason"] = "Preset default from setup."
+    state["at"] = _stamp(moment)
+    state["kind"] = "switch"
+    state["boot_id"] = read_boot_id()
+    state["applied"] = False
+    state["pending"] = None
+    state["hours"] = 0
+    state["until"] = ""
+    state["window_opened"] = ""
+    state["last_switch"] = {
+        "actor": actor,
+        "at": state["at"],
+        "reason": state["reason"],
+        "from": "airgap",
+        "to": chosen,
+        "kind": "switch",
+    }
+    _write_state(root, state)
+    return _view(state, now=moment, boot_id=state["boot_id"], root=root)
+
+
+def enforce_installed_mode(root: Path, *, runner=None) -> dict:
+    """Load the mode recorded by setup. This is the last setup step."""
+    state = load_state(root)
+    chosen = state.get("mode") if state.get("mode") in MODES else "airgap"
+    if chosen == "window":
+        chosen = "airgap"
     return _apply(
         root,
         state,
         mode=chosen,
-        actor=actor,
-        reason="Preset default from setup.",
+        actor=str(state.get("actor") or "installer"),
+        reason=str(state.get("reason") or "Preset default from setup."),
         kind="switch",
-        now=moment,
+        now=_now(),
         boot_id=read_boot_id(),
         hours=None,
-        audit_root=None,
-        catalog="",
+        audit_root=Path(root) / "audit",
+        catalog=_catalog_from_env(root),
         internal=load_internal(root),
+        runner=runner,
     )
+
+
+def _stop_window_timer(runner) -> None:
+    """Ignore the return code. The timer is absent on a boot that never opened a window."""
+    _invoke(
+        ["systemctl", "stop", "wingman-network-window.timer", "wingman-network-window.service"],
+        "",
+        runner,
+    )
+
+
+def _arm_window(root: Path, hours: int, runner) -> None:
+    units = Path(root) / "systemd"
+    units.mkdir(parents=True, exist_ok=True)
+    (units / "wingman-network-window.timer").write_text(window_timer(hours))
+    (units / "wingman-network-window.service").write_text(window_service())
+    argv = window_arm_argv(hours)
+    _write_text(Path(root) / "network-window.argv", " ".join(argv) + "\n")
+    if runner is None and not _privileged():
+        return
+    _stop_window_timer(runner)
+    if _invoke(argv, "", runner) != 0:
+        raise NetworkError("The online window timer could not be armed.")
 
 
 def record_transfer(root: Path, host: str, nbytes: int) -> None:

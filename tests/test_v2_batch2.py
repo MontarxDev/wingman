@@ -41,8 +41,10 @@ from lib.network import (
     allow_names,
     apply_network_rules,
     apply_saved_rules,
+    catalog_host,
     chain_jumps,
     download_refusal,
+    enforce_installed_mode,
     effective_mode,
     fail_closed_on_boot,
     load_internal,
@@ -51,7 +53,9 @@ from lib.network import (
     read_boot_id,
     reconcile,
     record_blocked,
+    render_ipset,
     render_rules,
+    seed_installed_mode,
     rules_block_outbound,
     status,
     status_text,
@@ -103,24 +107,56 @@ class NetworkRuleTests(unittest.TestCase):
         self.assertTrue(rules_block_outbound(airgap))
         self.assertIn(":WINGMAN-NETMODE - [0:0]", text)
         self.assertIn(":WINGMAN-OUT - [0:0]", text)
+        self.assertIn("-A WINGMAN-NETMODE -i br-+ -o br-+ -j RETURN", text)
+        self.assertIn("-A WINGMAN-NETMODE -i docker0 -o docker0 -j RETURN", text)
         self.assertIn("-A WINGMAN-NETMODE -i docker0 -j DROP", text)
         self.assertIn("-A WINGMAN-NETMODE -i br-+ -j DROP", text)
-        self.assertIn("-A WINGMAN-NETMODE -s 172.30.80.0/24 -j DROP", text)
+        self.assertIn("-A WINGMAN-NETMODE -s 172.30.80.0/24 ! -d 172.30.80.0/24 -j DROP", text)
+        self.assertIn("-A WINGMAN-OUT -o docker0 -j ACCEPT", text)
+        self.assertIn("-A WINGMAN-OUT -o br-+ -j ACCEPT", text)
         self.assertIn("-A WINGMAN-OUT -j DROP", text)
+        net = [line for line in airgap if line.startswith("-A WINGMAN-NETMODE")]
+        self.assertLess(
+            net.index("-A WINGMAN-NETMODE -i br-+ -o br-+ -j RETURN"),
+            net.index("-A WINGMAN-NETMODE -i docker0 -j DROP"),
+        )
+        out = [line for line in airgap if line.startswith("-A WINGMAN-OUT")]
+        self.assertLess(out.index("-A WINGMAN-OUT -o docker0 -j ACCEPT"), out.index("-A WINGMAN-OUT -j DROP"))
+        self.assertLess(out.index("-A WINGMAN-OUT -o br-+ -j ACCEPT"), out.index("-A WINGMAN-OUT -j DROP"))
         self.assertIn("-d 10.1.0.2 -p udp --dport 53 -j RETURN", text)
         self.assertNotIn("huggingface.co", text)
         self.assertNotIn("wingman-allow", text)
         self.assertNotIn("WINGMAN-EGRESS", text)
         self.assertNotIn("0.0.0.0/0", text)
-        self.assertEqual(chain_jumps(), ["-A DOCKER-USER -j WINGMAN-NETMODE", "-A OUTPUT -j WINGMAN-OUT"])
-        online = "\n".join(render_rules("online", internal=internal, catalog="https://catalog.example.invalid/catalog.json"))
+        self.assertEqual(
+            chain_jumps(),
+            [
+                "iptables -C OUTPUT -j WINGMAN-OUT || iptables -I OUTPUT 1 -j WINGMAN-OUT",
+                "iptables -C DOCKER-USER -j WINGMAN-NETMODE || iptables -I DOCKER-USER 1 -j WINGMAN-NETMODE",
+            ],
+        )
+        online_rules = render_rules(
+            "online",
+            internal=internal,
+            catalog="https://catalog.example.invalid:443/catalog.json",
+            resolvers=["10.1.0.53"],
+        )
+        online = "\n".join(online_rules)
+        self.assertEqual(catalog_host("https://catalog.example.invalid:443/catalog.json"), "catalog.example.invalid")
+        with self.assertRaises(NetworkError):
+            catalog_host("https://catalog.example.invalid:8443/catalog.json")
         self.assertIn("-A WINGMAN-OUT -m set --match-set wingman-allow dst -j ACCEPT", online)
         self.assertIn("-A WINGMAN-OUT -m owner --uid-owner wingman-download -m set --match-set wingman-hub dst -j ACCEPT", online)
         self.assertNotIn("--uid-owner 0", online)
         self.assertNotIn("huggingface.co", online)
         self.assertNotIn("WINGMAN-EGRESS", online)
         self.assertNotIn("0.0.0.0/0 -j ACCEPT", online)
-        self.assertTrue(rules_block_outbound(online.splitlines()))
+        self.assertTrue(rules_block_outbound(online_rules))
+        online_out = [line for line in online_rules if line.startswith("-A WINGMAN-OUT")]
+        self.assertLess(
+            online_out.index("-A WINGMAN-OUT -d 10.1.0.53 -p udp --dport 53 -j ACCEPT"),
+            online_out.index("-A WINGMAN-OUT -j DROP"),
+        )
         names = allow_names("online", "https://catalog.example.invalid/catalog.json")
         self.assertIn("archive.ubuntu.com", names)
         self.assertIn("database.clamav.net", names)
@@ -486,7 +522,7 @@ class ReviewFixTests(unittest.TestCase):
         chains: dict[str, list[str]] = {}
 
         def runner(argv, text):
-            if argv[0] == "iptables-restore":
+            if argv[0] in {"iptables-restore", "ip6tables-restore"}:
                 for line in text.splitlines():
                     if line.startswith("-F "):
                         chains[line.split()[1]] = []
@@ -494,22 +530,23 @@ class ReviewFixTests(unittest.TestCase):
                         chain = line.split()[1]
                         chains.setdefault(chain, []).append(line)
                 return 0
-            if argv[0] == "iptables" and "-C" in argv:
+            if argv[0] in {"iptables", "ip6tables"} and "-C" in argv:
                 chain = argv[argv.index("-C") + 1]
-                rule = "-A " + " ".join(argv[argv.index("-C") + 1 :])
+                rule = "-I " + chain + " 1 -j " + argv[-1]
                 return 0 if rule in chains.get(chain, []) else 1
-            if argv[0] == "iptables" and "-A" in argv:
-                chain = argv[argv.index("-A") + 1]
-                rule = "-A " + " ".join(argv[argv.index("-A") + 1 :])
+            if argv[0] in {"iptables", "ip6tables"} and "-I" in argv:
+                chain = argv[argv.index("-I") + 1]
+                rule = "-I " + " ".join(argv[argv.index("-I") + 1 :])
                 chains.setdefault(chain, []).append(rule)
                 return 0
             return 0
 
         rules = render_rules("airgap")
-        apply_network_rules(rules, runner=runner, ipset_text="create wingman-allow hash:ip family inet -exist\n")
-        apply_network_rules(rules, runner=runner, ipset_text="create wingman-allow hash:ip family inet -exist\n")
-        self.assertEqual(chains["DOCKER-USER"].count("-A DOCKER-USER -j WINGMAN-NETMODE"), 1)
-        self.assertEqual(chains["OUTPUT"].count("-A OUTPUT -j WINGMAN-OUT"), 1)
+        ipset_text = "create wingman-allow hash:ip family inet -exist\n"
+        apply_network_rules(rules, runner=runner, ipset_text=ipset_text)
+        apply_network_rules(rules, runner=runner, ipset_text=ipset_text)
+        self.assertEqual(chains["DOCKER-USER"].count("-I DOCKER-USER 1 -j WINGMAN-NETMODE"), 1)
+        self.assertEqual(chains["OUTPUT"].count("-I OUTPUT 1 -j WINGMAN-OUT"), 1)
         self.assertEqual(chains["WINGMAN-NETMODE"].count("-A WINGMAN-NETMODE -i docker0 -j DROP"), 1)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -521,20 +558,22 @@ class ReviewFixTests(unittest.TestCase):
                     return 1
                 return 0
 
-            viewed = switch_mode(
-                root,
-                actor="ada@example.edu",
-                groups=["Wingman-Admins"],
-                mode="online",
-                confirm="ONLINE",
-                reason="The rules will not load",
-                mfa_ok=True,
-                audit_root=audit,
-                runner=fail,
-            )
-            self.assertEqual(viewed["mode"], "airgap")
+            with self.assertRaises(NetworkError):
+                switch_mode(
+                    root,
+                    actor="ada@example.edu",
+                    groups=["Wingman-Admins"],
+                    mode="online",
+                    confirm="ONLINE",
+                    reason="The rules will not load",
+                    mfa_ok=True,
+                    audit_root=audit,
+                    runner=fail,
+                )
+            saved = json.loads((root / "network-mode.json").read_text())
+            self.assertEqual(saved["mode"], "airgap")
+            self.assertEqual(saved["alert"], "network-apply-failed")
             self.assertTrue(any(row["event"] == "network.apply_failed" for row in _audit_events(audit)))
-            self.assertEqual(json.loads((root / "network-mode.json").read_text())["mode"], "airgap")
 
     def test_internal_ranges_are_refused_and_a_reboot_closes_a_cli_window(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -864,6 +903,146 @@ class ReviewFixTests(unittest.TestCase):
 
         self.assertIn("apply_saved_rules", inspect.getsource(network_boot))
         self.assertIn("WINGMAN_STATE_DIR", inspect.getsource(_state_root))
+
+
+class LiveFirewallTests(unittest.TestCase):
+    def test_sets_are_filled_and_loaded_before_the_filter(self):
+        filled = render_ipset(
+            "online",
+            "https://catalog.example.invalid/catalog.json",
+            lookup=lambda _host, _port: [(2, 1, 6, "", ("10.9.9.9", 0))],
+        )
+        self.assertIn("add wingman-allow 10.9.9.9 -exist", filled)
+        self.assertIn("add wingman-hub 10.9.9.9 -exist", filled)
+        empty = render_ipset("airgap")
+        self.assertIn("create wingman-allow hash:ip family inet -exist", empty)
+        self.assertIn("flush wingman-hub", empty)
+        self.assertNotIn("add wingman-", empty)
+        calls = []
+
+        def runner(argv, text):
+            del text
+            calls.append(argv)
+            if argv[:4] == ["iptables", "-n", "-L", "DOCKER-USER"]:
+                return 1
+            if "-C" in argv:
+                return 1
+            return 0
+
+        apply_network_rules(
+            render_rules("online", catalog="https://catalog.example.invalid/catalog.json", resolvers=[]),
+            runner=runner,
+            ipset_text=filled,
+        )
+        commands = [" ".join(argv) for argv in calls]
+        self.assertLess(commands.index("ipset restore"), commands.index("iptables-restore --noflush"))
+        output_jump = commands.index("iptables -I OUTPUT 1 -j WINGMAN-OUT")
+        docker_jump = commands.index("iptables -I DOCKER-USER 1 -j WINGMAN-NETMODE")
+        self.assertLess(commands.index("iptables -N DOCKER-USER"), docker_jump)
+        self.assertLess(output_jump, docker_jump)
+
+    def test_a_failed_online_boot_falls_back_and_a_timer_miss_stays_airgapped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "network-mode.json").write_text(json.dumps({"mode": "online", "applied": True}))
+
+            def fail_online(argv, text):
+                if argv and argv[0] == "iptables-restore" and "wingman-allow" in text:
+                    return 1
+                return 0
+
+            with patch("lib.network.resolve_host_addresses", return_value=["10.9.9.9"]):
+                with self.assertRaises(NetworkError):
+                    apply_saved_rules(root, runner=fail_online)
+            saved = json.loads((root / "network-mode.json").read_text())
+            self.assertEqual(saved["mode"], "airgap")
+            self.assertEqual(saved["alert"], "network-apply-failed")
+            seen = []
+
+            def miss_timer(argv, text):
+                del text
+                seen.append(argv)
+                if argv and argv[0] == "systemd-run":
+                    return 1
+                return 0
+
+            audit = root / "audit"
+            with patch("lib.network.resolve_host_addresses", return_value=["10.9.9.9"]):
+                view = switch_mode(
+                    root,
+                    actor="ada@example.edu",
+                    groups=["Wingman-Admins"],
+                    mode="window",
+                    confirm="ONLINE",
+                    reason="The timer will not arm",
+                    hours=1,
+                    mfa_ok=True,
+                    audit_root=audit,
+                    runner=miss_timer,
+                )
+            self.assertEqual(view["mode"], "airgap")
+            self.assertTrue(any(argv[:2] == ["systemctl", "stop"] for argv in seen))
+            self.assertTrue(any(row["event"] == "network.apply_failed" for row in _audit_events(audit)))
+
+    def test_setup_records_the_mode_before_it_loads_the_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            calls = []
+
+            def runner(argv, text):
+                del text
+                calls.append(argv[0])
+                return 0
+
+            with patch("lib.network.resolve_host_addresses", return_value=[]):
+                seed_installed_mode(root, "airgap")
+            self.assertEqual(calls, [])
+            self.assertIs(load_state(root).get("applied"), False)
+            self.assertEqual(download_refusal(root), "")
+            with patch("lib.network.resolve_host_addresses", return_value=[]):
+                enforce_installed_mode(root, runner=runner)
+            self.assertEqual(calls[0], "ipset")
+            self.assertIn("iptables-restore", calls)
+            self.assertIs(load_state(root).get("applied"), True)
+
+    def test_install_pulls_while_the_mode_is_unapplied_and_later_pulls_stop(self):
+        from lib.cli import fetch_role_model
+        from lib.setup import _download_pieces, download_installed_models
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch("lib.setup.STATE", root):
+                (root / "network-mode.json").write_text(json.dumps({"mode": "airgap", "applied": False}))
+                names = download_installed_models({}, lambda _line: None, compose=lambda _name: None, verify=lambda _name: None)
+                self.assertEqual(names, [])
+                _download_pieces({}, gpu=False)
+                (root / "network-mode.json").write_text(json.dumps({"mode": "airgap", "applied": True}))
+                with self.assertRaises(RuntimeError) as blocked:
+                    download_installed_models({}, lambda _line: None, compose=lambda _name: None, verify=lambda _name: None)
+                self.assertIn("air-gapped", str(blocked.exception))
+                with self.assertRaises(RuntimeError):
+                    _download_pieces({}, gpu=False)
+                with patch("subprocess.run", side_effect=AssertionError("pull")):
+                    with self.assertRaises(SystemExit) as refused:
+                        fetch_role_model({}, "qwen3:8b", root / "env")
+                self.assertIn("air-gapped", str(refused.exception))
+            events = [row["event"] for row in _audit_events(root / "audit")]
+            self.assertGreaterEqual(events.count("model.download.refused"), 2)
+
+    def test_boot_and_proxy_units_match_the_live_fixes(self):
+        boot = (ROOT / "supply" / "host" / "wingman-network-boot.service").read_text()
+        apply_unit = (ROOT / "supply" / "host" / "wingman-network-apply.service").read_text()
+        proxy = (ROOT / "supply" / "host" / "wingman-egress-proxy.service").read_text()
+        host = (ROOT / "scripts" / "host_setup.sh").read_text()
+        self.assertIn("Before=network-pre.target", boot)
+        self.assertIn("After=docker.service", apply_unit)
+        self.assertIn("PartOf=docker.service", apply_unit)
+        self.assertIn("WantedBy=docker.service", apply_unit)
+        self.assertIn("systemctl enable wingman-network-apply.service", host)
+        self.assertIn("useradd --system --no-create-home --shell /usr/sbin/nologin wingman-download\n", host)
+        self.assertNotIn("wingman-download || true", host)
+        self.assertIn("User=wingman-download", proxy)
+        self.assertIn("ReadWritePaths=/var/lib/wingman/network-traffic.json", proxy)
 
 
 if __name__ == "__main__":

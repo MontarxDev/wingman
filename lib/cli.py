@@ -752,6 +752,7 @@ def _ollama_pull_in_use(env: dict, pull_name: str) -> bool:
 
 def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
     """Download and hash-check a role model before its alias is saved."""
+    _refuse_model_download()
     from lib.models import DigestError, HF_DIR, download_hf_snapshot, ensure_allowed, find_candidate, install_snapshot, parse_flag
     from lib.render_env import pin_embed
 

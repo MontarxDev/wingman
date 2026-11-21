@@ -397,6 +397,7 @@ wingman_apply_units() {
       wingman_install_unit "wingman-${timer}.timer" "${root}"
     done
     wingman_install_unit wingman-network-boot.service "${root}"
+    wingman_install_unit wingman-network-apply.service "${root}"
     install -D -m 0644 "${root}/supply/host/tmpfiles.d/wingman.conf" /etc/tmpfiles.d/wingman.conf
     if command -v systemd-tmpfiles >/dev/null 2>&1; then
       systemd-tmpfiles --create /etc/tmpfiles.d/wingman.conf || true
@@ -404,7 +405,11 @@ wingman_apply_units() {
     # This boot, even if the admin agent never stays up.
     install -d -m 0750 -o root -g wingman /run/wingman
     if ! id -u wingman-download >/dev/null 2>&1; then
-      useradd --system --no-create-home --shell /usr/sbin/nologin wingman-download || true
+      useradd --system --no-create-home --shell /usr/sbin/nologin wingman-download
+    fi
+    install -d -m 0755 /var/lib/wingman
+    if [[ ! -e /var/lib/wingman/network-traffic.json ]]; then
+      install -m 0640 -o wingman-download -g wingman-download /dev/null /var/lib/wingman/network-traffic.json
     fi
     systemctl daemon-reload
     wingman_require_unit wingman-admin-agent.service
@@ -422,6 +427,7 @@ wingman_apply_units() {
     wingman_require_unit wingman-catalog.timer
     wingman_require_unit wingman-model-update.timer
     wingman_require_unit wingman-network-boot.service
+    systemctl enable wingman-network-apply.service
     # The proxy binds the egress gateway. That address does not exist until
     # egress.sh creates the bridge, which retries this service.
     systemctl enable --now wingman-egress-proxy.service || true
