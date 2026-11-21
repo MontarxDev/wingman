@@ -93,7 +93,8 @@ wingman_package_plan() {
       "supply ufw" \
       "supply fail2ban" \
       "supply audit" \
-      "supply iptables"
+      "supply iptables" \
+      "supply ipset"
     return
   fi
   printf '%s\n' \
@@ -118,7 +119,8 @@ wingman_package_plan() {
     "supply fail2ban" \
     "supply auditd" \
     "supply unattended-upgrades" \
-    "supply iptables"
+    "supply iptables" \
+    "supply ipset"
 }
 
 # systemd units enabled after the packages are present. The same names exist
@@ -334,7 +336,10 @@ wingman_require_unit() {
   local state="" attempt=0
   if ! systemctl enable --now "${unit}"; then
     wingman_unit_error "${unit}" "systemctl enable --now failed"
-    return 1
+  if journalctl -u "${unit}" -n 40 --no-pager 2>/dev/null | grep -q "Wingman needs the ipset and iptables packages"; then
+    echo "Wingman needs the ipset and iptables packages. Run: sudo apt install ipset iptables" >&2
+  fi
+  return 1
   fi
   while (( attempt < 8 )); do
     attempt=$((attempt + 1))
@@ -348,6 +353,9 @@ wingman_require_unit() {
     sleep 0.25
   done
   wingman_unit_error "${unit}" "state ${state:-unknown}"
+  if journalctl -u "${unit}" -n 40 --no-pager 2>/dev/null | grep -q "Wingman needs the ipset and iptables packages"; then
+    echo "Wingman needs the ipset and iptables packages. Run: sudo apt install ipset iptables" >&2
+  fi
   return 1
 }
 
@@ -685,7 +693,7 @@ modprobe nf_tables >/dev/null 2>&1 || true
 wingman_apply_accounts
 if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam iptables build-essential python3-dev python3-cryptography libyara-dev
+  apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam iptables ipset build-essential python3-dev python3-cryptography libyara-dev
   install -D -m 0644 "$(dirname "$0")/../supply/host/apt/52wingman-unattended" /etc/apt/apt.conf.d/52wingman-unattended
   printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
   wingman_apply_units

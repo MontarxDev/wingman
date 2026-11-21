@@ -141,6 +141,9 @@ def _secret(text: str) -> bool:
 
 def plain_why(exc: BaseException, step_name: str) -> str:
     raw = str(exc).strip()
+    needed = "Wingman needs the ipset and iptables packages. Run: sudo apt install ipset iptables"
+    if needed in raw:
+        return needed
     text = " ".join(raw.split())
     if getattr(exc, "choice", "") in {"volumes", "docker"} and text:
         return text

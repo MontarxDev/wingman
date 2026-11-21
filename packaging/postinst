@@ -38,7 +38,17 @@ fi
 
 if [[ -f /etc/wingman/answers.json || -f /etc/wingman/env ]]; then
   # A server installed before network-mode.json existed keeps the preset it saved.
-  PYTHONPATH=/opt/wingman python3 -c 'from lib.network import migrate_installed_mode; migrate_installed_mode("/etc/wingman")'
+  # A failure here must not stop the upgrade.
+  PYTHONPATH=/opt/wingman python3 - <<'PY' || echo "Wingman could not set the network mode from the saved preset. The upgrade will continue."
+try:
+    from lib.network import migrate_installed_mode
+    migrate_installed_mode("/etc/wingman")
+except Exception as exc:
+    print("Wingman could not set the network mode from the saved preset.")
+    print(exc)
+    print("The upgrade will continue.")
+    raise SystemExit(0)
+PY
 fi
 
 if [[ -f /etc/wingman/env || -f /etc/localdesk/env ]]; then

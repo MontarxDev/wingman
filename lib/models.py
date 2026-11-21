@@ -123,6 +123,18 @@ class DigestError(ValueError):
     """A pulled file did not match the SHA-256 recorded in the catalog."""
 
 
+class MismatchError(DigestError):
+    """The file is present and its hash or manifest does not match the pin."""
+
+
+class UnpinnedError(DigestError):
+    """The catalog has no SHA-256 pin for this file."""
+
+
+class ReadError(DigestError):
+    """The manifest or the weight file could not be read."""
+
+
 @dataclass(frozen=True)
 class Candidate:
     id: str
@@ -952,9 +964,9 @@ def verify_sha256(expected: str, actual: str, *, label: str) -> None:
     want = _sha256_hex(expected)
     got = _sha256_hex(actual)
     if len(want) != 64 or any(ch not in "0123456789abcdef" for ch in want):
-        raise DigestError(f"{label} has no SHA-256 pin in the catalog.")
+        raise UnpinnedError(f"{label} has no SHA-256 pin in the catalog.")
     if got != want:
-        raise DigestError(f"{label} SHA-256 mismatch. The file was refused.")
+        raise MismatchError(f"{label} SHA-256 mismatch. The file was refused.")
 
 
 def pins_for(candidate: Candidate, engine: str) -> tuple[tuple[str, str], ...]:
@@ -964,9 +976,9 @@ def pins_for(candidate: Candidate, engine: str) -> tuple[tuple[str, str], ...]:
     elif engine in {"vllm", "hf"}:
         rows = tuple(pair for pair in candidate.files if pair[0] != "ollama-model")
     else:
-        raise DigestError(f"Unknown engine {engine}.")
+        raise MismatchError(f"Unknown engine {engine}.")
     if not rows:
-        raise DigestError(f"{candidate.id} has no SHA-256 pin for {engine}.")
+        raise UnpinnedError(f"{candidate.id} has no SHA-256 pin for {engine}.")
     return rows
 
 
@@ -979,7 +991,7 @@ def verify_ollama_manifest(candidate: Candidate, manifest: dict, blob_sha256: st
     layers = manifest.get("layers") or []
     model_layers = [layer for layer in layers if "image.model" in str(layer.get("mediaType") or "")]
     if len(model_layers) != 1:
-        raise DigestError(f"{candidate.id} manifest does not name one model file.")
+        raise MismatchError(f"{candidate.id} manifest does not name one model file.")
     expected = dict(pins_for(candidate, "ollama"))["ollama-model"]
     verify_sha256(expected, str(model_layers[0].get("digest") or ""), label=f"{candidate.id} manifest")
     verify_sha256(expected, blob_sha256, label=f"{candidate.id} model file")
@@ -1005,7 +1017,7 @@ def verify_vllm_directory(candidate: Candidate, root: Path) -> None:
 
 
 def model_layer_digest(manifest: dict) -> str:
-    """The image.model digest, or DigestError when the layer is missing or empty."""
+    """The image.model digest, or MismatchError when the layer is missing or empty."""
     layers = (manifest or {}).get("layers") or []
     found = ""
     seen = False
@@ -1017,9 +1029,9 @@ def model_layer_digest(manifest: dict) -> str:
         break
     text = found.strip()
     if not seen or not text or text in {"sha256:", "sha256"} or (text.startswith("sha256:") and not text[7:].strip()):
-        raise DigestError("The manifest model layer digest is empty.")
+        raise MismatchError("The manifest model layer digest is empty.")
     if not text.startswith("sha256:") or len(text) != 71 or any(ch not in "0123456789abcdef" for ch in text[7:]):
-        raise DigestError("The manifest has no model layer.")
+        raise MismatchError("The manifest has no model layer.")
     return text
 
 

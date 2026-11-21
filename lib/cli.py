@@ -796,7 +796,7 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
 def cmd_models_set(args) -> None:
     _require_root("models set")
     _refuse_model_download()
-    from lib.models import ROLES, alias_for, assign_role, save_role_assignment
+    from lib.models import ROLES, DigestError, alias_for, assign_role, save_role_assignment
     from lib.render_env import quote_env
 
     role = args.role
@@ -818,7 +818,7 @@ def cmd_models_set(args) -> None:
         raise SystemExit(f"{updated[role]} was not saved. The download failed: {exc}") from exc
     except OSError as exc:
         raise SystemExit(f"{updated[role]} was not saved. The download could not be started: {exc}") from exc
-    except RuntimeError as exc:
+    except (RuntimeError, DigestError) as exc:
         raise SystemExit(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
     updates = {
         f"WINGMAN_ROLE_{role.upper()}": updated[role],

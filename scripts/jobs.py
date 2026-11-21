@@ -291,16 +291,21 @@ def model_update() -> int:
 
 
 def network_boot() -> int:
-    from lib.network import NetworkError, apply_saved_rules, fail_closed_on_boot, read_boot_id
+    from lib.network import NEED_NETFILTER, NetworkError, apply_saved_rules, fail_closed_on_boot, read_boot_id
     from lib.security.auditlog import append_event
 
     root = _state_root()
-    fail_closed_on_boot(root, boot_id=read_boot_id(), audit_root=root / "audit")
     try:
+        fail_closed_on_boot(root, boot_id=read_boot_id(), audit_root=root / "audit")
         apply_saved_rules(root)
+    except FileNotFoundError:
+        print(NEED_NETFILTER, file=sys.stderr)
+        return 1
     except NetworkError as exc:
         append_event(root / "audit", "network.apply_failed", {"actor": "wingman", "reason": str(exc)})
-        print(str(exc))
+        print(str(exc), file=sys.stderr)
+        if str(exc) == NEED_NETFILTER:
+            return 1
         return 0
     print("Network mode checked at boot.")
     return 0

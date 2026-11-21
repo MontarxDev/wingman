@@ -427,7 +427,7 @@ class ReviewFixTests(unittest.TestCase):
             return ""
 
         with patch("lib.setup._compose", fake_compose):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(DigestError):
                 _verify_ollama_model({}, None, "qwen2.5:0.5b")
         self.assertTrue(any("rm" in args for args in calls))
         self.assertFalse(any("sha256sum" in args for args in calls))
@@ -442,7 +442,7 @@ class ReviewFixTests(unittest.TestCase):
             return ""
 
         with patch("lib.setup._compose", empty_layer):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(DigestError):
                 _verify_ollama_model({}, None, "qwen2.5:0.5b")
         self.assertTrue(any("rm" in args for args in calls))
         self.assertFalse(any("sha256sum" in args for args in calls))
@@ -682,7 +682,7 @@ class ReviewFixTests(unittest.TestCase):
             return ""
 
         with patch("lib.setup._compose", cat_fails):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(DigestError):
                 _verify_ollama_model({}, None, "qwen2.5:0.5b")
         self.assertTrue(any("rm" in args for args in calls))
 
@@ -699,7 +699,7 @@ class ReviewFixTests(unittest.TestCase):
             return ""
 
         with patch("lib.setup._compose", sum_fails):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(DigestError):
                 _verify_ollama_model({}, None, "qwen2.5:0.5b")
         self.assertTrue(any("rm" in args and "sha256sum" not in args for args in calls))
         self.assertTrue(any("sha256sum" in args for args in calls))

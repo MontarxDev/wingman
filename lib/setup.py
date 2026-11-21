@@ -1794,15 +1794,16 @@ CHECK_FAILED = "This model failed its check. Open an online window to re-downloa
 
 
 def _existing_model(env: dict, log, model: str) -> str:
-    """verified, present, or missing. The check does not delete a live copy."""
+    """verified, unpinned, present, or missing. The check does not delete a copy."""
+    from lib.models import MismatchError, ReadError, UnpinnedError
+
     try:
         _verify_ollama_model(env, log, model, remove_on_failure=False)
-    except (RuntimeError, SystemExit, OSError) as exc:
-        text = str(exc)
-        if "could not be read" in text or "could not be computed" in text:
-            return "missing"
-        if "was kept because" in text or "existing copy was kept" in text:
-            return "present"
+    except UnpinnedError:
+        return "unpinned"
+    except MismatchError:
+        return "present"
+    except (ReadError, SystemExit, OSError):
         return "missing"
     return "verified"
 
@@ -1875,11 +1876,13 @@ def _mark_role_broken(model: str, roles: list[str]) -> None:
         body[role] = {"model": model, "status": "broken", "reason": CHECK_FAILED}
         alerts.append(f"Role {role} is broken. {CHECK_FAILED}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(body, indent=2) + "\n")
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(body, indent=2) + "\n")
     try:
-        os.chmod(path, 0o640)
+        os.chmod(temporary, 0o640)
     except OSError:
         pass
+    os.replace(temporary, path)
     queue_alerts(STATE / "alert-outbox.jsonl", alerts, "wingman")
     append_event(
         STATE / "audit",
@@ -1897,6 +1900,7 @@ def _replace_bad_model(env: dict, log, model: str, pull, check) -> None:
     cannot pull, so the copy is removed, the role is marked broken, and the
     run stops.
     """
+    from lib.models import DigestError
     from lib.network import enforced_airgap
 
     roles = _roles_using_tag(env, model)
@@ -1912,8 +1916,9 @@ def _replace_bad_model(env: dict, log, model: str, pull, check) -> None:
     pull()
     try:
         check()
-    except (RuntimeError, SystemExit, OSError):
-        _remove_model(env, log, model)
+    except (DigestError, RuntimeError, SystemExit, OSError):
+        if not _roles_using_tag(env, model):
+            _remove_model(env, log, model)
         raise
 
 
@@ -1924,6 +1929,16 @@ def _ensure_model(env: dict, log, model: str, pull, check) -> None:
     found = _existing_model(env, log, model)
     if found == "verified":
         log(f"{model} is already on this server.")
+        return
+    if found == "unpinned":
+        from lib.security.controls import queue_alerts
+
+        log(f"{model} has no recorded hash and was left as it is.")
+        queue_alerts(
+            STATE / "alert-outbox.jsonl",
+            [f"{model} has no recorded hash and was left as it is."],
+            "wingman",
+        )
         return
     if found == "present":
         _replace_bad_model(env, log, model, pull, check)
@@ -1943,9 +1958,14 @@ def _pull_or_keep_model(env: dict, log, model: str) -> None:
         _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
 
     def check() -> None:
-        _verify_ollama_model(env, log, model, remove_on_failure=True)
+        _verify_after_pull(env, log, model)
 
     _ensure_model(env, log, model, pull, check)
+
+
+def _verify_after_pull(env: dict, log, model: str) -> None:
+    """A failed check must not delete a tag a live role is already using."""
+    _verify_ollama_model(env, log, model, remove_on_failure=not _roles_using_tag(env, model))
 
 
 def download_installed_models(env: dict, log, *, compose=None, verify=None) -> list[str]:
@@ -1969,7 +1989,7 @@ def download_installed_models(env: dict, log, *, compose=None, verify=None) -> l
         _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", name)
 
     def default_verify(name: str) -> None:
-        _verify_ollama_model(env, log, name)
+        _verify_after_pull(env, log, name)
 
     pull = compose or default_compose
     check = verify or default_verify
@@ -1991,44 +2011,47 @@ def _verify_ollama_model(env: dict, log, model: str, *, remove_on_failure: bool 
 
     A failed check removes the model before the error is raised when
     remove_on_failure is set. The caller decides whether a live role may be touched.
+    UnpinnedError means the catalog has no pin. MismatchError means the copy
+    does not match. ReadError means the manifest or the weight could not be read.
     """
-    from lib.models import DigestError, find_candidate, model_layer_digest, verify_ollama_manifest
+    from lib.models import DigestError, MismatchError, ReadError, UnpinnedError, find_candidate, model_layer_digest, verify_ollama_manifest
 
     def remove() -> None:
         if not remove_on_failure:
             return
         _compose(env, log, "exec", "-T", "ollama", "ollama", "rm", model, check=False)
 
-    def fail(message: str, exc: BaseException | None = None) -> None:
+    def fail(error: DigestError, cause: BaseException | None = None) -> None:
         remove()
+        message = str(error)
         if not remove_on_failure:
             message = message.replace("The download was removed.", "The existing copy was kept.")
             message = message.replace("was removed because", "was kept because")
             message = message.replace("The file was refused.", "The existing copy was kept.")
-        raise RuntimeError(message) from exc
+        raise type(error)(message) from (cause if cause is not None else error)
 
     item = find_candidate(model)
     if item is None or not dict(item.files).get("ollama-model"):
-        fail(f"No recorded file hash for {model}. The download was removed.")
+        fail(UnpinnedError(f"No recorded file hash for {model}. The download was removed."))
     try:
         manifest_text = _compose(env, log, "exec", "-T", "ollama", "cat", _ollama_manifest_path(model), return_output=True)
         manifest = json.loads(str(manifest_text))
     except (SystemExit, RuntimeError, json.JSONDecodeError, OSError) as exc:
-        fail(f"{model} was removed because its manifest could not be read.", exc)
+        fail(ReadError(f"{model} was removed because its manifest could not be read."), exc)
     try:
         digest = model_layer_digest(manifest)
     except DigestError as exc:
-        fail(f"{model} was removed because its manifest has no model layer.", exc)
+        fail(MismatchError(f"{model} was removed because its manifest has no model layer."), exc)
     blob = "/root/.ollama/models/blobs/sha256-" + digest.removeprefix("sha256:")
     try:
         summed = str(_compose(env, log, "exec", "-T", "ollama", "sha256sum", blob, return_output=True))
-    except (SystemExit, RuntimeError) as exc:
-        fail(f"{model} was removed because its weight hash could not be computed.", exc)
+    except (SystemExit, RuntimeError, OSError) as exc:
+        fail(ReadError(f"{model} was removed because its weight hash could not be computed."), exc)
     blob_sha = summed.split()[0] if summed.split() else ""
     try:
         verify_ollama_manifest(item, manifest, blob_sha)
     except DigestError as exc:
-        fail(str(exc), exc)
+        fail(exc)
     log(f"Checked the file hash for {model}.")
 
 

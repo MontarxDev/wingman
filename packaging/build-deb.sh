@@ -33,6 +33,7 @@ list="$(mktemp)"
     -path './dist' -prune -o \
     -path './tests' -prune -o \
     -path './packaging' -prune -o \
+    -path './debian' -prune -o \
     -path './.github' -prune -o \
     -name '__pycache__' -prune -o \
     -name '*.pyc' -prune -o \
@@ -55,7 +56,7 @@ Version: ${VERSION}
 Section: admin
 Priority: optional
 Architecture: ${ARCH}
-Depends: python3 (>= 3.12), python3-venv, python3-pip, python3-cryptography, ca-certificates, curl, gnupg, python3-dev, libyara-dev
+Depends: python3 (>= 3.12), python3-venv, python3-pip, python3-cryptography, ca-certificates, curl, gnupg, python3-dev, libyara-dev, ipset, iptables
 Recommends: build-essential
 Replaces: localdesk
 Conflicts: localdesk

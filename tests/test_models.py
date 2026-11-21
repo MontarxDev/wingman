@@ -997,6 +997,8 @@ class ReviewFollowupTests(unittest.TestCase):
     def test_a_kept_tag_does_not_say_the_file_was_refused(self):
         from unittest.mock import patch
 
+        from lib.models import DigestError
+
         calls = []
 
         def compose(env, log, *args, **kwargs):
@@ -1013,7 +1015,7 @@ class ReviewFollowupTests(unittest.TestCase):
             return 0
 
         with patch("lib.setup._compose", compose):
-            with self.assertRaises(RuntimeError) as caught:
+            with self.assertRaises(DigestError) as caught:
                 setup._verify_ollama_model({}, lambda _line: None, "gemma2:2b", remove_on_failure=False)
         self.assertNotIn("The file was refused.", str(caught.exception))
         self.assertNotIn("rm", " ".join(" ".join(call) for call in calls))

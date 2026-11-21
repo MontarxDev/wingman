@@ -26,6 +26,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -83,6 +84,19 @@ _INTERNAL_PORTS = {
 
 class NetworkError(ValueError):
     pass
+
+
+# ip6tables is a second binary from the iptables package on Ubuntu 24.04.
+# conntrack here is an iptables match, not the conntrack command. nft is not called.
+NEED_NETFILTER = "Wingman needs the ipset and iptables packages. Run: sudo apt install ipset iptables"
+NETFILTER_BINARIES = ("ipset", "iptables", "iptables-restore", "ip6tables", "ip6tables-restore")
+
+
+def require_netfilter() -> None:
+    """Refuse before any rule is written when a required binary is not installed."""
+    missing = [name for name in NETFILTER_BINARIES if shutil.which(name) is None]
+    if missing:
+        raise NetworkError(NEED_NETFILTER)
 
 
 def mode_for_preset(name: str) -> str:
@@ -663,7 +677,10 @@ def _invoke(argv: list[str], text: str, runner) -> int:
         return int(result)
     import subprocess
 
-    completed = subprocess.run(argv, input=text, capture_output=True, text=True, check=False)
+    try:
+        completed = subprocess.run(argv, input=text, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        raise NetworkError(NEED_NETFILTER) from None
     return int(completed.returncode)
 
 
@@ -695,6 +712,8 @@ def apply_network_rules(rules: list[str], *, runner=None, ipset_text: str = "", 
             file=sys.stderr,
         )
         return ""
+    if runner is None:
+        require_netfilter()
     if not ipset_text:
         raise NetworkError("The network rules could not be applied.")
     if _invoke(["ipset", "restore"], ipset_text, runner) != 0:
@@ -1132,6 +1151,8 @@ def _apply(
         elif runner is not None or _privileged():
             _stop_window_timer(runner)
     except NetworkError as exc:
+        if str(exc) == NEED_NETFILTER:
+            raise
         _audit(
             audit_root,
             "network.apply_failed",
@@ -1476,8 +1497,8 @@ def apply_saved_rules(root: Path, *, runner=None, now: datetime | None = None, b
             state=state,
             already_open=_allowlist_loaded(state, mode),
         )
-    except NetworkError:
-        if mode == "airgap":
+    except NetworkError as exc:
+        if str(exc) == NEED_NETFILTER or mode == "airgap":
             raise
         airgap_rules = render_rules("airgap", internal=internal, catalog=catalog)
         apply_network_rules(
