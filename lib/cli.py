@@ -16,7 +16,7 @@ from pathlib import Path
 from lib import setup, wizard
 from lib.access import membership_edits
 from lib.guide import render_index, render_topic
-from lib.models import engine_status_lines, format_report, mapped_model_id, rank, try_refresh
+from lib.models import engine_status_lines, format_report, mapped_model_id, parse_flag, rank, try_refresh
 from lib.models import detect_hardware
 from lib.render_env import parse_env
 from lib.webui import WebUI, join_default_chat_group
@@ -91,7 +91,7 @@ def prompt_answers() -> dict:
         "concurrent_users": int(_ask(tty, "People chatting at once", str(info.get("concurrent_users") or 4)) or "4"),
         "model": _ask(tty, "Model", info["recommended_model"]),
         "groups": _ask(tty, "Groups, comma separated", "staff"),
-        "addons": _ask(tty, "Add-ons (searxng,n8n,laya) or blank", ""),
+        "addons": _ask(tty, "Add-ons (searxng,n8n) or blank", ""),
     }
     if answers["auth"] == "entra":
         answers["entra_tenant_id"] = _ask(tty, "Entra tenant ID")
@@ -321,6 +321,10 @@ def cmd_update(args) -> None:
             raise SystemExit("Update cancelled. Nothing was changed.")
     verify_live_digests()
     cmd_backup(argparse.Namespace(dest=None))
+    setup._retire_laya(print)
+    from lib.env_scope import ensure_service_env_dir
+
+    ensure_service_env_dir(setup.STATE / "env")
     _compose("pull")
     _compose("up", "-d")
     print("Updated to the pinned versions in VERSIONS. Containers were not floated to latest.")
@@ -599,8 +603,143 @@ def cmd_models_recommend(args) -> None:
     kwargs = {"users": args.users, "vision": args.vision, "engine": args.engine}
     if not args.offline:
         kwargs["catalog"] = try_refresh(log=print)
+    kwargs["us_only"] = parse_flag(_models_env().get("WINGMAN_US_ONLY"))
     report = rank(hardware, **kwargs)
     print(format_report(report))
+
+
+def _models_env() -> dict:
+    env_path = setup.STATE / "env"
+    if not env_path.exists():
+        return {}
+    return parse_env(env_path.read_text())
+
+
+def _refuse_origin(name: str, env: dict) -> None:
+    from lib.models import OriginError, ensure_allowed
+
+    try:
+        ensure_allowed(name, us_only=env.get("WINGMAN_US_ONLY") == "1")
+    except (OriginError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc
+
+
+def cmd_models_list(args) -> None:
+    from lib.models import library_rows
+
+    rows = library_rows(
+        origin=getattr(args, "origin", "") or "",
+        country=getattr(args, "country", "") or "",
+        company=getattr(args, "company", "") or "",
+        licence=getattr(args, "license", "") or "",
+        role=getattr(args, "role", "") or "",
+        us_only=bool(getattr(args, "us_only", False)),
+        fit_gb=getattr(args, "fit", None),
+    )
+    for row in rows:
+        roles = ",".join(row.get("roles") or [])
+        flag = " non-commercial" if row.get("non_commercial") else ""
+        note = f"\t{row['license_note']}" if row.get("license_note") else ""
+        print(
+            f"{row['id']}\t{row.get('maker', '')}\t{row.get('country', '')}\t{row.get('licence', '')}{flag}\t{roles}{note}"
+        )
+
+
+def cmd_models_roles(args) -> None:
+    from lib.models import ROLES, alias_for, default_role_map, role_preset
+
+    preset = getattr(args, "preset", "") or ""
+    if preset:
+        chosen = role_preset(preset)
+        mapping = chosen["roles"]
+    else:
+        mapping = default_role_map(us_only=bool(getattr(args, "us_only", False)))
+    for role in ROLES:
+        print(f"{alias_for(role)}\t{role}\t{mapping.get(role, '')}")
+
+
+def cmd_models_set(args) -> None:
+    _require_root("models set")
+    from lib.models import ROLES, alias_for, assign_role, save_role_assignment
+    from lib.render_env import quote_env
+
+    role = args.role
+    if role not in ROLES:
+        raise SystemExit(f"Unknown role {role}.")
+    env_path = setup.STATE / "env"
+    if not env_path.exists():
+        raise SystemExit("Wingman is not installed yet.")
+    env = parse_env(env_path.read_text())
+    _refuse_origin(args.model, env)
+    current = {item: env.get(f"WINGMAN_ROLE_{item.upper()}", "") for item in ROLES}
+    try:
+        updated = assign_role(current, role, args.model, us_only=env.get("WINGMAN_US_ONLY") == "1")
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    updates = {
+        f"WINGMAN_ROLE_{role.upper()}": updated[role],
+        f"WINGMAN_ALIAS_{role.upper()}": alias_for(role),
+    }
+    if role == "main":
+        updates["WINGMAN_MODEL"] = updated[role]
+        updates["DEFAULT_MODELS"] = alias_for("main")
+    if role == "task":
+        updates["WINGMAN_TASK_MODEL"] = updated[role]
+        updates["TASK_MODEL"] = alias_for("task")
+    lines = env_path.read_text().splitlines()
+    seen = set()
+    rewritten = []
+    for line in lines:
+        key = line.split("=", 1)[0] if "=" in line else ""
+        if key in updates:
+            seen.add(key)
+            rewritten.append(f"{key}={quote_env(updates[key])}")
+        else:
+            rewritten.append(line)
+    for key, value in updates.items():
+        if key not in seen:
+            rewritten.append(f"{key}={quote_env(value)}")
+    env_path.write_text("\n".join(rewritten) + "\n")
+    answers_path = setup.STATE / "answers.json"
+    saved = {}
+    if answers_path.is_file():
+        try:
+            saved = json.loads(answers_path.read_text() or "{}")
+        except json.JSONDecodeError:
+            saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    saved = save_role_assignment(saved, role, args.model, us_only=parse_flag(env.get("WINGMAN_US_ONLY")))
+    answers_path.write_text(json.dumps(saved, indent=2) + "\n")
+    answers_path.chmod(0o600)
+    from lib.env_scope import write_service_envs
+    from lib.models import containers_for_role_change, group_ids_for_models, sync_role_aliases
+
+    merged = parse_env(env_path.read_text())
+    write_service_envs(merged, setup.STATE / "env.d")
+    from lib.webui import WebUI
+
+    client = WebUI(
+        env_get("WINGMAN_WEBUI", "http://127.0.0.1"),
+        merged.get("WEBUI_ADMIN_EMAIL", ""),
+        merged.get("WEBUI_ADMIN_PASSWORD", ""),
+    )
+    role_map = {item: merged.get(f"WINGMAN_ROLE_{item.upper()}", "") for item in ROLES}
+    engine = str(merged.get("WINGMAN_ENGINE") or "ollama").lower()
+    served = (merged.get("VLLM_SERVED_NAME") or alias_for("main")) if engine in {"vllm", "both"} else ""
+    try:
+        synced = sync_role_aliases(
+            client,
+            role_map,
+            group_ids_for_models(client, merged),
+            served_by_engine=served,
+        )
+    except Exception as exc:
+        raise SystemExit(f"The role was saved, but Open WebUI did not accept the alias: {exc}") from exc
+    for row in synced:
+        print(f"{row['id']} {row['action']} -> {row['base_model_id']}")
+    _compose("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change(role))
+    print(f"{alias_for(role)} now points at {updated[role]}. The alias name did not change.")
 
 
 def cmd_models_install(args) -> None:
@@ -610,21 +749,36 @@ def cmd_models_install(args) -> None:
         raise SystemExit(
             "Choose the model in the setup wizard. The catalog already includes it, and the first install downloads it."
         )
-    from lib.models import find_candidate
+    from lib.models import DigestError, download_hf_snapshot, find_candidate, install_snapshot, plan_model_fetch
+    from lib.render_env import pin_embed
 
-    if find_candidate(args.name) is None:
+    item = find_candidate(args.name)
+    if item is None:
         raise SystemExit(f"{args.name} is not in the Wingman catalog.")
-    from lib.models import plan_model_fetch
-
+    env = parse_env(env_path.read_text())
+    _refuse_origin(args.name, env)
     engine = getattr(args, "engine", None) or "ollama"
     try:
         plan = plan_model_fetch(args.name, engine, four_bit=True, preference="awq")
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    if engine == "vllm":
-        print("Pinned vLLM download (stays on this server): " + " ".join(plan))
-        print("The weights are fetched when the vLLM service starts. Nothing is pushed off this machine.")
+    snapshot = getattr(args, "snapshot", "") or ""
+    if engine == "vllm" or not item.ollama_tag:
+        dest = Path(snapshot) if snapshot else Path("/var/lib/wingman/hf") / args.name.replace("/", "--")
+
+        def fetch(candidate, folder, revision):
+            if snapshot:
+                return
+            download_hf_snapshot(candidate, folder, revision)
+
+        try:
+            install_snapshot(item, dest, fetch, environ=env)
+        except DigestError as exc:
+            raise SystemExit(str(exc)) from exc
+        print(f"Checked the file hashes in {dest}.")
+        print("Pinned download (stays on this server): " + " ".join(plan))
         return
+    pull_name = pin_embed(args.name)
     subprocess.run(
         [
             "docker",
@@ -640,11 +794,12 @@ def cmd_models_install(args) -> None:
             "ollama",
             "ollama",
             "pull",
-            args.name,
+            pull_name,
         ],
         check=True,
         cwd=setup.ROOT / "compose",
     )
+    setup._verify_ollama_model(env, print, args.name)
     print(f"Downloaded {args.name} into Ollama. Chats and the database were left as they are.")
 
 
@@ -931,6 +1086,8 @@ def cmd_uninstall(args) -> None:
         from lib.units import remove_purge_files
         from lib.volumes import kept_volume_message, list_kept_volumes
 
+        setup._retire_laya(print)
+
         try:
             names = list_kept_volumes()
         except OSError:
@@ -1066,7 +1223,25 @@ def main() -> None:
     install_model = models_sub.add_parser("install")
     install_model.add_argument("name")
     install_model.add_argument("--engine", choices=["ollama", "vllm", "both"])
+    install_model.add_argument("--snapshot", default="", help="Directory of vLLM weight files to hash before use")
     install_model.set_defaults(func=cmd_models_install)
+    list_models = models_sub.add_parser("list")
+    list_models.add_argument("--origin", default="")
+    list_models.add_argument("--country", default="")
+    list_models.add_argument("--company", default="")
+    list_models.add_argument("--license", default="")
+    list_models.add_argument("--role", default="")
+    list_models.add_argument("--fit", type=float, default=None)
+    list_models.add_argument("--us-only", action="store_true")
+    list_models.set_defaults(func=cmd_models_list)
+    role_list = models_sub.add_parser("roles")
+    role_list.add_argument("--preset", default="")
+    role_list.add_argument("--us-only", action="store_true")
+    role_list.set_defaults(func=cmd_models_roles)
+    role_set = models_sub.add_parser("set")
+    role_set.add_argument("--role", required=True)
+    role_set.add_argument("model")
+    role_set.set_defaults(func=cmd_models_set)
     test_model = models_sub.add_parser("test")
     test_model.set_defaults(func=cmd_models_test)
     sessions_cmd = sub.add_parser("sessions")

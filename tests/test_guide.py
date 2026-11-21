@@ -36,7 +36,6 @@ REQUIRED = (
     "copilot",
     "docling",
     "code-runner",
-    "laya",
     "searxng",
     "n8n",
     "domain",
@@ -89,13 +88,11 @@ class GuideTests(unittest.TestCase):
         self.assertIn("scan", _blob("docling"))
         self.assertIn("sandbox", _blob("code-runner"))
         self.assertIn("internet", _blob("code-runner"))
-        self.assertIn("off unless", _blob("laya"))
-        self.assertIn("cost", _blob("laya"))
+        self.assertIsNone(find_topic("laya"))
         self.assertIn("off by default", _blob("searxng"))
         self.assertIn("leave the building", _blob("searxng"))
         self.assertIn("127.0.0.1", _blob("n8n"))
         self.assertIn("license", _blob("n8n"))
-        self.assertIn("experimental", _blob("laya"))
         self.assertIn("before", _blob("clamav"))
         self.assertIn("encrypted", _blob("restic"))
         self.assertIn("127.0.0.1", _blob("kuma"))

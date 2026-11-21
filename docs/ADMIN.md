@@ -164,11 +164,10 @@ Register the redirect against `https://<your hostname>/m365` as the public URL s
 
 - SearXNG is private web search and is off by default. Queries still leave the building. The feature stays off for users until a group is granted `search`. Search-engine hosts are not on the egress allowlist; add them in `/etc/wingman/egress-extra.txt` if you enable it.
 - n8n is off by default. Its Sustainable Use License allows internal business use and does not allow reselling n8n or hosting it for other organizations. The editor is on `127.0.0.1:5678` only, behind a password prompt. Code, Git, SSH, and shell nodes are disabled. Telemetry, version notifications, and the template gallery are off. It is not on the database or model network.
-- Laya is experimental and off by default. Enabling it clones a pinned commit and builds it. If Laya is unsure, or names a knowledge base the person's groups do not include, nothing is attached.
 - ClamAV scans every dropped file before Docling or Open WebUI sees it. An infected or unscannable file is skipped. The automated test does not start ClamAV.
 - Uptime Kuma watches the chat site from inside the machine. The page is on `127.0.0.1:3001` only, behind the same password prompt as n8n.
 - The code runner uses gVisor (`runtime: runsc`), `NET_RAW`, a read-only root, and a temporary workspace. It has no outbound network, no published port, and no Docker socket. The iptables wrapper is a regular file in the image. It is not bind-mounted over `/usr/sbin/iptables`, because that path is a symlink and the mount would replace the nft binary and recurse. Open WebUI is not on the sandbox network. Chat reaches the runner through `terminal-bridge`. `wingman status` says the runner is unhealthy when `runsc` is missing, the wrapper is bind-mounted, or Open WebUI is on the sandbox network. A brand-new container for every calculation would need the Docker socket, so Wingman does not do that. Host setup loads `ip_tables`, `iptable_filter`, and `nf_tables` when the kernel has them.
-- A reranker (`BAAI/bge-reranker-v2-m3`) is pinned by Hugging Face revision and is recorded only when the machine has room to keep it loaded.
+- A reranker (`ibm-granite/granite-embedding-reranker-english-r2`) is pinned by file hash and is recorded only when the machine has room to keep it loaded.
 ## Model engine
 
 Ollama and vLLM can both be installed. Ollama serves GGUF 4-bit weights (Q4_K_M and the library default). vLLM serves AWQ or GPTQ 4-bit weights through an OpenAI-compatible endpoint at `http://vllm:8000/v1` inside the Docker network. Open WebUI is pointed at whichever engines you enable. Ollama stays running for the embedding model even when chat uses only vLLM.
@@ -182,7 +181,7 @@ sudo wingman engine set ollama
 sudo wingman engine set both
 ```
 
-`sudo wingman models recommend` detects the GPUs, CPU, memory, and free disk, checks the Ollama library and Hugging Face sizes when the network allows, and ranks models that fit the weights plus KV cache for the context and the number of simultaneous users. It rejects a model without tool calling or with under 32k of context. The wizard shows the same recommendation, the reason, and the alternatives. A scanned-document install asks for a vision model. An embedding model is always installed. A reranker (`BAAI/bge-reranker-v2-m3`) is recorded when the machine has at least 24 GB of GPU memory or 32 GB of RAM; hybrid search is turned on only when there is room to keep it loaded.
+`sudo wingman models recommend` detects the GPUs, CPU, memory, and free disk, checks the Ollama library and Hugging Face sizes when the network allows, and ranks models that fit the weights plus KV cache for the context and the number of simultaneous users. It rejects a model without tool calling or with under 32k of context. The wizard shows the same recommendation, the reason, and the alternatives. A scanned-document install asks for a vision model. An embedding model is always installed. A reranker (`ibm-granite/granite-embedding-reranker-english-r2`) is recorded when the machine has at least 24 GB of GPU memory or 32 GB of RAM; hybrid search is turned on only when there is room to keep it loaded. `wingman models list` shows the maker and headquarters country. `wingman models roles` shows the stable names. `wingman models set --role main llama3.1:8b` points a role at another catalog model without renaming the alias.
 
 ```bash
 sudo wingman models recommend --users 4
@@ -191,6 +190,10 @@ sudo wingman models test
 ```
 
 `models test` runs a tool call, a JSON reply, a short markdown report, and a cited answer. A failure is a warning. The model stays installed so you can switch to an alternative. The automated install pins `qwen2.5:0.5b` and skips this check.
+
+`wingman models list` marks a non-commercial licence in the licence column. `qwen2.5:3b` is the Qwen Research License and is not the fallback when the profile has no model. The fallback is `qwen2.5:1.5b` (Apache-2.0). `llama3.2-vision:11b` carries the Llama 3.2 note that multimodal rights are not granted to an EU-domiciled individual or an EU-based company.
+
+An upgrade, a new install, and `wingman uninstall --purge` remove the old optional router when it is still present. If `docker compose ls` lists the project `wingman-laya`, that project is stopped and its volumes are removed. The checkout at `/var/lib/wingman/src/laya` and the env keys `LAYA_API_KEY`, `LAYA_GIT`, `LAYA_REF`, and `LAYA_PYTHON_IMAGE` are removed when they exist. The upgrade removes only file copies of the Laya Router. A function an admin added by hand stays in the chat database. Delete that one in Admin > Functions. Each of those steps does nothing when the piece is already gone.
 
 `wingman help` and `wingman help <topic>` print the same plain-language notes the wizard shows (for example `wingman help vllm`, `wingman help docling`, `wingman help entra`).
 

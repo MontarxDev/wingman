@@ -85,6 +85,8 @@ def normalize(raw: dict) -> dict:
     if "vllm" in addons:
         addons = [name for name in addons if name != "vllm"]
         answers.setdefault("engine", "vllm")
+    # A retired optional add-on in an old answers file is ignored.
+    addons = [name for name in addons if name != "laya"]
     if answers.get("m365"):
         addons.append("m365")
     answers["addons"] = sorted(set(addons))
@@ -98,6 +100,25 @@ def normalize(raw: dict) -> dict:
         if engine not in {"ollama", "vllm", "both"}:
             raise ValueError("engine must be ollama, vllm, or both")
         answers["engine"] = engine
+    from lib.models import ROLE_PRESETS, default_role_map, parse_flag, role_preset
+
+    # A preset fills in gaps. An explicit US-only switch and a supplied role
+    # map stay. Finance does not replace a model the admin already chose.
+    explicit = parse_flag(answers.get("us_only")) if "us_only" in answers else False
+    preset_name = str(answers.get("preset") or "")
+    if preset_name in ROLE_PRESETS:
+        chosen = role_preset(preset_name)
+        us_only = chosen["us_only"] or explicit
+        base = default_role_map(us_only=True) if us_only else dict(chosen["roles"])
+        given = {key: value for key, value in (answers.get("role_map") or {}).items() if value}
+        answers["role_map"] = {**base, **given}
+        answers["us_only"] = us_only
+        if answers.get("model") and "main" not in given:
+            answers["role_map"]["main"] = answers["model"]
+        elif not answers.get("model"):
+            answers["model"] = answers["role_map"]["main"]
+    elif "us_only" in answers:
+        answers["us_only"] = explicit
     from lib.branding import BrandingError, accept_answers
 
     try:
@@ -249,7 +270,8 @@ def _run(
     env: dict | None = None,
     check: bool = True,
     input_text: str | None = None,
-) -> int:
+    return_output: bool = False,
+) -> int | str:
     log("$ " + " ".join(command))
     process = subprocess.Popen(
         command,
@@ -265,8 +287,10 @@ def _run(
         process.stdin.close()
     assert process.stdout is not None
     kept: list[str] = []
+    captured: list[str] = []
     for line in process.stdout:
         raw = line.rstrip("\n")
+        captured.append(raw)
         if hasattr(log, "feed"):
             log.feed(raw)
         elif not hide_progress_line(raw):
@@ -288,6 +312,8 @@ def _run(
         if kept:
             message = message + "\n" + "\n".join(kept[-20:])
         raise RuntimeError(message)
+    if return_output:
+        return "\n".join(captured)
     return code
 
 
@@ -373,7 +399,7 @@ def profiles_for(env: dict) -> list[str]:
         selected.append("code")
         selected.append("kuma")
     for addon in env.get("WINGMAN_ADDONS", "").split(","):
-        if addon and addon != "vllm" and not (e2e and addon == "laya"):
+        if addon and addon != "vllm":
             selected.append(addon)
     engine = env.get("WINGMAN_ENGINE", "ollama")
     if engine in {"vllm", "both"} and not e2e:
@@ -393,8 +419,6 @@ def install_steps(answers: dict) -> list:
         Step("prepare", "Preparing the server", 8),
         Step("settings", "Saving settings and folders", 1),
     ]
-    if "laya" in (answers.get("addons") or []) and not pull_only and not e2e:
-        steps.append(Step("laya", "Building the Laya add-on", 8))
     if hold:
         steps.append(Step("egress-open", "Opening download access", 1))
     steps.append(Step("images", "Downloading container images", 20))
@@ -491,7 +515,8 @@ def _compose(
     check: bool = True,
     progress: str = "quiet",
     input_text: str | None = None,
-) -> int:
+    return_output: bool = False,
+) -> int | str:
     command = ["docker", "compose", "--progress", progress, "--env-file", str(STATE / "env"), "-f", str(COMPOSE)]
     gpu = STATE / "gpu.yml"
     if gpu.exists():
@@ -515,7 +540,8 @@ def _compose(
     for name in profiles:
         command.extend(["--profile", name])
     command.extend(args)
-    return _run(command, log, cwd=ROOT / "compose", check=check, input_text=input_text)
+    extra = {"return_output": True} if return_output else {}
+    return _run(command, log, cwd=ROOT / "compose", check=check, input_text=input_text, **extra)
 
 
 def _write_gpu_override(info: dict, versions: dict | None = None) -> None:
@@ -570,7 +596,6 @@ _IMAGE_GB = {
     "searxng": 1,
     "n8n": 2,
     "m365": 1,
-    "laya": 1,
 }
 
 
@@ -586,7 +611,7 @@ def download_plan_lines(env: dict, *, gpu: bool) -> list[str]:
     if not e2e and engine in {"vllm", "both"}:
         parts.append(("vLLM image", _IMAGE_GB["vllm"]))
     addons = set(filter(None, (env.get("WINGMAN_ADDONS") or "").split(",")))
-    for addon, label in (("searxng", "web search image"), ("n8n", "n8n image"), ("m365", "Microsoft 365 image"), ("laya", "Laya image")):
+    for addon, label in (("searxng", "web search image"), ("n8n", "n8n image"), ("m365", "Microsoft 365 image")):
         if addon in addons:
             parts.append((label, _IMAGE_GB[addon]))
     image_total = sum(size for _, size in parts)
@@ -1017,10 +1042,6 @@ def _apply(raw: dict, log=log_print) -> dict:
         log(line)
     if pull_only:
         log("This run only downloads images and models. Setup is not finished until you install again without --pull-only.")
-    if "laya" in answers["addons"] and not pull_only:
-        if hasattr(log, "begin"):
-            log.begin("laya")
-        _ensure_laya(env, log)
     hold_updates = not answers.get("e2e") and not answers.get("skip_firewall")
     # The compose file always names the proxy. Skip that name when this run
     # does not start it, so the model download uses the container network.
@@ -1038,6 +1059,8 @@ def _apply(raw: dict, log=log_print) -> dict:
     else:
         log("Leaving container egress unchanged for this run.")
     ensure_postgres_tls(STATE / "secrets" / "postgres")
+
+    _retire_laya(log)
 
     def _download_images() -> None:
         if hasattr(log, "begin"):
@@ -1099,6 +1122,7 @@ def _apply(raw: dict, log=log_print) -> dict:
             log.begin("chat")
         log(f"Downloading the Ollama chat model ({model}).")
         _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
+        _verify_ollama_model(env, log, model)
     else:
         if hasattr(log, "begin"):
             log.begin("chat")
@@ -1107,6 +1131,20 @@ def _apply(raw: dict, log=log_print) -> dict:
         log.begin("embed")
     log(f"Downloading the embedding model ({embed_pull}).")
     _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", embed_pull)
+    _verify_ollama_model(env, log, embed_pull)
+    task_model = env.get("WINGMAN_TASK_MODEL") or ""
+    pulled = {embed_pull}
+    if engine in {"ollama", "both"}:
+        pulled.add(env.get("WINGMAN_OLLAMA_MODEL") or env["WINGMAN_MODEL"])
+    if task_model and task_model not in pulled:
+        from lib.models import find_candidate
+
+        task_item = find_candidate(task_model)
+        task_tag = task_item.ollama_tag if task_item is not None else ""
+        if task_tag and ":latest" not in task_tag:
+            log(f"Downloading the task model ({task_tag}).")
+            _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", task_tag)
+            _verify_ollama_model(env, log, task_tag)
     if not pull_only:
         # Direct to the proxy, not through the guard. The first call loads the
         # model. The second shows whether a later knowledge create is past that.
@@ -1474,43 +1512,144 @@ def _close_setup_port() -> None:
         subprocess.run(["ufw", "delete", "allow", f"{setup_port()}/tcp"], check=False, capture_output=True)
 
 
-def _ensure_laya(env: dict, log) -> None:
-    dest = Path("/var/lib/wingman/src/laya")
-    if not dest.exists():
-        _run(["git", "clone", env["LAYA_GIT"], str(dest)], log)
-    _run(["git", "fetch", "--depth", "1", "origin", env["LAYA_REF"]], log, cwd=dest)
-    _run(["git", "checkout", "--detach", env["LAYA_REF"]], log, cwd=dest)
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=dest, text=True).strip()
-    if revision != env["LAYA_REF"]:
-        raise RuntimeError(f"Laya checkout {revision} did not match the pinned commit {env['LAYA_REF']}.")
-    override = ROOT / "addons" / "laya" / "network.yml"
-    _run(
-        [
-            "docker",
-            "compose",
-            "-f",
-            str(dest / "compose.yaml"),
-            "-f",
-            str(dest / "compose.http.yaml"),
-            "-f",
-            str(override),
-            "up",
-            "-d",
-            "--build",
-            "laya-serve",
-        ],
-        log,
-        cwd=dest,
-        env={
-            **os.environ,
-            "LAYA_API_KEY": env["LAYA_API_KEY"],
-            "LAYA_DEVICE": "cpu",
-            "LAYA_PYTHON_IMAGE": env.get("LAYA_PYTHON_IMAGE", ""),
-            "COMPOSE_PROJECT_NAME": "wingman-laya",
-            "DO_NOT_TRACK": "1",
-            "HF_HUB_DISABLE_TELEMETRY": "1",
-        },
-    )
+def _ollama_manifest_path(model: str) -> str:
+    if ":" in model:
+        name, tag = model.rsplit(":", 1)
+    else:
+        name, tag = model, "latest"
+    if "/" in name:
+        folder = name
+    else:
+        folder = f"library/{name}"
+    return f"/root/.ollama/models/manifests/registry.ollama.ai/{folder}/{tag}"
+
+
+def _compose_project_rows(text: str) -> list:
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        rows = []
+        for line in raw.splitlines():
+            line = line.strip()
+            if line:
+                rows.append(json.loads(line))
+        return rows
+    if isinstance(parsed, dict):
+        return [parsed]
+    return list(parsed)
+
+
+def _command_ok(result) -> bool:
+    """A string or a zero exit is success. A failed compose down is not."""
+    if result is None or isinstance(result, str):
+        return True
+    code = getattr(result, "returncode", None)
+    if code is None and isinstance(result, (tuple, list)) and result:
+        code = result[-1]
+    return code in (0, None)
+
+
+def _retire_laya(log, runner=None, *, env_path=None, src=None, functions_dir=None) -> list[str]:
+    """Remove the old optional router from an existing install.
+
+    Each step is a no-op when that piece is already gone. A second run does nothing.
+    """
+    done: list[str] = []
+
+    def run(argv):
+        if runner is None:
+            return subprocess.run(argv, capture_output=True, text=True, check=False)
+        return runner(argv, log)
+
+    def text_of(result) -> str:
+        if isinstance(result, str):
+            return result
+        return str(getattr(result, "stdout", "") or "")
+
+    try:
+        listed = text_of(run(["docker", "compose", "ls", "-a", "--format", "json"]))
+        projects = _compose_project_rows(listed)
+    except (OSError, json.JSONDecodeError, subprocess.SubprocessError):
+        projects = []
+        log("Could not list compose projects. The old router project is left until a later run.")
+    if any(str(row.get("Name") or row.get("name") or "") == "wingman-laya" for row in projects):
+        stopped = run(["docker", "compose", "-p", "wingman-laya", "down", "--remove-orphans", "--volumes"])
+        if _command_ok(stopped):
+            done.append("stopped")
+            log("Stopped the old wingman-laya project and removed its volumes.")
+        else:
+            log("The old wingman-laya project is still listed. The stop command did not succeed.")
+    source = Path(src) if src is not None else Path("/var/lib/wingman/src/laya")
+    if source.exists():
+        shutil.rmtree(source)
+        done.append("src")
+        log("Removed the old router checkout.")
+    path = Path(env_path) if env_path is not None else (STATE / "env")
+    if path.is_file():
+        keys = {"LAYA_API_KEY", "LAYA_GIT", "LAYA_REF", "LAYA_PYTHON_IMAGE"}
+        lines = path.read_text().splitlines()
+        kept = [line for line in lines if line.split("=", 1)[0] not in keys]
+        if kept != lines:
+            path.write_text(("\n".join(kept) + "\n") if kept else "")
+            done.append("env")
+            log("Removed the old router settings from the env file.")
+    functions = Path(functions_dir) if functions_dir is not None else (STATE / "openwebui-functions")
+    if functions.exists():
+        removed = False
+        targets = [functions] if functions.is_file() else [item for item in functions.rglob("*") if item.is_file()]
+        for item in targets:
+            label = item.name.lower()
+            body = item.read_text(errors="replace")[:8000].lower()
+            if "laya" in label or ("laya" in body and "router" in body):
+                item.unlink()
+                removed = True
+        if removed:
+            done.append("function")
+            log("Removed the registered Laya Router chat function.")
+    return done
+
+
+def _verify_ollama_model(env: dict, log, model: str) -> None:
+    """Read the pulled manifest and the model blob, then refuse a hash mismatch.
+
+    Any failed check removes the model before the error is raised.
+    """
+    from lib.models import DigestError, find_candidate, model_layer_digest, verify_ollama_manifest
+
+    def remove() -> None:
+        _compose(env, log, "exec", "-T", "ollama", "ollama", "rm", model, check=False)
+
+    item = find_candidate(model)
+    if item is None or not dict(item.files).get("ollama-model"):
+        remove()
+        raise RuntimeError(f"No recorded file hash for {model}. The download was removed.")
+    try:
+        manifest_text = _compose(env, log, "exec", "-T", "ollama", "cat", _ollama_manifest_path(model), return_output=True)
+        manifest = json.loads(str(manifest_text))
+    except (SystemExit, RuntimeError, json.JSONDecodeError, OSError) as exc:
+        remove()
+        raise RuntimeError(f"{model} was removed because its manifest could not be read.") from exc
+    try:
+        digest = model_layer_digest(manifest)
+    except DigestError as exc:
+        remove()
+        raise RuntimeError(f"{model} was removed because its manifest has no model layer.") from exc
+    blob = "/root/.ollama/models/blobs/sha256-" + digest.removeprefix("sha256:")
+    try:
+        summed = str(_compose(env, log, "exec", "-T", "ollama", "sha256sum", blob, return_output=True))
+    except (SystemExit, RuntimeError) as exc:
+        remove()
+        raise RuntimeError(f"{model} was removed because its weight hash could not be computed.") from exc
+    blob_sha = summed.split()[0] if summed.split() else ""
+    try:
+        verify_ollama_manifest(item, manifest, blob_sha)
+    except DigestError as exc:
+        remove()
+        raise RuntimeError(str(exc)) from exc
+    log(f"Checked the file hash for {model}.")
 
 
 def set_domain(domain: str, log=log_print) -> dict:

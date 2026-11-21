@@ -58,10 +58,10 @@ Caddy requests a certificate by itself. Leave ports 80 and 443 open.
 - Caddy for HTTP and, once a domain is set, automatic HTTPS
 - Docling for office documents, and a code runner with no outbound network
 - A drop folder per group at `/srv/wingman/shared/<group>`
-- Optional SearXNG, n8n, Microsoft 365 (read-only, each person's own work or school sign-in; personal Outlook.com is not supported), and Laya
+- Optional SearXNG, n8n, and Microsoft 365 (read-only, each person's own work or school sign-in; personal Outlook.com is not supported)
 - ClamAV in front of document conversion, encrypted restic backups, and Uptime Kuma on localhost
 
-n8n and Laya are off unless you enable them. n8n's license is for internal use, not for reselling or hosting it for others. Laya is experimental. It cannot attach a knowledge base outside the signed-in person's groups.
+n8n is off unless you enable it. n8n's license is for internal use, not for reselling or hosting it for others.
 
 The installer reads the GPU count, VRAM, compute capability, CPU, memory, and free disk, then ranks models that fit. A server with no NVIDIA GPU stays on Ollama and a 4-bit model sized to the memory and the core count. vLLM is not recommended there, Docling stays on the CPU image, and the speed note is a planning estimate rather than a measured benchmark. A model is offered only when it can call tools, hold at least a 32k context for document search, and follow instructions well enough to draft a report. Ollama is the GGUF 4-bit default. vLLM (AWQ or GPTQ 4-bit) is the better engine when many people chat at once. Either engine, or both, can be selected in the wizard and changed later without reinstalling or deleting chats:
 
@@ -112,7 +112,7 @@ sudo wingman uninstall --yes
 
 `sudo wingman uninstall --yes` stops services and keeps files and data. `sudo wingman uninstall --yes --purge` deletes Wingman's files and units, including the egress proxy `path.conf` drop-in, and keeps Docker volumes. Before it removes `/etc/wingman`, it copies `/etc/wingman/env` to `/var/lib/wingman-recovery/env` (directory root:root mode 0700, file root:root mode 0600) and writes that copy again after the other files are gone. A standard install leaves `localdesk_caddy-config`, `localdesk_caddy-data`, `localdesk_ollama`, `localdesk_pgdata`, `localdesk_skillspector`, and `localdesk_webui`. `sudo apt purge wingman` removes the package and does that same cleanup, including the recovery copy if it runs first. A later install that finds the saved password says the saved settings were found and the data is kept. If the volumes are still there and no saved password exists, install offers three choices: restore the env file from backup into `/etc/wingman/env` or `/var/lib/wingman-recovery/env`, type the previous database password and the previous admin password, or delete the named volumes and start empty. Deleting requires you to type `delete`. On the command line the flag is `--reset-volumes`. An unreadable Docker volume list is a separate error with Retry.
 
-`wingman update` prints the pinned changelog, checks registry digests, asks you to type `yes`, and takes an encrypted backup before it pulls. `wingman components` lists every pinned component, the installed version, and any newer digest recorded on the server. An update still waits for `--yes`, takes a backup, and rolls back if the health check fails. ClamAV signatures are the only automatic update. `wingman help clamav` (and `restic`, `kuma`, `n8n`, `laya`) explains the optional pieces.
+`wingman update` prints the pinned changelog, checks registry digests, asks you to type `yes`, and takes an encrypted backup before it pulls. `wingman components` lists every pinned component, the installed version, and any newer digest recorded on the server. An update still waits for `--yes`, takes a backup, and rolls back if the health check fails. ClamAV signatures are the only automatic update. `wingman help clamav` (and `restic`, `kuma`, `n8n`) explains the optional pieces.
 
 `sudo wingman sync-groups --map snapshot.json` replaces managed group membership from a JSON object of email to group names. An empty list removes that person from every managed group.
 

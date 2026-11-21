@@ -72,6 +72,8 @@ class HardeningTests(unittest.TestCase):
         self.assertIn("NODES_EXCLUDE", text)
         proxy = (ROOT / "compose" / "ollama_proxy.py").read_text()
         self.assertIn("/api/create", proxy)
+        self.assertIn("/api/pull", proxy)
+        self.assertIn("/api/copy", proxy)
         self.assertIn("think", proxy)
         compose_proxy = text.split("ollama-proxy:", 1)[1].split("open-webui:", 1)[0]
         self.assertIn("ollama_proxy.py", compose_proxy)
@@ -81,17 +83,11 @@ class HardeningTests(unittest.TestCase):
         self.assertNotIn("8790", text)
 
     def test_other_build_files_have_no_floating_tags(self):
-        for path in (
-            ROOT / "sandbox" / "Dockerfile",
-            ROOT / "addons" / "laya" / "network.yml",
-        ):
-            text = path.read_text()
-            self.assertNotIn(":latest", text, path.name)
-            self.assertIn("@sha256:", text, path.name)
-        laya = (ROOT / "addons" / "laya" / "network.yml").read_text()
-        self.assertIn("ports: []", laya)
-        self.assertIn("no-new-privileges:true", laya)
-        self.assertIn("cap_drop:", laya)
+        dockerfile = ROOT / "sandbox" / "Dockerfile"
+        text = dockerfile.read_text()
+        self.assertNotIn(":latest", text, dockerfile.name)
+        self.assertIn("@sha256:", text, dockerfile.name)
+        self.assertFalse((ROOT / "addons" / "laya").exists())
         searx = (ROOT / "compose" / "searxng" / "settings.yml").read_text()
         self.assertIn("enable_metrics: false", searx)
 

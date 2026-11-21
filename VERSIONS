@@ -17,9 +17,4 @@ VLLM_IMAGE=vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c
 CLAMAV_IMAGE=clamav/clamav:1.5.4@sha256:e19130cdebaeacc71fa46eab3ed6f69941f2f22aa5e08d55e9197f8edf43ce5e
 KUMA_IMAGE=louislam/uptime-kuma:2.5.6@sha256:9912da7d7d9b6ddc0c2d904beb84d24689c1ed9c33b81419eb9008663a92a329
 OAUTH2_PROXY_IMAGE=quay.io/oauth2-proxy/oauth2-proxy:v7.15.5@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916
-# Laya is cloned from this commit (release 0.4.13) only when the add-on is enabled.
-# The Python base for that build is digest-pinned. The checkout must match LAYA_REF.
-LAYA_GIT=https://github.com/NandhaKishorM/laya.git
-LAYA_REF=6f0496f797dc7127265d62e1543a62de507d943c
-LAYA_PYTHON_IMAGE=python:3.11-slim-trixie@sha256:cce12316475d7d56d605f76e1d811d0dc4e7227f2d4afd29951521264f504ff8
 MS365_SCOPES=Mail.Read Calendars.Read Files.Read User.Read

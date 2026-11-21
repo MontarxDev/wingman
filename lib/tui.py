@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from lib.models import machine_profile, suggest_defaults
+from lib.models import FINANCE_ROLES, OPEN_ROLES, machine_profile, suggest_defaults
 
 
 PRESETS = {
@@ -25,6 +25,8 @@ PRESETS = {
         "memory_user_toggle": False,
         "addons": [],
         "groups": ["finance", "audit"],
+        "us_only": True,
+        "role_map": dict(FINANCE_ROLES),
         "recommended": False,
     },
     "schools": {
@@ -37,6 +39,8 @@ PRESETS = {
         "memory_user_toggle": False,
         "addons": [],
         "groups": ["staff", "students"],
+        "us_only": False,
+        "role_map": dict(OPEN_ROLES),
         "recommended": True,
     },
     "small-business": {
@@ -49,6 +53,8 @@ PRESETS = {
         "memory_user_toggle": True,
         "addons": [],
         "groups": ["team"],
+        "us_only": False,
+        "role_map": dict(OPEN_ROLES),
         "recommended": False,
     },
     "email-contract": {
@@ -61,6 +67,8 @@ PRESETS = {
         "memory_user_toggle": False,
         "addons": [],
         "groups": ["legal", "contracts"],
+        "us_only": False,
+        "role_map": dict(OPEN_ROLES),
         "recommended": False,
     },
 }
@@ -224,9 +232,13 @@ class Installer:
     def answers(self) -> dict:
         preset = PRESETS.get(self.values.get("preset") or "", {})
         engine = self.values.get("engine") or self.profile.get("engine") or "ollama"
-        model = self.values.get("model") or self.profile.get("model") or "qwen2.5:3b"
+        model = self.values.get("model") or self.profile.get("model") or "qwen2.5:1.5b"
         groups = preset.get("groups") or ["staff"]
         addons = list(preset.get("addons") or [])
+        us_only = bool(preset.get("us_only"))
+        role_map = dict(preset.get("role_map") or {})
+        if us_only and role_map.get("main"):
+            model = role_map["main"]
         if self.values.get("web") == "on" and "searxng" not in addons:
             addons.append("searxng")
         if self.values.get("web") == "off":
@@ -250,6 +262,8 @@ class Installer:
             "four_bit": self.values.get("four_bit", "on") != "off",
             "vllm_quant": "none" if self.values.get("four_bit") == "off" else (self.values.get("quant") or "awq"),
             "tier": self.profile.get("tier") or "",
+            "us_only": us_only,
+            "role_map": role_map,
         }
 
     def render(self, width: int = 78) -> str:
@@ -357,6 +371,9 @@ class Installer:
         self.values["chat_retention_days"] = preset["chat_retention_days"]
         self.values["memory"] = "on" if preset["memory_enabled"] else "off"
         self.values["web"] = "on" if "searxng" in preset["addons"] else "off"
+        self.values["us_only"] = bool(preset.get("us_only"))
+        if preset.get("us_only") and preset.get("role_map"):
+            self.values["model"] = preset["role_map"]["main"]
 
     def _missing(self) -> str:
         email = str(self.values.get("admin_email") or "")
@@ -637,8 +654,8 @@ def _model_choices(profile: dict) -> list[Choice]:
     if not rows:
         rows.append(
             Choice(
-                suggested or "qwen2.5:3b",
-                suggested or "qwen2.5:3b",
+                suggested or "qwen2.5:1.5b",
+                suggested or "qwen2.5:1.5b",
                 "This is the model new chats use.",
                 "You would pick a different size.",
                 ("It is in the tested catalog.",),
