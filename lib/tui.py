@@ -27,6 +27,7 @@ PRESETS = {
         "groups": ["finance", "audit"],
         "us_only": True,
         "role_map": dict(FINANCE_ROLES),
+        "network_mode": "airgap",
         "recommended": False,
     },
     "schools": {
@@ -41,6 +42,7 @@ PRESETS = {
         "groups": ["staff", "students"],
         "us_only": False,
         "role_map": dict(OPEN_ROLES),
+        "network_mode": "airgap",
         "recommended": True,
     },
     "small-business": {
@@ -55,6 +57,7 @@ PRESETS = {
         "groups": ["team"],
         "us_only": False,
         "role_map": dict(OPEN_ROLES),
+        "network_mode": "online",
         "recommended": False,
     },
     "email-contract": {
@@ -69,6 +72,7 @@ PRESETS = {
         "groups": ["legal", "contracts"],
         "us_only": False,
         "role_map": dict(OPEN_ROLES),
+        "network_mode": "airgap",
         "recommended": False,
     },
 }
@@ -264,6 +268,7 @@ class Installer:
             "tier": self.profile.get("tier") or "",
             "us_only": us_only,
             "role_map": role_map,
+            "network_mode": self.values.get("network") or preset.get("network_mode") or "airgap",
         }
 
     def render(self, width: int = 78) -> str:
@@ -372,6 +377,7 @@ class Installer:
         self.values["memory"] = "on" if preset["memory_enabled"] else "off"
         self.values["web"] = "on" if "searxng" in preset["addons"] else "off"
         self.values["us_only"] = bool(preset.get("us_only"))
+        self.values["network"] = preset.get("network_mode") or "airgap"
         if preset.get("us_only") and preset.get("role_map"):
             self.values["model"] = preset["role_map"]["main"]
 
@@ -391,6 +397,7 @@ def build_installer(hardware, *, existing: dict | None = None, lspci: str = "", 
     existing = existing or {}
     values = {
         "preset": existing.get("preset") or "schools",
+        "network": existing.get("network_mode") or PRESETS.get(existing.get("preset") or "schools", {}).get("network_mode") or "airgap",
         "engine": existing.get("engine") or defaults["engine"],
         "model": existing.get("model") or defaults["model"],
         "four_bit": "off" if existing.get("four_bit") is False else "on",
@@ -422,6 +429,30 @@ def build_installer(hardware, *, existing: dict | None = None, lspci: str = "", 
             "Chat engine",
             _engine_choices(profile),
             "Ollama is the usual engine. vLLM needs an NVIDIA GPU.",
+        ),
+        _choice_section(
+            "network",
+            "Network mode",
+            [
+                Choice(
+                    "airgap",
+                    "Air-gapped",
+                    "Outbound traffic stays blocked except DNS, time, the directory, the log server, and backup.",
+                    "Catalog refresh and model downloads stay off until an admin opens a window.",
+                    ("Finance and schools start here.", "A reboot closes a temporary window."),
+                    ("New models are not downloaded while this is on.",),
+                    recommended=True,
+                ),
+                Choice(
+                    "online",
+                    "Online, allowlist only",
+                    "Package mirrors, the catalog, and virus updates are allowed. The model hub is reached only by Wingman's downloader.",
+                    "The server is not open to the rest of the internet.",
+                    ("Small business starts here.", "Nothing is allowed that is not on the list."),
+                    ("Model downloads stop again if an admin switches back to air-gap.",),
+                ),
+            ],
+            "One choice. Admins can change it later with a confirmation.",
         ),
         _choice_section(
             "model",

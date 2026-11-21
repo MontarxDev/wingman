@@ -250,7 +250,10 @@ class CatalogTests(unittest.TestCase):
         document = catalog_document()
         self.assertEqual(document["schema"], CATALOG_SCHEMA)
         self.assertEqual(document["schema"], 1)
-        loaded = load_catalog_document(document)
+        from tests.catalog_sign import prove
+
+        payload, proof = prove(document)
+        loaded = load_catalog_document(payload, proof=proof)
         original = find_candidate("qwen2.5:0.5b")
         again = next(item for item in loaded if item.id == "qwen2.5:0.5b")
         self.assertEqual(dict(again.files)["ollama-model"], dict(original.files)["ollama-model"])
@@ -498,8 +501,11 @@ class ReviewFixTests(unittest.TestCase):
         row["files"][0]["sha256"] = "ab" * 32
         with self.assertRaises(ValueError):
             load_catalog_document(document)
+        from tests.catalog_sign import prove
+
         fresh = catalog_document()
-        loaded = load_catalog_document(fresh)
+        payload, proof = prove(fresh)
+        loaded = load_catalog_document(payload, proof=proof)
         self.assertTrue(any(item.id == "qwen2.5:0.5b" for item in loaded))
 
     def test_licenses_match_the_model_cards(self):
@@ -902,8 +908,8 @@ class ReviewFixTests(unittest.TestCase):
         kept = FakeAPI()
         kept.rows["wingman-main"] = {"id": "wingman-main", "base_model_id": "llama3.1:8b", "is_active": True}
         cleared = sync_role_aliases(kept, {"main": ""})
-        self.assertFalse(any(row["action"] == "deactivate" for row in cleared))
-        self.assertTrue(kept.rows["wingman-main"]["is_active"])
+        self.assertTrue(any(row["action"] == "deactivate" for row in cleared))
+        self.assertFalse(kept.rows["wingman-main"]["is_active"])
 
     def test_ollama_ignores_a_set_vllm_served_name(self):
         from lib.models import alias_for

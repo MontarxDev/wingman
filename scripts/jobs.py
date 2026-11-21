@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -216,6 +217,103 @@ def reboot() -> int:
     return 0
 
 
+def _state_root() -> Path:
+    return Path(os.environ.get("WINGMAN_STATE") or "/etc/wingman")
+
+
+def catalog() -> int:
+    """Daily catalog refresh. Air-gap and a closed window do not fetch."""
+    import urllib.request
+
+    from lib.catalog_feed import CatalogError, ingest_feed
+    from lib.network import downloads_open, effective_mode, load_state
+
+    root = _state_root()
+    mode = effective_mode(load_state(root))
+    if not downloads_open(mode):
+        print("Catalog refresh is off while the server is air-gapped.")
+        return 0
+    env_path = root / "env"
+    url = ""
+    if env_path.is_file():
+        for line in env_path.read_text().splitlines():
+            if line.startswith("WINGMAN_CATALOG_URL="):
+                url = line.split("=", 1)[1].strip().strip('"')
+    key_path = Path(os.environ.get("WINGMAN_CATALOG_PUBKEY") or "/opt/wingman/supply/catalog-pubkey.asc")
+    finger_path = Path(os.environ.get("WINGMAN_CATALOG_FINGERPRINT") or "/opt/wingman/supply/catalog-fingerprint.txt")
+    if not url or not key_path.is_file() or not finger_path.is_file():
+        print("Catalog refresh is not configured. The public key is installed by the owner, not generated here.")
+        return 0
+    fingerprint = ""
+    for line in finger_path.read_text().splitlines():
+        text = line.strip()
+        if text and not text.startswith("#"):
+            fingerprint = text.split()[0]
+            break
+    if not fingerprint:
+        print("Catalog refresh is not configured. The public key is installed by the owner, not generated here.")
+        return 0
+    try:
+        base = url.rstrip("/")
+        catalog_bytes = urllib.request.urlopen(base, timeout=30).read()
+        signature = urllib.request.urlopen(base + ".asc", timeout=30).read()
+        manifest = urllib.request.urlopen(base + ".sha256", timeout=30).read()
+        ingest_feed(
+            root,
+            catalog_bytes,
+            signature,
+            manifest,
+            key_path.read_bytes(),
+            fingerprint,
+            us_only=(root / "env").read_text().find("WINGMAN_US_ONLY=1") >= 0 if env_path.is_file() else False,
+            actor="wingman",
+            audit_root=root / "audit",
+            mode=mode,
+        )
+    except (OSError, CatalogError, ValueError) as exc:
+        print(f"Catalog refresh did not apply: {exc}")
+        return 0
+    print("Catalog refresh checked the signed feed.")
+    return 0
+
+
+def model_update() -> int:
+    """Check for pinned updates while the server is online. Downloads stay on the admin action."""
+    from lib.catalog_feed import update_flags
+    from lib.network import downloads_open, effective_mode, load_state
+
+    root = _state_root()
+    mode = effective_mode(load_state(root))
+    if not downloads_open(mode):
+        print("Model update checks are off while the server is air-gapped.")
+        return 0
+    flags = update_flags(root, mode=mode)
+    ready = [name for name, due in flags.items() if due]
+    if ready:
+        print("Update available: " + ", ".join(ready))
+    else:
+        print("No model update is waiting.")
+    return 0
+
+
+def network_boot() -> int:
+    from lib.network import fail_closed_on_boot, read_boot_id
+
+    root = _state_root()
+    fail_closed_on_boot(root, boot_id=read_boot_id(), audit_root=root / "audit")
+    print("Network mode checked at boot.")
+    return 0
+
+
+def network_revert() -> int:
+    from lib.network import revert_window
+
+    root = _state_root()
+    revert_window(root, audit_root=root / "audit")
+    print("The online window is closed.")
+    return 0
+
+
 JOBS = {
     "freshness": freshness,
     "identity": identity,
@@ -224,6 +322,10 @@ JOBS = {
     "advisory": advisory,
     "backup": backup,
     "reboot": reboot,
+    "catalog": catalog,
+    "model-update": model_update,
+    "network-boot": network_boot,
+    "network-revert": network_revert,
 }
 
 

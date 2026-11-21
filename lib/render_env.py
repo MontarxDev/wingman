@@ -352,6 +352,8 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "WINGMAN_AUTO_REBOOT": answers.get("auto_reboot") or "off",
             "WINGMAN_TLS_SOURCE": answers.get("tls_source") or "acme",
             "HF_HUB_OFFLINE": "1",
+            "WINGMAN_NETWORK_MODE": answers.get("network_mode") or "airgap",
+            "WINGMAN_OLLAMA_PULL": "0" if (answers.get("network_mode") or "airgap") == "airgap" else "1",
             "WINGMAN_RERANKER_REVISION": (find_candidate(reranker).revision if reranker and find_candidate(reranker) else ""),
             "WINGMAN_US_ONLY": "1" if us_only else "0",
             "RAG_FULL_CONTEXT": _flag(bool(answers.get("e2e") or small_model)),

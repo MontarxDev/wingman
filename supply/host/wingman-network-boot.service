@@ -1,0 +1,13 @@
+[Unit]
+Description=Start Wingman air-gapped when a timed window does not belong to this boot
+DefaultDependencies=no
+Before=network-pre.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/wingman/scripts/jobs.py network-boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=network-pre.target

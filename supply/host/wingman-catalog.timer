@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily signed catalog refresh
+
+[Timer]
+Unit=wingman-job@catalog.service
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -285,6 +285,10 @@ def alerts_for(metrics: dict) -> list[str]:
     days = metrics.get("cert_days")
     if isinstance(days, int) and days < 30:
         found.append("cert-expiry")
+    if metrics.get("network_switched"):
+        found.append("network-mode")
+    if metrics.get("catalog_mismatch"):
+        found.append("catalog-mismatch")
     return found
 
 

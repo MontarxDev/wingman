@@ -109,6 +109,8 @@ READ_COMMANDS = frozenset(
             "skillspector.policy.get",
             "models.library",
             "models.roles",
+            "network.status",
+            "catalog.status",
             "memory.policy_get",
         }
 )
@@ -138,6 +140,11 @@ REAUTH = frozenset(
         "models.install",
         "models.set_role",
         "models.remove",
+        "models.update",
+        "network.set",
+        "network.approve",
+        "catalog.refresh",
+        "catalog.approve",
         "chat.revoke",
         "chat.revoke_all",
         "chat.disable",
@@ -203,6 +210,8 @@ def _name(value: str) -> str:
 
 LONG_JOBS = {
     "models.install",
+    "models.update",
+    "catalog.refresh",
     "models.test",
     "components.update",
     "components.update_all",
@@ -269,6 +278,13 @@ class AdminAgent:
             "models.set_role": self.models_set_role,
             "models.install": self.models_install,
             "models.remove": self.models_remove,
+            "models.update": self.models_update,
+            "network.status": self.network_status,
+            "network.set": self.network_set,
+            "network.approve": self.network_approve,
+            "catalog.status": self.catalog_status,
+            "catalog.refresh": self.catalog_refresh,
+            "catalog.approve": self.catalog_approve,
             "models.default": self.models_default,
             "models.test": self.models_test,
             "engine.set": self.engine_set,
@@ -693,6 +709,15 @@ class AdminAgent:
         if days is not None:
             metrics["cert_days"] = days
         self._backup_metrics(metrics)
+        from lib.catalog_feed import catalog_age_days, catalog_banner, load_catalog_state
+        from lib.network import status as network_status
+
+        network = network_status(self.state)
+        catalog_state = load_catalog_state(self.state)
+        metrics["catalog_mismatch"] = any(
+            isinstance(row, dict) and row.get("label") == "catalog-mismatch" for row in (catalog_state.get("alerts") or [])
+        )
+        metrics["blocked_outbound"] = int(network.get("blocked_count") or 0)
         alerts = alerts_for(metrics)
         self._deliver_labels(alerts)
         from lib.setup import code_runner_health
@@ -706,6 +731,14 @@ class AdminAgent:
             "gpu": gpu,
             "alerts": alerts,
             "signatures": sig,
+            "network": network,
+            "catalog": {
+                "revision": catalog_state.get("revision") or 1,
+                "refreshed": catalog_state.get("refreshed") or "",
+                "age_days": catalog_age_days(self.state),
+                "banner": catalog_banner(int(catalog_state.get("revision") or 1), str(catalog_state.get("refreshed") or "")),
+            },
+            "blocked_outbound": list(network.get("blocked") or []),
         }
 
     def _compose_argv(self, *args: str) -> list[str]:
@@ -1674,7 +1707,9 @@ class AdminAgent:
         env = self._env()
         from lib.access import default_chat_group
 
+        from lib.catalog_feed import catalog_banner, load_catalog_state, update_flags
         from lib.models import MODEL_CATALOG, ROLES, alias_for, us_company
+        from lib.network import effective_mode, load_state
 
         us_only = env.get("WINGMAN_US_ONLY") == "1"
         roles = {}
@@ -1684,6 +1719,9 @@ class AdminAgent:
                 "model": env.get(f"WINGMAN_ROLE_{role.upper()}") or "",
             }
         catalog = [item.id for item in MODEL_CATALOG if not us_only or us_company(item)]
+        feed = load_catalog_state(self.state)
+        mode = effective_mode(load_state(self.state))
+        flags = update_flags(self.state, mode=mode)
         return {
             "engine": env.get("WINGMAN_ENGINE", "ollama"),
             "model": env.get("WINGMAN_MODEL", ""),
@@ -1693,6 +1731,11 @@ class AdminAgent:
             "default_group": default_chat_group(env),
             "us_only": us_only,
             "roles": roles,
+            "catalog_revision": int(feed.get("revision") or 1),
+            "catalog_refreshed": str(feed.get("refreshed") or ""),
+            "catalog_banner": catalog_banner(int(feed.get("revision") or 1), str(feed.get("refreshed") or "")),
+            "pending": [row.get("id") for row in (feed.get("pending") or []) if isinstance(row, dict)],
+            "updates": flags,
         }
 
     def _installed_models(self) -> set[str]:
@@ -1719,7 +1762,9 @@ class AdminAgent:
 
     def models_library(self, args: dict, actor: str) -> dict:
         del actor
+        from lib.catalog_feed import update_flags
         from lib.models import library_rows
+        from lib.network import effective_mode, load_state
 
         downloaded = args.get("downloaded") or []
         if isinstance(downloaded, str):
@@ -1739,6 +1784,7 @@ class AdminAgent:
             role=str(args.get("role") or ""),
             us_only=us_only,
             fit_gb=float(args["fit"]) if args.get("fit") not in (None, "") else None,
+            updates={key for key, ready in update_flags(self.state, mode=effective_mode(load_state(self.state))).items() if ready},
         )
         return {"models": rows}
 
@@ -1788,29 +1834,49 @@ class AdminAgent:
         if role == "task":
             changes["WINGMAN_TASK_MODEL"] = updated[role]
             changes["TASK_MODEL"] = alias_for("task")
-        self._update_env(changes)
-        path = self.state / "answers.json"
+        from lib.models import RoleSyncError, containers_for_role_change, stage_role_change
+
+        holder: dict = {}
+
+        def pull() -> None:
+            if role == "main":
+                holder["pulled"] = self._pull_role_model(updated[role])
+
+        def sync():
+            return self._sync_aliases(updated)
+
+        def rollback() -> None:
+            self._sync_aliases(current)
+
+        def save() -> None:
+            self._update_env(changes)
+            path = self.state / "answers.json"
+            try:
+                saved_answers = json.loads(path.read_text() or "{}") if path.is_file() else {}
+            except json.JSONDecodeError:
+                saved_answers = {}
+            if not isinstance(saved_answers, dict):
+                saved_answers = {}
+            saved_answers = save_role_assignment(saved_answers, role, updated[role], us_only=us_only)
+            path.write_text(json.dumps(saved_answers, indent=2) + "\n")
+            os.chmod(path, 0o600)
+            self._write_alias_preset(alias_for(role), updated[role])
+            self._refresh_runtime_env()
+
         try:
-            saved = json.loads(path.read_text() or "{}") if path.is_file() else {}
-        except json.JSONDecodeError:
-            saved = {}
-        if not isinstance(saved, dict):
-            saved = {}
-        saved = save_role_assignment(saved, role, updated[role], us_only=us_only)
-        path.write_text(json.dumps(saved, indent=2) + "\n")
-        os.chmod(path, 0o600)
-        self._write_alias_preset(alias_for(role), updated[role])
-        self._refresh_runtime_env()
+            aliases = stage_role_change(pull, sync, save, rollback)
+        except RoleSyncError as exc:
+            raise AgentError(str(exc)) from exc
         result = {
             "role": role,
             "model": updated[role],
             "alias": alias_for(role),
-            "aliases": self._sync_aliases(),
+            "aliases": aliases,
         }
         if role == "main":
-            result.update(self._swap_main_model(updated[role], env))
+            result.update(self._swap_main_model(updated[role], env, checked=True))
         else:
-            recreate = self._compose_argv("up", "-d", "--force-recreate", "--no-deps", "ollama-proxy")
+            recreate = self._compose_argv("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change(role))
             result["commands"] = [recreate]
             if self.execute:
                 self._checked(recreate)
@@ -1837,21 +1903,35 @@ class AdminAgent:
         path.write_text(json.dumps(updated, indent=2) + "\n")
         os.chmod(path, 0o600)
 
-    def _swap_main_model(self, name: str, env: dict) -> dict:
-        """Pull, check, and restart so chats that already use wingman-main follow the new base model."""
-        from lib.engine_swap import SwapBoard, SwapError
+    def _pull_role_model(self, name: str) -> list:
+        """Download and hash-check before a role is saved. A failed check leaves the role unchanged."""
         from lib.models import find_candidate
 
         commands = []
         item = find_candidate(name)
-        if item and item.ollama_tag:
-            pull = self._compose_argv("exec", "-T", "ollama", "ollama", "pull", item.ollama_tag)
-            commands.append(pull)
-            if self.execute:
-                text, code = self._checked(pull)
-                if code not in (0, None):
-                    raise AgentError(f"The model download failed ({code}). {text[-400:] or 'The pull did not finish.'}")
-                self._verify_pulled_model(item.ollama_tag)
+        if not item or not item.ollama_tag:
+            return commands
+        pull = self._compose_argv("exec", "-T", "ollama", "ollama", "pull", item.ollama_tag)
+        commands.append(pull)
+        if self.execute:
+            text, code = self._checked(pull)
+            if code not in (0, None):
+                raise AgentError(f"The model download failed ({code}). {text[-400:] or 'The pull did not finish.'}")
+            self._verify_pulled_model(item.ollama_tag)
+        return commands
+
+    def _swap_main_model(self, name: str, env: dict, *, checked: bool = False) -> dict:
+        """Pull, check, and restart so chats that already use wingman-main follow the new base model."""
+        from lib.engine_swap import SwapBoard, SwapError
+        from lib.models import find_candidate
+
+        if checked:
+            commands = []
+            item = find_candidate(name)
+            if item and item.ollama_tag:
+                commands.append(self._compose_argv("exec", "-T", "ollama", "ollama", "pull", item.ollama_tag))
+        else:
+            commands = self._pull_role_model(name)
         try:
             status = SwapBoard(self.state / "runtime" / "engine-swap.json").request(
                 model=name,
@@ -1890,10 +1970,28 @@ class AdminAgent:
         if status["phase"] == "steady":
             role_changes["WINGMAN_MODEL"] = name
             role_changes["WINGMAN_ENGINE"] = engine
-        self._update_env(role_changes)
-        self._write_alias_preset(alias_for("main"), name)
-        self._refresh_runtime_env()
-        aliases = self._sync_aliases()
+        from lib.models import ROLES, RoleSyncError, stage_role_change
+
+        previous = {item: self._env().get(f"WINGMAN_ROLE_{item.upper()}", "") for item in ROLES}
+        proposed = dict(previous)
+        proposed["main"] = name
+        self._pull_role_model(name)
+
+        def sync():
+            return self._sync_aliases(proposed)
+
+        def rollback() -> None:
+            self._sync_aliases(previous)
+
+        def save() -> None:
+            self._update_env(role_changes)
+            self._write_alias_preset(alias_for("main"), name)
+            self._refresh_runtime_env()
+
+        try:
+            aliases = stage_role_change(lambda: None, sync, save, rollback)
+        except RoleSyncError as exc:
+            raise AgentError(str(exc)) from exc
         from lib.models import containers_for_role_change
 
         recreate = self._compose_argv("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change("main"))
@@ -1998,6 +2096,154 @@ class AdminAgent:
         except DigestError as exc:
             self._remove_pulled_model(name)
             raise AgentError(str(exc)) from exc
+
+    def _caller_groups(self, actor: str) -> list[str]:
+        wanted = (actor or "").strip().lower()
+        for record in self._sessions().values():
+            if not isinstance(record, dict):
+                continue
+            if str(record.get("upn") or "").strip().lower() == wanted:
+                return [str(item) for item in (record.get("groups") or [])]
+        return []
+
+    def network_status(self, args: dict, actor: str) -> dict:
+        del args
+        from lib.network import status as network_status
+
+        return network_status(self.state, groups=self._caller_groups(actor))
+
+    def network_set(self, args: dict, actor: str) -> dict:
+        from lib.network import NetworkError, switch_mode
+
+        try:
+            result = switch_mode(
+                self.state,
+                actor=actor,
+                groups=self._caller_groups(actor),
+                mode=str(args.get("mode") or ""),
+                confirm=str(args.get("confirm") or ""),
+                reason=str(args.get("reason") or ""),
+                mfa_ok=True,
+                hours=args.get("hours"),
+                audit_root=self.audit,
+                catalog=str(args.get("catalog") or self._env().get("WINGMAN_CATALOG_URL") or ""),
+            )
+        except NetworkError as exc:
+            raise AgentError(str(exc)) from exc
+        self._deliver_labels(["network-mode"])
+        return result
+
+    def network_approve(self, args: dict, actor: str) -> dict:
+        from lib.network import NetworkError, approve_exit
+
+        try:
+            result = approve_exit(
+                self.state,
+                actor=actor,
+                groups=self._caller_groups(actor),
+                confirm=str(args.get("confirm") or ""),
+                reason=str(args.get("reason") or ""),
+                mfa_ok=True,
+                audit_root=self.audit,
+                catalog=str(args.get("catalog") or self._env().get("WINGMAN_CATALOG_URL") or ""),
+            )
+        except NetworkError as exc:
+            raise AgentError(str(exc)) from exc
+        self._deliver_labels(["network-mode"])
+        return result
+
+    def catalog_status(self, args: dict, actor: str) -> dict:
+        del args, actor
+        from lib.catalog_feed import catalog_banner, load_catalog_state
+
+        state = load_catalog_state(self.state)
+        revision = int(state.get("revision") or 1)
+        refreshed = str(state.get("refreshed") or "")
+        return {
+            "revision": revision,
+            "refreshed": refreshed,
+            "banner": catalog_banner(revision, refreshed),
+            "pending": [row.get("id") for row in (state.get("pending") or []) if isinstance(row, dict)],
+        }
+
+    def catalog_refresh(self, args: dict, actor: str) -> dict:
+        from lib.catalog_feed import CatalogError, ingest_feed
+        from lib.network import effective_mode, load_state
+
+        def blob(value) -> bytes:
+            if isinstance(value, bytes):
+                return value
+            if isinstance(value, str):
+                return value.encode()
+            return b""
+
+        try:
+            result = ingest_feed(
+                self.state,
+                blob(args.get("catalog")),
+                blob(args.get("signature")),
+                blob(args.get("manifest")),
+                blob(args.get("public_key")),
+                str(args.get("fingerprint") or ""),
+                us_only=self._env().get("WINGMAN_US_ONLY") == "1",
+                actor=actor,
+                audit_root=self.audit,
+                mode=effective_mode(load_state(self.state)),
+            )
+        except CatalogError as exc:
+            raise AgentError(str(exc)) from exc
+        return result
+
+    def catalog_approve(self, args: dict, actor: str) -> dict:
+        from lib.catalog_feed import CatalogError, approve_entry
+
+        try:
+            return approve_entry(
+                self.state,
+                str(args.get("model") or args.get("name") or ""),
+                actor=actor,
+                reason=str(args.get("reason") or ""),
+                audit_root=self.audit,
+            )
+        except CatalogError as exc:
+            raise AgentError(str(exc)) from exc
+
+    def models_update(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.catalog_feed import apply_pinned_update, keep_aliases, raise_mismatch_alert
+        from lib.models import DigestError, ROLES, find_candidate
+        from lib.network import downloads_open, effective_mode, load_state
+
+        name = self._catalog(str(args.get("name") or ""))
+        self._confirm(args, name)
+        reason = str(args.get("reason") or "").strip()
+        if not reason:
+            raise AgentError("A reason is required.")
+        if not downloads_open(effective_mode(load_state(self.state))):
+            raise AgentError("Model downloads are off while the server is air-gapped.")
+        item = find_candidate(name)
+        if item is None:
+            raise AgentError("That model is not in the Wingman catalog.")
+        fetch = args.get("fetch")
+        if fetch is None:
+            from lib.models import download_hf_snapshot
+
+            def fetch(candidate, folder, revision):
+                download_hf_snapshot(candidate, folder, revision)
+
+        dest = self.state / "models" / name.replace("/", "--")
+
+        def alert(model_id: str) -> None:
+            raise_mismatch_alert(self.state, model_id, audit_root=self.audit)
+            self._deliver_labels(["catalog-mismatch"])
+
+        try:
+            revision = apply_pinned_update(item, dest, fetch, alert=alert)
+        except DigestError as exc:
+            raise AgentError(str(exc)) from exc
+        env = self._env()
+        role_map = {role: env.get(f"WINGMAN_ROLE_{role.upper()}", "") for role in ROLES}
+        return {"model": name, "revision": revision, "aliases": keep_aliases(getattr(self, "webui", None), role_map) if getattr(self, "webui", None) else []}
 
     def models_remove(self, args: dict, actor: str) -> dict:
         del actor
@@ -2685,7 +2931,7 @@ class AdminAgent:
 
         write_service_envs(self._env(), self.state / "env.d")
 
-    def _sync_aliases(self) -> list:
+    def _sync_aliases(self, role_map: dict | None = None) -> list:
         """Push wingman-* presets when a chat client is available.
 
         Install and `wingman models set` call the same helper with a live client.
@@ -2702,7 +2948,10 @@ class AdminAgent:
         if client is None:
             return []
         env = self._env()
-        role_map = {role: env.get(f"WINGMAN_ROLE_{role.upper()}", "") for role in ROLES}
+        if role_map is None:
+            role_map = {role: env.get(f"WINGMAN_ROLE_{role.upper()}", "") for role in ROLES}
+        else:
+            role_map = {role: str((role_map or {}).get(role) or "") for role in ROLES}
         engine = str(env.get("WINGMAN_ENGINE") or "ollama").lower()
         served = (env.get("VLLM_SERVED_NAME") or alias_for("main")) if engine in {"vllm", "both"} else ""
         group_ids = list(getattr(self, "model_group_ids", None) or []) or group_ids_for_models(client, env)

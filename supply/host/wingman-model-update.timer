@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for pinned model updates while Wingman is online
+
+[Timer]
+Unit=wingman-job@model-update.service
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

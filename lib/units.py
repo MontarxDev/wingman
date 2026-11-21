@@ -27,6 +27,11 @@ UNITS = (
     "wingman-advisory.timer",
     "wingman-backup.timer",
     "wingman-reboot.timer",
+    "wingman-catalog.timer",
+    "wingman-model-update.timer",
+    "wingman-network-boot.service",
+    "wingman-network-window.service",
+    "wingman-network-window.timer",
     "localdesk-setup.service",
     "localdesk-admin-agent.service",
 )
@@ -74,6 +79,11 @@ PURGE_UNIT_FILES = (
     "wingman-advisory.timer",
     "wingman-backup.timer",
     "wingman-reboot.timer",
+    "wingman-catalog.timer",
+    "wingman-model-update.timer",
+    "wingman-network-boot.service",
+    "wingman-network-window.service",
+    "wingman-network-window.timer",
     "localdesk-job@.service",
 )
 

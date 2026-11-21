@@ -119,6 +119,12 @@ def normalize(raw: dict) -> dict:
             answers["model"] = answers["role_map"]["main"]
     elif "us_only" in answers:
         answers["us_only"] = explicit
+    from lib.network import mode_for_preset
+
+    if answers.get("network_mode"):
+        answers["network_mode"] = mode_for_preset(str(answers.get("network_mode")))
+    else:
+        answers["network_mode"] = mode_for_preset(preset_name if preset_name in ROLE_PRESETS else str(answers.get("network_mode") or ""))
     from lib.branding import BrandingError, accept_answers
 
     try:
@@ -1014,6 +1020,9 @@ def _apply(raw: dict, log=log_print) -> dict:
     from lib.env_scope import write_service_envs
 
     write_service_envs(env, env_path.parent / "env.d")
+    from lib.network import seed_installed_mode
+
+    seed_installed_mode(STATE, str(answers.get("network_mode") or "airgap"))
     from lib.security.mail import write_alert_config
 
     write_alert_config(STATE, answers)
@@ -1132,6 +1141,8 @@ def _apply(raw: dict, log=log_print) -> dict:
     log(f"Downloading the embedding model ({embed_pull}).")
     _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", embed_pull)
     _verify_ollama_model(env, log, embed_pull)
+    if env.get("WINGMAN_RERANKER") == "ibm-granite/granite-embedding-reranker-english-r2" and not answers.get("e2e"):
+        _preseed_reranker(env, log)
     task_model = env.get("WINGMAN_TASK_MODEL") or ""
     pulled = {embed_pull}
     if engine in {"ollama", "both"}:
@@ -1610,6 +1621,22 @@ def _retire_laya(log, runner=None, *, env_path=None, src=None, functions_dir=Non
             done.append("function")
             log("Removed the registered Laya Router chat function.")
     return done
+
+
+def _preseed_reranker(env: dict, log) -> None:
+    """Download the pinned Granite reranker into the Hugging Face cache.
+
+    Search can keep using it after the server returns to air-gap.
+    """
+    from lib.models import download_hf_snapshot, preseed_granite_cache
+
+    cache = Path(env.get("WINGMAN_HF_CACHE") or "/var/lib/wingman/hf-cache")
+    log(f"Pre-seeding the Granite reranker into {cache} so search works while the network is closed.")
+
+    def fetch(candidate, folder, revision):
+        download_hf_snapshot(candidate, folder, revision)
+
+    preseed_granite_cache(cache, fetch, env)
 
 
 def _verify_ollama_model(env: dict, log, model: str) -> None:

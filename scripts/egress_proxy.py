@@ -254,13 +254,32 @@ def read_preface(client: socket.socket, port: int) -> bytes:
     return buffer
 
 
-def splice(left: socket.socket, right: socket.socket) -> None:
+def _note_network(kind: str, host: str, nbytes: int = 0) -> None:
+    """Record a host and a byte count when the admin asked for it. Otherwise do nothing."""
+    root = os.environ.get("WINGMAN_NETWORK_STATE")
+    if not root:
+        return
+    try:
+        from lib.network import record_blocked, record_transfer
+
+        if kind == "blocked":
+            record_blocked(Path(root), host or "-")
+        else:
+            record_transfer(Path(root), host or "-", nbytes)
+    except Exception:
+        return
+
+
+def splice(left: socket.socket, right: socket.socket, host: str = "") -> None:
+    moved = [0]
+
     def pump(src: socket.socket, dst: socket.socket) -> None:
         try:
             while True:
                 chunk = src.recv(65536)
                 if not chunk:
                     break
+                moved[0] += len(chunk)
                 dst.sendall(chunk)
         except OSError:
             pass
@@ -278,6 +297,8 @@ def splice(left: socket.socket, right: socket.socket) -> None:
         thread.start()
     for thread in threads:
         thread.join()
+    if host:
+        _note_network("transfer", host, moved[0])
 
 
 def connect_request(preface: bytes) -> tuple[str, int] | None:
@@ -315,6 +336,7 @@ def handle_explicit_proxy(client: socket.socket, preface: bytes, allow: set[str]
         except OSError:
             pass
         print(f"egress denied {host or '-'} via proxy", file=sys.stderr, flush=True)
+        _note_network("blocked", host or "-")
         return True
     upstream = connect(host, port)
     try:
@@ -323,7 +345,7 @@ def handle_explicit_proxy(client: socket.socket, preface: bytes, allow: set[str]
             client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         else:
             upstream.sendall(preface)
-        splice(client, upstream)
+        splice(client, upstream, host or "")
     finally:
         upstream.close()
     return True
@@ -352,13 +374,14 @@ def handle_client(client: socket.socket, original: tuple[str, int] | None, allow
             else:
                 seen = host_from_http(preface) or "-"
             print(f"egress denied {seen} -> {original[0]}:{original[1]}", file=sys.stderr, flush=True)
+            _note_network("blocked", seen)
             return
         upstream = connect(host, original[1])
         try:
             upstream.settimeout(None)
             if preface:
                 upstream.sendall(preface)
-            splice(client, upstream)
+            splice(client, upstream, host)
         finally:
             upstream.close()
     except OSError as exc:

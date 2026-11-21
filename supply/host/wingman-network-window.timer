@@ -1,0 +1,11 @@
+[Unit]
+Description=Close the Wingman online window
+
+[Timer]
+OnActiveSec=2h
+AccuracySec=1min
+Persistent=false
+Unit=wingman-network-window.service
+
+[Install]
+WantedBy=timers.target
