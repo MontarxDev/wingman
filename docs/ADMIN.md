@@ -191,6 +191,10 @@ sudo wingman models test
 
 `models test` runs a tool call, a JSON reply, a short markdown report, and a cited answer. A failure is a warning. The model stays installed so you can switch to an alternative. The automated install pins `qwen2.5:0.5b` and skips this check.
 
+`wingman models list` marks a non-commercial licence in the licence column. `qwen2.5:3b` is the Qwen Research License and is not the fallback when the profile has no model. The fallback is `qwen2.5:1.5b` (Apache-2.0). `llama3.2-vision:11b` carries the Llama 3.2 note that multimodal rights are not granted to an EU-domiciled individual or an EU-based company.
+
+An upgrade, a new install, and `wingman uninstall --purge` remove the old optional router when it is still present. If `docker compose ls` lists the project `wingman-laya`, that project is stopped and its volumes are removed. The checkout at `/var/lib/wingman/src/laya`, the env keys `LAYA_API_KEY`, `LAYA_GIT`, `LAYA_REF`, and `LAYA_PYTHON_IMAGE`, and a registered Laya Router chat function are removed when they exist. Each of those steps does nothing when the piece is already gone.
+
 `wingman help` and `wingman help <topic>` print the same plain-language notes the wizard shows (for example `wingman help vllm`, `wingman help docling`, `wingman help entra`).
 
 ## Images, updates, and backups

@@ -30,6 +30,20 @@
     header { padding: 1.5rem 0 0.5rem; }
     h1 { font-size: 1.8rem; margin: 0; letter-spacing: -0.02em; }
     .lede { color: var(--muted); margin: 0.35rem 0 0; }
+    #us-only-fields, #role-map {
+      color: #1a140f;
+      background: #fffaf2;
+      font-size: 1.125rem;
+      line-height: 1.5;
+    }
+    #us-only-fields { border: 3px solid #1a140f; padding: 0.75rem 1rem; margin: 1rem 0; }
+    #us-only-fields legend, #us-only-fields label { color: #1a140f; font-size: 1.125rem; }
+    #role-map {
+      border: 3px solid #1a140f;
+      padding: 0.75rem 1rem;
+      margin: 0 0 1rem;
+      white-space: pre-wrap;
+    }
     ol.steps {
       display: flex; flex-wrap: wrap; gap: 0.4rem;
       list-style: none; padding: 0; margin: 1rem 0;
@@ -190,10 +204,16 @@
         <legend>Preset</legend>
         <label class="check"><input type="radio" name="preset" value="" checked> No preset — I will choose each setting</label>
         <label class="check"><input type="radio" name="preset" value="schools"> Schools — a school year of chats, memory off. If on: chats kept 365 days and groups staff and students. If off: nothing industry-specific is applied.</label>
-        <label class="check"><input type="radio" name="preset" value="finance"> Finance — long retention, memory off. If on: chats kept 2555 days. If off: you pick retention yourself.</label>
+        <label class="check"><input type="radio" name="preset" value="finance"> Finance — long retention, memory off, US companies only. If on: chats kept 2555 days and the server refuses every model whose maker is not a US company. If off: you pick retention yourself.</label>
         <label class="check"><input type="radio" name="preset" value="small-business"> Small business — memory people can turn on. If on: memory starts on. If off: memory stays off until you enable it.</label>
         <label class="check"><input type="radio" name="preset" value="email-contract"> Email and contracts — memory off so one matter does not leak into the next.</label>
       </fieldset>
+      <fieldset id="us-only-fields">
+        <legend>Where the model maker is based</legend>
+        <label class="check"><input type="radio" name="us-only" value="on"> US companies only. The server refuses every other model, including on the command line.</label>
+        <label class="check"><input type="radio" name="us-only" value="off" checked> All catalog models, including makers outside the United States.</label>
+      </fieldset>
+      <p id="role-map" class="role-map"></p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
@@ -911,6 +931,44 @@
       $("smtp-fields").hidden = picked("alerts") !== "smtp";
     }
 
+    const ROLE_MAPS = {
+      finance: [
+        ["main", "llama3.1:8b"],
+        ["fast", "gemma2:2b"],
+        ["task", "gemma2:2b"],
+        ["embed", "nomic-embed-text"],
+        ["rerank", "ibm-granite/granite-embedding-reranker-english-r2"],
+        ["vision", "llama3.2-vision:11b"],
+        ["guard", "granite3-guardian:2b"],
+        ["code", "granite-code:3b"],
+        ["speech", "openai/whisper-base"],
+        ["help", "phi3.5:3.8b"]
+      ],
+      open: [
+        ["main", "qwen2.5:7b"],
+        ["fast", "qwen2.5:1.5b"],
+        ["task", "qwen2.5:0.5b"],
+        ["embed", "nomic-embed-text"],
+        ["rerank", "ibm-granite/granite-embedding-reranker-english-r2"],
+        ["vision", "qwen2.5vl:7b"],
+        ["guard", "granite3-guardian:2b"],
+        ["code", "qwen2.5:7b"],
+        ["speech", "openai/whisper-base"],
+        ["help", "gemma2:2b"]
+      ]
+    };
+
+    function syncRoleMap() {
+      const finance = picked("preset") === "finance";
+      if (finance) {
+        const on = document.querySelector('input[name="us-only"][value="on"]');
+        if (on) on.checked = true;
+      }
+      const rows = finance ? ROLE_MAPS.finance : ROLE_MAPS.open;
+      const title = finance ? "Finance role map (US companies only)" : "Role map";
+      $("role-map").textContent = title + "\n" + rows.map((row) => row[0] + "    " + row[1]).join("\n");
+    }
+
     function picked(name) {
       const node = document.querySelector('input[name="' + name + '"]:checked');
       return node ? node.value : "";
@@ -945,6 +1003,7 @@
         model: $("model").value,
         engine: engineMode(),
         preset: picked("preset"),
+        us_only: picked("us-only") === "on",
         memory_enabled: picked("memory") === "on",
         memory_user_toggle: picked("memory") === "on",
         storage_root: ($("storage-root").value || "").trim(),
@@ -1282,6 +1341,8 @@
     document.querySelectorAll("[data-next]").forEach((button) => button.addEventListener("click", () => go(index + 1)));
     document.querySelectorAll("[data-back]").forEach((button) => button.addEventListener("click", () => go(index - 1)));
     document.querySelectorAll('input[name="auth"]').forEach((input) => input.addEventListener("change", syncAuth));
+    document.querySelectorAll('input[name="preset"]').forEach((input) => input.addEventListener("change", syncRoleMap));
+    document.querySelectorAll('input[name="us-only"]').forEach((input) => input.addEventListener("change", syncRoleMap));
     document.querySelectorAll('input[name="alerts"]').forEach((input) => input.addEventListener("change", syncAlerts));
     document.querySelectorAll('input[name="engine"]').forEach((input) => input.addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; })));
     $("users").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
@@ -1546,6 +1607,7 @@
     });
     syncAuth();
     syncAlerts();
+    syncRoleMap();
   </script>
 </body>
 </html>

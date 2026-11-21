@@ -1120,7 +1120,15 @@ function renderLibrary(result) {
     line.appendChild(el("td", (row.size_gb || "") + " GB"));
     line.appendChild(el("td", (row.min_memory_gb || "") + " GB"));
     line.appendChild(el("td", String(row.context || "")));
-    line.appendChild(el("td", row.licence || ""));
+    const licence = el("td", row.licence || "");
+    if (row.non_commercial) {
+      licence.appendChild(document.createTextNode(" "));
+      licence.appendChild(el("span", "Non-commercial", "badge warn"));
+    }
+    if (row.license_note) {
+      licence.appendChild(el("div", row.license_note, "note"));
+    }
+    line.appendChild(licence);
     line.appendChild(el("td", row.downloaded ? "Downloaded" : "Not downloaded"));
     body.appendChild(line);
   });

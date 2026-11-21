@@ -336,6 +336,10 @@ class ToolProxyTests(unittest.TestCase):
     def test_proxy_forces_think_false_and_blocks_create(self):
         proxy = _proxy_module()
         self.assertTrue(proxy.blocked("/api/create"))
+        self.assertTrue(proxy.blocked("/api/pull"))
+        self.assertTrue(proxy.blocked("/api/copy"))
+        self.assertTrue(proxy.blocked("/api/push"))
+        self.assertTrue(proxy.blocked("/api/delete"))
         self.assertTrue(proxy.blocked("/api/blobs/sha256:abc"))
         self.assertFalse(proxy.blocked("/api/chat"))
         native = json.loads(proxy.adjust_body("/api/chat", json.dumps({"model": "qwen3:8b", "tools": [{"type": "function"}]}).encode()))

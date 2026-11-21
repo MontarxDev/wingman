@@ -41,9 +41,10 @@ def _setting(name: str, default: str) -> str:
 UPSTREAM = _setting("WINGMAN_OLLAMA_UPSTREAM", "http://ollama:11434")
 LISTEN = _setting("WINGMAN_OLLAMA_PROXY_LISTEN", "0.0.0.0:11434")
 BLOCK_MESSAGE = (
-    "Model create, push, and delete are closed. The installer is the only way to download a model."
+    "Model pull, copy, create, push, and delete are closed. "
+    "The installer is the only way to download a model."
 )
-BLOCKED = ("/api/create", "/api/push", "/api/delete", "/api/blobs")
+BLOCKED = ("/api/pull", "/api/push", "/api/create", "/api/copy", "/api/delete", "/api/blobs")
 HOP = {
     "connection",
     "keep-alive",
@@ -63,15 +64,36 @@ def blocked(path: str) -> bool:
     return any(base == prefix or base.startswith(prefix + "/") for prefix in BLOCKED)
 
 
+def alias_map() -> dict:
+    """Stable role names from the environment. This file cannot import the product package."""
+    table = {}
+    for role in ("MAIN", "FAST", "TASK", "EMBED", "RERANK", "VISION", "GUARD", "CODE", "SPEECH", "HELP"):
+        alias = os.environ.get(f"WINGMAN_ALIAS_{role}", "").strip()
+        base = os.environ.get(f"WINGMAN_ROLE_{role}", "").strip()
+        if alias and base:
+            table[alias] = base
+    return table
+
+
 def adjust_body(path: str, body: bytes) -> bytes:
-    """Turn thinking off when the caller sent tools and did not already decide."""
+    """Turn thinking off when the caller sent tools, and rewrite a role alias to its base model."""
     if not body:
         return body
     try:
         payload = json.loads(body)
     except json.JSONDecodeError:
         return body
-    if not isinstance(payload, dict) or not payload.get("tools"):
+    if not isinstance(payload, dict):
+        return body
+    aliased = False
+    table = alias_map()
+    name = payload.get("model")
+    if isinstance(name, str) and name in table and table[name] != name:
+        payload["model"] = table[name]
+        aliased = True
+    if not payload.get("tools"):
+        if aliased:
+            return json.dumps(payload).encode()
         return body
     changed = False
     native = "/v1/" not in path
@@ -90,7 +112,7 @@ def adjust_body(path: str, body: bytes) -> bytes:
         elif kwargs.get("enable_thinking") is not False:
             kwargs["enable_thinking"] = False
             changed = True
-    if not changed:
+    if not changed and not aliased:
         return body
     return json.dumps(payload).encode()
 

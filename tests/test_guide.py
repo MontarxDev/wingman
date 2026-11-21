@@ -88,7 +88,7 @@ class GuideTests(unittest.TestCase):
         self.assertIn("scan", _blob("docling"))
         self.assertIn("sandbox", _blob("code-runner"))
         self.assertIn("internet", _blob("code-runner"))
-        self.assertIsNone(find_topic("la" + "ya"))
+        self.assertIsNone(find_topic("laya"))
         self.assertIn("off by default", _blob("searxng"))
         self.assertIn("leave the building", _blob("searxng"))
         self.assertIn("127.0.0.1", _blob("n8n"))

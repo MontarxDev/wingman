@@ -38,8 +38,6 @@ from lib.render_env import build_env, load_versions
 from lib.tui import build_installer
 from tests.test_models import ROOT, Hardware
 
-BANNED = "la" + "ya"
-
 
 class OriginTests(unittest.TestCase):
     def test_us_only_refuses_qwen_on_the_server_and_allows_it_when_off(self):
@@ -81,20 +79,36 @@ class OriginTests(unittest.TestCase):
 
 
 class AliasTests(unittest.TestCase):
-    def test_alias_stays_put_when_the_model_behind_it_changes(self):
+    def test_a_swap_repoints_the_alias_and_keeps_the_name(self):
+        import importlib.util
+        import json
+        import os
+        from unittest.mock import patch
+
+        from lib.models import alias_preset, repoint_preset
+
         self.assertEqual(alias_for("main"), "wingman-main")
         self.assertNotIn("decider", ROLES)
-        mapping = dict(OPEN_ROLES)
-        before = alias_for("main")
-        updated = assign_role(mapping, "main", "llama3.1:8b", us_only=False)
-        self.assertEqual(alias_for("main"), before)
-        self.assertEqual(updated["main"], "llama3.1:8b")
-        self.assertEqual(resolve_alias("wingman-main", updated), "llama3.1:8b")
-        self.assertEqual(resolve_alias("wingman-main", mapping), "qwen2.5:7b")
+        preset = alias_preset("wingman-main", "qwen2.5:7b")
+        moved = repoint_preset(preset, "llama3.1:8b")
+        self.assertEqual(moved["id"], "wingman-main")
+        self.assertEqual(moved["base_model_id"], "llama3.1:8b")
+        spec = importlib.util.spec_from_file_location("ollama_proxy_roles", ROOT / "compose" / "ollama_proxy.py")
+        proxy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(proxy)
+        body = json.dumps({"model": "wingman-main", "messages": [{"role": "user", "content": "hello"}]}).encode()
+        with patch.dict(os.environ, {"WINGMAN_ALIAS_MAIN": "wingman-main", "WINGMAN_ROLE_MAIN": "qwen2.5:7b"}):
+            first = json.loads(proxy.adjust_body("/api/chat", body))
+        self.assertEqual(first["model"], "qwen2.5:7b")
+        with patch.dict(os.environ, {"WINGMAN_ALIAS_MAIN": "wingman-main", "WINGMAN_ROLE_MAIN": "llama3.1:8b"}):
+            second = json.loads(proxy.adjust_body("/api/chat", body))
+        self.assertEqual(second["model"], "llama3.1:8b")
+        self.assertEqual(moved["id"], "wingman-main")
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state"
             state.mkdir()
             (state / "env").write_text("WINGMAN_US_ONLY=0\nWINGMAN_ROLE_MAIN=qwen2.5:7b\nWINGMAN_ALIAS_MAIN=wingman-main\n")
+            (state / "answers.json").write_text(json.dumps({"model": "qwen2.5:7b", "role_map": {"main": "qwen2.5:7b"}}) + "\n")
             agent = AdminAgent(state, Path(tmp) / "data", Path(tmp) / "install", execute=False)
             result = agent.models_set_role(
                 {"role": "main", "name": "llama3.1:8b", "confirm": "llama3.1:8b"},
@@ -105,6 +119,28 @@ class AliasTests(unittest.TestCase):
             saved = (state / "env").read_text()
             self.assertIn("WINGMAN_ALIAS_MAIN=wingman-main", saved)
             self.assertIn("WINGMAN_ROLE_MAIN=llama3.1:8b", saved)
+            answers = json.loads((state / "answers.json").read_text())
+            self.assertEqual(answers["model"], "llama3.1:8b")
+            self.assertEqual(answers["role_map"]["main"], "llama3.1:8b")
+            presets = json.loads((state / "alias-presets.json").read_text())
+            self.assertEqual(presets[0]["id"], "wingman-main")
+            self.assertEqual(presets[0]["base_model_id"], "llama3.1:8b")
+            again = build_env(
+                {
+                    "admin_email": "a@example.edu",
+                    "groups": ["staff"],
+                    "auth": "local",
+                    "model": answers["model"],
+                    "engine": "ollama",
+                    "role_map": answers["role_map"],
+                    "us_only": False,
+                },
+                load_versions(ROOT / "VERSIONS"),
+                {},
+            )
+            self.assertEqual(again["WINGMAN_ROLE_MAIN"], "llama3.1:8b")
+            self.assertEqual(again["DEFAULT_MODELS"], "wingman-main")
+            self.assertEqual(again["WINGMAN_ALIAS_MAIN"], "wingman-main")
 
 
 class DigestTests(unittest.TestCase):
@@ -219,21 +255,274 @@ class CatalogTests(unittest.TestCase):
         self.assertIn('"pull"', install_source)
         self.assertNotIn("setup.apply", install_source)
         self.assertIn("_refuse_origin", install_source)
-
-    def test_removed_addon_is_absent_from_the_tree(self):
-        root = Path(__file__).resolve().parents[1]
-        self.assertFalse((root / "addons" / BANNED).exists())
-        suffixes = {".py", ".md", ".html", ".js", ".css", ".yml", ".yaml", ".json", ".lock", ".sh", ".service", ".txt"}
-        offenders = []
-        for path in root.rglob("*"):
-            if not path.is_file():
-                continue
-            if any(part in {".git", "__pycache__", ".venv"} for part in path.parts):
-                continue
-            if path.name != "VERSIONS" and path.suffix.lower() not in suffixes:
-                continue
-            text = path.read_text(errors="ignore").lower()
-            if BANNED in text:
-                offenders.append(str(path.relative_to(root)))
-        self.assertEqual(offenders, [])
+        self.assertIn("install_snapshot", install_source)
+        self.assertFalse((ROOT / "addons" / "laya").exists())
         self.assertNotIn("decider", ROLES)
+        cli = (ROOT / "lib" / "cli.py").read_text()
+        agent = (ROOT / "lib" / "admin" / "agent.py").read_text()
+        self.assertNotIn("load_catalog_document", cli)
+        self.assertNotIn("load_catalog_document", agent)
+
+
+class ReviewFixTests(unittest.TestCase):
+    def _base(self, **extra):
+        answers = {
+            "admin_email": "a@example.edu",
+            "groups": ["staff"],
+            "auth": "local",
+            "engine": "ollama",
+            "model": "llama3.1:8b",
+            "us_only": True,
+            "role_map": dict(FINANCE_ROLES),
+        }
+        answers.update(extra)
+        return answers
+
+    def test_us_only_checks_embed_reranker_and_vllm(self):
+        versions = load_versions(ROOT / "VERSIONS")
+        for key, value in (
+            ("embed_model", "all-minilm"),
+            ("reranker", "BAAI/bge-reranker-v2-m3"),
+            ("vllm_model", "Qwen/Qwen2.5-7B-Instruct-AWQ"),
+        ):
+            with self.assertRaises(OriginError):
+                build_env(self._base(**{key: value}), versions, {})
+        env = build_env(self._base(us_only="false", model="qwen2.5:7b", role_map=dict(OPEN_ROLES)), versions, {})
+        self.assertEqual(env["WINGMAN_US_ONLY"], "0")
+        with self.assertRaises(OriginError):
+            build_env(self._base(us_only="yes", embed_model="all-minilm"), versions, {})
+
+    def test_finance_preset_sets_us_only_in_normalize(self):
+        from lib.setup import normalize
+
+        answers = normalize({"preset": "finance", "admin_email": "cfo@example.edu", "groups": ["staff"]})
+        self.assertIs(answers["us_only"], True)
+        self.assertEqual(answers["role_map"]["main"], FINANCE_ROLES["main"])
+        self.assertEqual(answers["role_map"]["vision"], "llama3.2-vision:11b")
+        self.assertEqual(answers["model"], "llama3.1:8b")
+        off = normalize(
+            {
+                "preset": "schools",
+                "admin_email": "a@example.edu",
+                "groups": ["staff"],
+                "us_only": "false",
+            }
+        )
+        self.assertIs(off["us_only"], False)
+        plain = normalize({"admin_email": "a@example.edu", "groups": ["staff"], "us_only": "no"})
+        self.assertIs(plain["us_only"], False)
+
+    def test_rank_honors_us_only_including_a_large_vllm_gpu(self):
+        from lib.models import Gpu, rank
+
+        big = Hardware(256, 32, 2000, (Gpu("A", 48, 8.6), Gpu("B", 48, 8.6)))
+        report = rank(big, users=4, engine="vllm", us_only=True)
+        self.assertNotEqual(report["recommended"]["id"], "qwen2.5:72b")
+        self.assertTrue(us_company(find_candidate(report["recommended"]["id"])))
+        self.assertTrue(all(us_company(find_candidate(row["id"])) for row in report["choices"]))
+        open_report = rank(big, users=4, engine="vllm", us_only=False)
+        self.assertEqual(open_report["recommended"]["id"], "qwen2.5:72b")
+
+    def test_snapshot_mismatch_removes_the_download(self):
+        from lib.models import install_snapshot
+
+        reranker = find_candidate(GRANITE_RERANKER)
+        whisper = find_candidate("openai/whisper-base")
+        seen = {}
+
+        def fetch(candidate, folder, revision):
+            seen["revision"] = revision
+            (Path(folder) / "model.safetensors").write_bytes(b"not the pinned file")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "weights"
+            with self.assertRaises(DigestError):
+                install_snapshot(reranker, dest, fetch, environ={"WINGMAN_RERANKER_REVISION": "d09d3d6971b689bf9c23839e45a470874d46e13a"})
+            self.assertFalse(dest.exists())
+            self.assertEqual(seen["revision"], "d09d3d6971b689bf9c23839e45a470874d46e13a")
+            dest2 = Path(tmp) / "whisper"
+            with self.assertRaises(DigestError):
+                install_snapshot(whisper, dest2, fetch)
+            self.assertFalse(dest2.exists())
+
+    def test_unreadable_manifest_removes_the_model(self):
+        from unittest.mock import patch
+
+        from lib.setup import _verify_ollama_model
+
+        calls = []
+
+        def fake_compose(env, log, *args, return_output=False, check=True):
+            del env, log, return_output, check
+            calls.append(args)
+            if "cat" in args:
+                return "not-json"
+            return ""
+
+        with patch("lib.setup._compose", fake_compose):
+            with self.assertRaises(RuntimeError):
+                _verify_ollama_model({}, None, "qwen2.5:0.5b")
+        self.assertTrue(any("rm" in args for args in calls))
+        self.assertFalse(any("sha256sum" in args for args in calls))
+
+        calls.clear()
+
+        def empty_layer(env, log, *args, return_output=False, check=True):
+            del env, log, return_output, check
+            calls.append(args)
+            if "cat" in args:
+                return '{"layers": [{"mediaType": "application/vnd.ollama.image.model", "digest": ""}]}'
+            return ""
+
+        with patch("lib.setup._compose", empty_layer):
+            with self.assertRaises(RuntimeError):
+                _verify_ollama_model({}, None, "qwen2.5:0.5b")
+        self.assertTrue(any("rm" in args for args in calls))
+        self.assertFalse(any("sha256sum" in args for args in calls))
+
+    def test_agent_removes_a_model_when_the_hash_cannot_be_read(self):
+        class Runner:
+            def __init__(self):
+                self.calls = []
+
+            def __call__(self, argv, **kwargs):
+                del kwargs
+                self.calls.append(list(argv))
+                if "cat" in argv:
+                    return '{"layers": []}'
+                if "sha256sum" in argv:
+                    raise AssertionError("sha256sum ran without a digest")
+                return "ok"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            state.mkdir()
+            runner = Runner()
+            agent = AdminAgent(state, Path(tmp) / "data", Path(tmp) / "install", runner=runner, execute=True)
+            with self.assertRaises(AgentError):
+                agent._verify_pulled_model("qwen2.5:0.5b")
+            self.assertTrue(any("rm" in call for call in runner.calls))
+            self.assertFalse(any("sha256sum" in call for call in runner.calls))
+
+    def test_budget_refuses_an_overflow_and_uses_one_card(self):
+        from lib.models import Gpu, plan_install
+
+        wide = Hardware(128, 16, 400, (Gpu("a", 24, 8.9), Gpu("b", 24, 8.9)))
+        plan = plan_install(wide, {"engine": "vllm", "concurrent_users": 4, "model": "qwen2.5:14b"})
+        one = memory_budget(24, [(name, 1) for name in plan["memory_residents"]])
+        both = memory_budget(48, [(name, 1) for name in plan["memory_residents"]])
+        self.assertEqual(plan["vllm_gpu_share"], plan["memory_budget"]["vllm_gpu_share"])
+        self.assertNotEqual(round(one["vllm_gpu_share"], 4), round(both["vllm_gpu_share"], 4))
+        self.assertLess(plan["memory_budget"]["total_gb"], 30)
+        paired = plan_install(Hardware(32, 8, 200, (Gpu("a", 10, 8.6),)), {"engine": "both", "concurrent_users": 2})
+        self.assertIn("ollama-main", paired["memory_residents"])
+        versions = load_versions(ROOT / "VERSIONS")
+        with self.assertRaises(ValueError) as high:
+            build_env(self._base(us_only=False, model="qwen2.5:7b", role_map=dict(OPEN_ROLES), vllm_gpu_share=0.99), versions, {})
+        self.assertIn("0.99", str(high.exception))
+        with self.assertRaises(ValueError):
+            build_env(self._base(us_only=False, model="qwen2.5:7b", role_map=dict(OPEN_ROLES), vllm_gpu_share=0.05), versions, {})
+        tight = Hardware(16, 4, 40, (Gpu("tiny", 5.8, 8.6),))
+        with self.assertRaises(ValueError) as overflow:
+            plan_install(tight, {"model": "qwen2.5:7b", "engine": "ollama", "concurrent_users": 1, "hybrid_search": True})
+        self.assertIn("10%", str(overflow.exception))
+
+    def test_unsigned_catalog_cannot_change_country_or_hash(self):
+        document = catalog_document()
+        row = next(item for item in document["models"] if item["id"] == "qwen2.5:0.5b")
+        original_country = row["hq_country"]
+        row["hq_country"] = "US"
+        with self.assertRaises(ValueError):
+            load_catalog_document(document)
+        row["hq_country"] = original_country
+        row["files"][0]["sha256"] = "ab" * 32
+        with self.assertRaises(ValueError):
+            load_catalog_document(document)
+        fresh = catalog_document()
+        loaded = load_catalog_document(fresh)
+        self.assertTrue(any(item.id == "qwen2.5:0.5b" for item in loaded))
+
+    def test_licenses_match_the_model_cards(self):
+        self.assertEqual(find_candidate("qwen2.5:3b").licence, "Qwen Research License")
+        self.assertTrue(find_candidate("qwen2.5:3b").non_commercial)
+        self.assertEqual(find_candidate("qwen2.5:72b").licence, "Qwen License")
+        self.assertEqual(find_candidate("BAAI/bge-reranker-v2-m3").licence, "Apache-2.0")
+        whisper = find_candidate("openai/whisper-base")
+        self.assertEqual(whisper.licence, "Apache-2.0")
+        self.assertIn("MIT", whisper.license_note)
+        note = find_candidate("llama3.2-vision:11b").license_note
+        self.assertIn("European Union", note)
+        buffer = io.StringIO()
+        args = argparse.Namespace(origin="", country="", company="", license="", role="", us_only=False, fit=None)
+        with redirect_stdout(buffer):
+            cmd_models_list(args)
+        text = buffer.getvalue()
+        self.assertIn("qwen2.5:3b", text)
+        self.assertIn("non-commercial", text)
+        page = (ROOT / "share" / "wizard" / "index.html").read_text()
+        self.assertIn('name="us-only"', page)
+        self.assertIn("role-map", page)
+        self.assertIn("llama3.1:8b", page)
+
+    def test_proxy_blocks_pull_and_copy(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("ollama_proxy_block", ROOT / "compose" / "ollama_proxy.py")
+        proxy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(proxy)
+        for path in ("/api/pull", "/api/copy", "/api/push", "/api/create", "/api/delete"):
+            self.assertTrue(proxy.blocked(path), path)
+        self.assertFalse(proxy.blocked("/api/chat"))
+
+    def test_retire_laya_is_a_no_op_the_second_time(self):
+        from lib.setup import _retire_laya
+
+        calls = []
+
+        def runner(argv, log):
+            del log
+            calls.append(list(argv))
+            if argv[:4] == ["docker", "compose", "ls", "-a"]:
+                return '[{"Name": "wingman-laya", "Status": "running(1)"}]'
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = root / "env"
+            env.write_text("WINGMAN_MODEL=qwen2.5:7b\nLAYA_API_KEY=secret\nLAYA_GIT=https://example.invalid/laya\n")
+            src = root / "src" / "laya"
+            src.mkdir(parents=True)
+            (src / "old.py").write_text("x")
+            functions = root / "functions"
+            functions.mkdir()
+            (functions / "laya_router.py").write_text("class Laya Router:\n    pass\n")
+            first = _retire_laya(lambda *_args, **_kwargs: None, runner, env_path=env, src=src, functions_dir=functions)
+            self.assertIn("stopped", first)
+            self.assertFalse(src.exists())
+            self.assertNotIn("LAYA_API_KEY", env.read_text())
+            self.assertFalse((functions / "laya_router.py").exists())
+            self.assertTrue(any(argv[1:4] == ["compose", "-p", "wingman-laya"] and "down" in argv for argv in calls))
+            calls.clear()
+
+            def quiet(argv, log):
+                del log
+                calls.append(list(argv))
+                if argv[:4] == ["docker", "compose", "ls", "-a"]:
+                    return "[]"
+                return ""
+
+            second = _retire_laya(lambda *_args, **_kwargs: None, quiet, env_path=env, src=src, functions_dir=functions)
+            self.assertEqual(second, [])
+            self.assertFalse(any("down" in argv for argv in calls))
+
+    def test_embed_install_uses_a_pinned_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            state.mkdir()
+            (state / "env").write_text("WINGMAN_US_ONLY=0\n")
+            agent = AdminAgent(state, Path(tmp) / "data", Path(tmp) / "install", execute=False)
+            armed = agent.models_install({"name": "nomic-embed-text", "confirm": "nomic-embed-text"}, "admin@example.edu")
+            self.assertIn("nomic-embed-text:v1.5", armed["argv"])
+            self.assertNotIn("nomic-embed-text:latest", armed["argv"])
+            small = agent.models_install({"name": "all-minilm", "confirm": "all-minilm"}, "admin@example.edu")
+            self.assertIn("all-minilm:22m", small["argv"])

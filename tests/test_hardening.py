@@ -72,6 +72,8 @@ class HardeningTests(unittest.TestCase):
         self.assertIn("NODES_EXCLUDE", text)
         proxy = (ROOT / "compose" / "ollama_proxy.py").read_text()
         self.assertIn("/api/create", proxy)
+        self.assertIn("/api/pull", proxy)
+        self.assertIn("/api/copy", proxy)
         self.assertIn("think", proxy)
         compose_proxy = text.split("ollama-proxy:", 1)[1].split("open-webui:", 1)[0]
         self.assertIn("ollama_proxy.py", compose_proxy)
@@ -85,7 +87,7 @@ class HardeningTests(unittest.TestCase):
         text = dockerfile.read_text()
         self.assertNotIn(":latest", text, dockerfile.name)
         self.assertIn("@sha256:", text, dockerfile.name)
-        self.assertFalse((ROOT / "addons" / ("la" + "ya")).exists())
+        self.assertFalse((ROOT / "addons" / "laya").exists())
         searx = (ROOT / "compose" / "searxng" / "settings.yml").read_text()
         self.assertIn("enable_metrics: false", searx)
 

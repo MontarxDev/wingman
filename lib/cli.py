@@ -16,7 +16,7 @@ from pathlib import Path
 from lib import setup, wizard
 from lib.access import membership_edits
 from lib.guide import render_index, render_topic
-from lib.models import engine_status_lines, format_report, mapped_model_id, rank, try_refresh
+from lib.models import engine_status_lines, format_report, mapped_model_id, parse_flag, rank, try_refresh
 from lib.models import detect_hardware
 from lib.render_env import parse_env
 from lib.webui import WebUI, join_default_chat_group
@@ -321,6 +321,7 @@ def cmd_update(args) -> None:
             raise SystemExit("Update cancelled. Nothing was changed.")
     verify_live_digests()
     cmd_backup(argparse.Namespace(dest=None))
+    setup._retire_laya(print)
     _compose("pull")
     _compose("up", "-d")
     print("Updated to the pinned versions in VERSIONS. Containers were not floated to latest.")
@@ -599,6 +600,7 @@ def cmd_models_recommend(args) -> None:
     kwargs = {"users": args.users, "vision": args.vision, "engine": args.engine}
     if not args.offline:
         kwargs["catalog"] = try_refresh(log=print)
+    kwargs["us_only"] = parse_flag(_models_env().get("WINGMAN_US_ONLY"))
     report = rank(hardware, **kwargs)
     print(format_report(report))
 
@@ -633,7 +635,11 @@ def cmd_models_list(args) -> None:
     )
     for row in rows:
         roles = ",".join(row.get("roles") or [])
-        print(f"{row['id']}\t{row.get('maker', '')}\t{row.get('country', '')}\t{row.get('licence', '')}\t{roles}")
+        flag = " non-commercial" if row.get("non_commercial") else ""
+        note = f"\t{row['license_note']}" if row.get("license_note") else ""
+        print(
+            f"{row['id']}\t{row.get('maker', '')}\t{row.get('country', '')}\t{row.get('licence', '')}{flag}\t{roles}{note}"
+        )
 
 
 def cmd_models_roles(args) -> None:
@@ -651,7 +657,7 @@ def cmd_models_roles(args) -> None:
 
 def cmd_models_set(args) -> None:
     _require_root("models set")
-    from lib.models import ROLES, alias_for, assign_role
+    from lib.models import ROLES, alias_for, assign_role, save_role_assignment
     from lib.render_env import quote_env
 
     role = args.role
@@ -673,6 +679,7 @@ def cmd_models_set(args) -> None:
     }
     if role == "main":
         updates["WINGMAN_MODEL"] = updated[role]
+        updates["DEFAULT_MODELS"] = alias_for("main")
     if role == "task":
         updates["WINGMAN_TASK_MODEL"] = updated[role]
         updates["TASK_MODEL"] = alias_for("task")
@@ -690,6 +697,18 @@ def cmd_models_set(args) -> None:
         if key not in seen:
             rewritten.append(f"{key}={quote_env(value)}")
     env_path.write_text("\n".join(rewritten) + "\n")
+    answers_path = setup.STATE / "answers.json"
+    saved = {}
+    if answers_path.is_file():
+        try:
+            saved = json.loads(answers_path.read_text() or "{}")
+        except json.JSONDecodeError:
+            saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    saved = save_role_assignment(saved, role, args.model, us_only=parse_flag(env.get("WINGMAN_US_ONLY")))
+    answers_path.write_text(json.dumps(saved, indent=2) + "\n")
+    answers_path.chmod(0o600)
     print(f"{alias_for(role)} now points at {updated[role]}. The alias name did not change.")
 
 
@@ -700,9 +719,11 @@ def cmd_models_install(args) -> None:
         raise SystemExit(
             "Choose the model in the setup wizard. The catalog already includes it, and the first install downloads it."
         )
-    from lib.models import DigestError, find_candidate, plan_model_fetch, verify_vllm_directory
+    from lib.models import DigestError, download_hf_snapshot, find_candidate, install_snapshot, plan_model_fetch
+    from lib.render_env import pin_embed
 
-    if find_candidate(args.name) is None:
+    item = find_candidate(args.name)
+    if item is None:
         raise SystemExit(f"{args.name} is not in the Wingman catalog.")
     env = parse_env(env_path.read_text())
     _refuse_origin(args.name, env)
@@ -711,17 +732,23 @@ def cmd_models_install(args) -> None:
         plan = plan_model_fetch(args.name, engine, four_bit=True, preference="awq")
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    if engine == "vllm":
-        snapshot = getattr(args, "snapshot", "") or ""
-        if snapshot:
-            try:
-                verify_vllm_directory(find_candidate(args.name), Path(snapshot))
-            except DigestError as exc:
-                raise SystemExit(str(exc)) from exc
-            print(f"Checked the file hashes in {snapshot}.")
-        print("Pinned vLLM download (stays on this server): " + " ".join(plan))
-        print("The weights are fetched when the vLLM service starts. Nothing is pushed off this machine.")
+    snapshot = getattr(args, "snapshot", "") or ""
+    if engine == "vllm" or not item.ollama_tag:
+        dest = Path(snapshot) if snapshot else Path("/var/lib/wingman/hf") / args.name.replace("/", "--")
+
+        def fetch(candidate, folder, revision):
+            if snapshot:
+                return
+            download_hf_snapshot(candidate, folder, revision)
+
+        try:
+            install_snapshot(item, dest, fetch, environ=env)
+        except DigestError as exc:
+            raise SystemExit(str(exc)) from exc
+        print(f"Checked the file hashes in {dest}.")
+        print("Pinned download (stays on this server): " + " ".join(plan))
         return
+    pull_name = pin_embed(args.name)
     subprocess.run(
         [
             "docker",
@@ -737,7 +764,7 @@ def cmd_models_install(args) -> None:
             "ollama",
             "ollama",
             "pull",
-            args.name,
+            pull_name,
         ],
         check=True,
         cwd=setup.ROOT / "compose",
@@ -1028,6 +1055,8 @@ def cmd_uninstall(args) -> None:
     if args.purge:
         from lib.units import remove_purge_files
         from lib.volumes import kept_volume_message, list_kept_volumes
+
+        setup._retire_laya(print)
 
         try:
             names = list_kept_volumes()

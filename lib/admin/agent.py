@@ -1757,7 +1757,13 @@ class AdminAgent:
 
     def models_set_role(self, args: dict, actor: str) -> dict:
         del actor
-        from lib.models import ROLES, alias_for, assign_role
+        from lib.models import (
+            ROLES,
+            alias_for,
+            assign_role,
+            parse_flag,
+            save_role_assignment,
+        )
 
         role = str(args.get("role") or "")
         if role not in ROLES:
@@ -1766,9 +1772,10 @@ class AdminAgent:
         self._confirm(args, name)
         self._require_origin(name)
         env = self._env()
+        us_only = parse_flag(env.get("WINGMAN_US_ONLY"))
         current = {item: env.get(f"WINGMAN_ROLE_{item.upper()}", "") for item in ROLES}
         try:
-            updated = assign_role(current, role, name, us_only=env.get("WINGMAN_US_ONLY") == "1")
+            updated = assign_role(current, role, name, us_only=us_only)
         except ValueError as exc:
             raise AgentError(str(exc)) from exc
         changes = {
@@ -1777,23 +1784,75 @@ class AdminAgent:
         }
         if role == "main":
             changes["WINGMAN_MODEL"] = updated[role]
+            changes["DEFAULT_MODELS"] = alias_for("main")
         if role == "task":
             changes["WINGMAN_TASK_MODEL"] = updated[role]
             changes["TASK_MODEL"] = alias_for("task")
         self._update_env(changes)
         path = self.state / "answers.json"
-        if path.is_file():
-            try:
-                saved = json.loads(path.read_text() or "{}")
-            except json.JSONDecodeError:
-                saved = {}
-            if isinstance(saved, dict):
-                saved_roles = dict(saved.get("role_map") or {})
-                saved_roles[role] = updated[role]
-                saved["role_map"] = saved_roles
-                path.write_text(json.dumps(saved, indent=2) + "\n")
-                os.chmod(path, 0o600)
-        return {"role": role, "model": updated[role], "alias": alias_for(role)}
+        try:
+            saved = json.loads(path.read_text() or "{}") if path.is_file() else {}
+        except json.JSONDecodeError:
+            saved = {}
+        if not isinstance(saved, dict):
+            saved = {}
+        saved = save_role_assignment(saved, role, updated[role], us_only=us_only)
+        path.write_text(json.dumps(saved, indent=2) + "\n")
+        os.chmod(path, 0o600)
+        self._write_alias_preset(alias_for(role), updated[role])
+        result = {"role": role, "model": updated[role], "alias": alias_for(role)}
+        if role == "main":
+            result.update(self._swap_main_model(updated[role], env))
+        return result
+
+    def _write_alias_preset(self, alias: str, base_model: str) -> None:
+        from lib.models import alias_preset, repoint_preset
+
+        path = self.state / "alias-presets.json"
+        try:
+            records = json.loads(path.read_text() or "[]") if path.is_file() else []
+        except json.JSONDecodeError:
+            records = []
+        updated = []
+        found = False
+        for row in records if isinstance(records, list) else []:
+            if isinstance(row, dict) and row.get("id") == alias:
+                updated.append(repoint_preset(row, base_model))
+                found = True
+            else:
+                updated.append(row)
+        if not found:
+            updated.append(alias_preset(alias, base_model))
+        path.write_text(json.dumps(updated, indent=2) + "\n")
+        os.chmod(path, 0o600)
+
+    def _swap_main_model(self, name: str, env: dict) -> dict:
+        """Pull, check, and restart so chats that already use wingman-main follow the new base model."""
+        from lib.engine_swap import SwapBoard, SwapError
+        from lib.models import find_candidate
+
+        commands = []
+        item = find_candidate(name)
+        if item and item.ollama_tag:
+            pull = self._compose_argv("exec", "-T", "ollama", "ollama", "pull", item.ollama_tag)
+            commands.append(pull)
+            if self.execute:
+                text, code = self._checked(pull)
+                if code not in (0, None):
+                    raise AgentError(f"The model download failed ({code}). {text[-400:] or 'The pull did not finish.'}")
+                self._verify_pulled_model(item.ollama_tag)
+        try:
+            status = SwapBoard(self.state / "runtime" / "engine-swap.json").request(
+                model=name,
+                engine=env.get("WINGMAN_ENGINE") or "ollama",
+            )
+        except SwapError as exc:
+            raise AgentError(str(exc)) from exc
+        restart = self._compose_argv("up", "-d", "--force-recreate", "--no-deps", "open-webui")
+        commands.append(restart)
+        if self.execute and status.get("phase") == "steady":
+            self._checked(restart)
+        return {"swap": status, "commands": commands}
 
     def models_default(self, args: dict, actor: str) -> dict:
         name = self._catalog(str(args.get("name") or ""))
@@ -1808,8 +1867,28 @@ class AdminAgent:
             status = SwapBoard(self.state / "runtime" / "engine-swap.json").request(model=name, engine=engine)
         except SwapError as exc:
             raise AgentError(str(exc)) from exc
+        from lib.models import alias_for, parse_flag, save_role_assignment
+
+        role_changes = {
+            "WINGMAN_ROLE_MAIN": name,
+            "WINGMAN_ALIAS_MAIN": alias_for("main"),
+            "DEFAULT_MODELS": alias_for("main"),
+        }
         if status["phase"] == "steady":
-            self._update_env({"WINGMAN_MODEL": name, "WINGMAN_ENGINE": engine})
+            role_changes["WINGMAN_MODEL"] = name
+            role_changes["WINGMAN_ENGINE"] = engine
+        self._update_env(role_changes)
+        self._write_alias_preset(alias_for("main"), name)
+        path = self.state / "answers.json"
+        try:
+            saved = json.loads(path.read_text() or "{}") if path.is_file() else {}
+        except json.JSONDecodeError:
+            saved = {}
+        if not isinstance(saved, dict):
+            saved = {}
+        saved = save_role_assignment(saved, "main", name, us_only=parse_flag(self._env().get("WINGMAN_US_ONLY")))
+        path.write_text(json.dumps(saved, indent=2) + "\n")
+        os.chmod(path, 0o600)
         return {"model": name, "engine": engine, "swap": status}
 
     def _swap_status(self) -> dict:
@@ -1838,58 +1917,66 @@ class AdminAgent:
     def models_recommend(self, args: dict, actor: str) -> dict:
         del args, actor
         try:
-            from lib.models import detect_hardware, format_report, rank
+            from lib.models import detect_hardware, format_report, parse_flag, rank
 
-            report = rank(detect_hardware())
+            report = rank(detect_hardware(), us_only=parse_flag(self._env().get("WINGMAN_US_ONLY")))
             return {"text": format_report(report)}
         except Exception as exc:  # hardware probes vary; the page shows the error
             return {"text": f"The recommender could not read this computer: {exc}"}
 
     def models_install(self, args: dict, actor: str) -> dict:
         del actor
+        from lib.render_env import pin_embed
+
         name = self._catalog(str(args.get("name", "")))
         self._confirm(args, name)
         self._require_origin(name)
-        argv = self._compose_argv("exec", "-T", "ollama", "ollama", "pull", name)
+        try:
+            pull_name = pin_embed(name)
+        except ValueError as exc:
+            raise AgentError(str(exc)) from exc
+        argv = self._compose_argv("exec", "-T", "ollama", "ollama", "pull", pull_name)
         if not self.execute:
             return {"ran": False, "argv": argv, "note": "Install is armed for the office server."}
         text, code = self._checked(argv)
         if code not in (0, None):
             raise AgentError(f"The model download failed ({code}). {text[-400:] or 'The pull did not finish.'}")
-        self._verify_pulled_model(name)
-        return {"ran": True, "name": name}
+        self._verify_pulled_model(pull_name)
+        return {"ran": True, "name": pull_name}
+
+    def _remove_pulled_model(self, name: str) -> None:
+        self._checked(self._compose_argv("exec", "-T", "ollama", "ollama", "rm", name))
 
     def _verify_pulled_model(self, name: str) -> None:
         import json as _json
 
-        from lib.models import DigestError, find_candidate, verify_ollama_manifest
+        from lib.models import DigestError, find_candidate, model_layer_digest, verify_ollama_manifest
         from lib.setup import _ollama_manifest_path
 
         item = find_candidate(name)
         if item is None or not dict(item.files).get("ollama-model"):
-            self._checked(self._compose_argv("exec", "-T", "ollama", "ollama", "rm", name))
+            self._remove_pulled_model(name)
             raise AgentError(f"No recorded file hash for {name}. The download was removed.")
         manifest_text, code = self._checked(self._compose_argv("exec", "-T", "ollama", "cat", _ollama_manifest_path(name)))
         if code not in (0, None):
-            raise AgentError(f"The model manifest for {name} could not be read.")
+            self._remove_pulled_model(name)
+            raise AgentError(f"{name} was removed because its manifest could not be read.")
         try:
             manifest = _json.loads(manifest_text)
-        except _json.JSONDecodeError as exc:
-            raise AgentError(f"The model manifest for {name} could not be read.") from exc
-        digest = ""
-        for layer in manifest.get("layers") or []:
-            if "image.model" in str(layer.get("mediaType") or ""):
-                digest = str(layer.get("digest") or "")
-                break
+            digest = model_layer_digest(manifest)
+        except (_json.JSONDecodeError, DigestError) as exc:
+            self._remove_pulled_model(name)
+            raise AgentError(f"{name} was removed because its manifest has no model layer.") from exc
         blob = "/root/.ollama/models/blobs/sha256-" + digest.removeprefix("sha256:")
         summed, sum_code = self._checked(self._compose_argv("exec", "-T", "ollama", "sha256sum", blob))
         if sum_code not in (0, None):
-            raise AgentError(f"The model file for {name} could not be hashed.")
+            self._remove_pulled_model(name)
+            raise AgentError(f"{name} was removed because its weight hash could not be computed.")
         blob_sha = summed.split()[0] if summed.split() else ""
         try:
             verify_ollama_manifest(item, manifest, blob_sha)
         except DigestError as exc:
-            self._checked(self._compose_argv("exec", "-T", "ollama", "ollama", "rm", name))
+            self._remove_pulled_model(name)
             raise AgentError(str(exc)) from exc
 
     def models_remove(self, args: dict, actor: str) -> dict:

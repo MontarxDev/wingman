@@ -149,7 +149,8 @@ MODEL_META: dict[str, dict] = {
     "qwen2.5:3b": {
         "maker": "Alibaba Cloud",
         "hq_country": "CN",
-        "licence": "Apache-2.0",
+        "licence": "Qwen Research License",
+        "non_commercial": True,
         "roles": ("fast", "main"),
         "min_memory_gb": 1.80,
     },
@@ -184,7 +185,7 @@ MODEL_META: dict[str, dict] = {
     "qwen2.5:72b": {
         "maker": "Alibaba Cloud",
         "hq_country": "CN",
-        "licence": "Apache-2.0",
+        "licence": "Qwen License",
         "roles": ("main",),
         "min_memory_gb": 44.16,
     },
@@ -298,7 +299,7 @@ MODEL_META: dict[str, dict] = {
     "BAAI/bge-reranker-v2-m3": {
         "maker": "Beijing Academy of Artificial Intelligence",
         "hq_country": "CN",
-        "licence": "MIT",
+        "licence": "Apache-2.0",
         "roles": ("rerank",),
         "min_memory_gb": 2.12,
         "revision": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
@@ -306,7 +307,8 @@ MODEL_META: dict[str, dict] = {
     "openai/whisper-base": {
         "maker": "OpenAI",
         "hq_country": "US",
-        "licence": "MIT",
+        "licence": "Apache-2.0",
+        "license_note": "The published weights are Apache-2.0. The Whisper code is MIT.",
         "roles": ("speech",),
         "min_memory_gb": 0.27,
         "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
@@ -322,6 +324,12 @@ MODEL_META: dict[str, dict] = {
         "maker": "Meta",
         "hq_country": "US",
         "licence": "Llama 3.2 Community License",
+        "license_note": (
+            "Llama 3.2 Acceptable Use Policy: the section 1(a) rights for multimodal models "
+            "are not granted to an individual domiciled in, or a company with its principal "
+            "place of business in, the European Union. That limit does not apply to an end "
+            "user of a product that already includes the model."
+        ),
         "roles": ("vision",),
         "min_memory_gb": 7.28,
     },

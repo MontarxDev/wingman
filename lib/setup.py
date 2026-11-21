@@ -86,8 +86,7 @@ def normalize(raw: dict) -> dict:
         addons = [name for name in addons if name != "vllm"]
         answers.setdefault("engine", "vllm")
     # A retired optional add-on in an old answers file is ignored.
-    retired = "la" + "ya"
-    addons = [name for name in addons if name != retired]
+    addons = [name for name in addons if name != "laya"]
     if answers.get("m365"):
         addons.append("m365")
     answers["addons"] = sorted(set(addons))
@@ -101,6 +100,17 @@ def normalize(raw: dict) -> dict:
         if engine not in {"ollama", "vllm", "both"}:
             raise ValueError("engine must be ollama, vllm, or both")
         answers["engine"] = engine
+    from lib.models import ROLE_PRESETS, parse_flag, role_preset
+
+    if "us_only" in answers:
+        answers["us_only"] = parse_flag(answers.get("us_only"))
+    preset_name = str(answers.get("preset") or "")
+    if preset_name in ROLE_PRESETS:
+        chosen = role_preset(preset_name)
+        answers["us_only"] = chosen["us_only"]
+        answers["role_map"] = dict(chosen["roles"])
+        if chosen["us_only"]:
+            answers["model"] = chosen["roles"]["main"]
     from lib.branding import BrandingError, accept_answers
 
     try:
@@ -1042,6 +1052,8 @@ def _apply(raw: dict, log=log_print) -> dict:
         log("Leaving container egress unchanged for this run.")
     ensure_postgres_tls(STATE / "secrets" / "postgres")
 
+    _retire_laya(log)
+
     def _download_images() -> None:
         if hasattr(log, "begin"):
             log.begin("images")
@@ -1504,33 +1516,117 @@ def _ollama_manifest_path(model: str) -> str:
     return f"/root/.ollama/models/manifests/registry.ollama.ai/{folder}/{tag}"
 
 
-def _verify_ollama_model(env: dict, log, model: str) -> None:
-    """Read the pulled manifest and the model blob, then refuse a hash mismatch."""
-    import json as _json
+def _compose_project_rows(text: str) -> list:
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        rows = []
+        for line in raw.splitlines():
+            line = line.strip()
+            if line:
+                rows.append(json.loads(line))
+        return rows
+    if isinstance(parsed, dict):
+        return [parsed]
+    return list(parsed)
 
-    from lib.models import DigestError, find_candidate, verify_ollama_manifest
+
+def _retire_laya(log, runner=None, *, env_path=None, src=None, functions_dir=None) -> list[str]:
+    """Remove the old optional router from an existing install.
+
+    Each step is a no-op when that piece is already gone. A second run does nothing.
+    """
+    done: list[str] = []
+
+    def run(argv):
+        if runner is None:
+            return subprocess.run(argv, capture_output=True, text=True, check=False)
+        return runner(argv, log)
+
+    def text_of(result) -> str:
+        if isinstance(result, str):
+            return result
+        return str(getattr(result, "stdout", "") or "")
+
+    try:
+        listed = text_of(run(["docker", "compose", "ls", "-a", "--format", "json"]))
+        projects = _compose_project_rows(listed)
+    except (OSError, json.JSONDecodeError, subprocess.SubprocessError):
+        projects = []
+        log("Could not list compose projects. The old router project is left until a later run.")
+    if any(str(row.get("Name") or row.get("name") or "") == "wingman-laya" for row in projects):
+        run(["docker", "compose", "-p", "wingman-laya", "down", "--remove-orphans", "--volumes"])
+        done.append("stopped")
+        log("Stopped the old wingman-laya project and removed its volumes.")
+    source = Path(src) if src is not None else Path("/var/lib/wingman/src/laya")
+    if source.exists():
+        shutil.rmtree(source)
+        done.append("src")
+        log("Removed the old router checkout.")
+    path = Path(env_path) if env_path is not None else (STATE / "env")
+    if path.is_file():
+        keys = {"LAYA_API_KEY", "LAYA_GIT", "LAYA_REF", "LAYA_PYTHON_IMAGE"}
+        lines = path.read_text().splitlines()
+        kept = [line for line in lines if line.split("=", 1)[0] not in keys]
+        if kept != lines:
+            path.write_text(("\n".join(kept) + "\n") if kept else "")
+            done.append("env")
+            log("Removed the old router settings from the env file.")
+    functions = Path(functions_dir) if functions_dir is not None else (STATE / "openwebui-functions")
+    if functions.exists():
+        removed = False
+        targets = [functions] if functions.is_file() else [item for item in functions.rglob("*") if item.is_file()]
+        for item in targets:
+            label = item.name.lower()
+            body = item.read_text(errors="replace")[:8000].lower()
+            if "laya" in label or ("laya" in body and "router" in body):
+                item.unlink()
+                removed = True
+        if removed:
+            done.append("function")
+            log("Removed the registered Laya Router chat function.")
+    return done
+
+
+def _verify_ollama_model(env: dict, log, model: str) -> None:
+    """Read the pulled manifest and the model blob, then refuse a hash mismatch.
+
+    Any failed check removes the model before the error is raised.
+    """
+    from lib.models import DigestError, find_candidate, model_layer_digest, verify_ollama_manifest
+
+    def remove() -> None:
+        _compose(env, log, "exec", "-T", "ollama", "ollama", "rm", model, check=False)
 
     item = find_candidate(model)
     if item is None or not dict(item.files).get("ollama-model"):
-        _compose(env, log, "exec", "-T", "ollama", "ollama", "rm", model, check=False)
+        remove()
         raise RuntimeError(f"No recorded file hash for {model}. The download was removed.")
-    manifest_text = _compose(env, log, "exec", "-T", "ollama", "cat", _ollama_manifest_path(model), return_output=True)
     try:
-        manifest = _json.loads(str(manifest_text))
-    except _json.JSONDecodeError as exc:
-        raise RuntimeError(f"The model manifest for {model} could not be read.") from exc
-    digest = ""
-    for layer in manifest.get("layers") or []:
-        if "image.model" in str(layer.get("mediaType") or ""):
-            digest = str(layer.get("digest") or "")
-            break
+        manifest_text = _compose(env, log, "exec", "-T", "ollama", "cat", _ollama_manifest_path(model), return_output=True)
+        manifest = json.loads(str(manifest_text))
+    except (SystemExit, json.JSONDecodeError, OSError) as exc:
+        remove()
+        raise RuntimeError(f"{model} was removed because its manifest could not be read.") from exc
+    try:
+        digest = model_layer_digest(manifest)
+    except DigestError as exc:
+        remove()
+        raise RuntimeError(f"{model} was removed because its manifest has no model layer.") from exc
     blob = "/root/.ollama/models/blobs/sha256-" + digest.removeprefix("sha256:")
-    summed = str(_compose(env, log, "exec", "-T", "ollama", "sha256sum", blob, return_output=True))
+    try:
+        summed = str(_compose(env, log, "exec", "-T", "ollama", "sha256sum", blob, return_output=True))
+    except SystemExit as exc:
+        remove()
+        raise RuntimeError(f"{model} was removed because its weight hash could not be computed.") from exc
     blob_sha = summed.split()[0] if summed.split() else ""
     try:
         verify_ollama_manifest(item, manifest, blob_sha)
     except DigestError as exc:
-        _compose(env, log, "exec", "-T", "ollama", "ollama", "rm", model, check=False)
+        remove()
         raise RuntimeError(str(exc)) from exc
     log(f"Checked the file hash for {model}.")
 

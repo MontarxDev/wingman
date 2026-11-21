@@ -342,14 +342,12 @@ html[data-theme="dark"] #page-models {
 }
 #page-models h2,
 #page-models h3,
-#page-models p,
 #page-models label,
 #page-models td,
-#page-models th {
+#page-models th,
+#page-models p:not(.note):not(.banner) {
   color: inherit;
 }
-#page-models .note { color: #1a140f; }
-html[data-theme="dark"] #page-models .note { color: #f6f1e7; }
 #page-models input,
 #page-models select,
 #page-models button {

@@ -147,6 +147,8 @@ class Candidate:
     min_memory_gb: float = 0.0
     files: tuple[tuple[str, str], ...] = ()
     revision: str = ""
+    non_commercial: bool = False
+    license_note: str = ""
 
 
 def _chat(
@@ -530,6 +532,20 @@ def us_company(candidate: Candidate) -> bool:
     return (candidate.hq_country or "").upper() == "US"
 
 
+def parse_flag(value, default: bool = False) -> bool:
+    """Read a yes/no answer. The strings false, 0, no, and off are false."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    raise ValueError(f"Expected yes or no, not {value!r}.")
+
+
 def ensure_allowed(model_id: str, *, us_only: bool, catalog=None) -> Candidate:
     item = find_candidate(model_id, catalog)
     if item is None:
@@ -551,6 +567,36 @@ def assign_role(role_map: dict, role: str, model_id: str, *, us_only: bool) -> d
     updated = dict(role_map)
     updated[role] = item.id
     return updated
+
+
+def alias_preset(alias: str, base_model: str) -> dict:
+    """An Open WebUI model preset. The id stays; the base model is what a swap changes."""
+    return {
+        "id": alias,
+        "name": alias,
+        "base_model_id": base_model,
+        "meta": {
+            "description": "Stable Wingman role. Existing chats keep this name when the model behind it changes.",
+        },
+    }
+
+
+def repoint_preset(preset: dict, base_model: str) -> dict:
+    updated = dict(preset)
+    updated["base_model_id"] = base_model
+    updated["id"] = preset.get("id")
+    return updated
+
+
+def save_role_assignment(answers: dict, role: str, model_id: str, *, us_only: bool) -> dict:
+    """Write a role into answers so the next install applies the same choice."""
+    saved = dict(answers or {})
+    current = {str(key): str(value) for key, value in (saved.get("role_map") or {}).items()}
+    updated = assign_role(current, role, model_id, us_only=us_only)
+    saved["role_map"] = updated
+    if role == "main":
+        saved["model"] = updated["main"]
+    return saved
 
 
 def resolve_alias(alias: str, role_map: dict) -> str:
@@ -692,6 +738,71 @@ def verify_vllm_directory(candidate: Candidate, root: Path) -> None:
     verify_pull(candidate, "vllm", present)
 
 
+def model_layer_digest(manifest: dict) -> str:
+    """The image.model digest, or DigestError when the layer is missing or empty."""
+    layers = (manifest or {}).get("layers") or []
+    found = ""
+    for layer in layers:
+        if "image.model" not in str(layer.get("mediaType") or ""):
+            continue
+        found = str(layer.get("digest") or "")
+        break
+    if not found.startswith("sha256:") or len(found) != 71:
+        raise DigestError("The manifest has no model layer.")
+    if any(ch not in "0123456789abcdef" for ch in found[7:]):
+        raise DigestError("The manifest model layer digest is empty.")
+    return found
+
+
+def snapshot_revision(candidate: Candidate, environ: dict | None = None) -> str:
+    """The pinned revision. The reranker also reads WINGMAN_RERANKER_REVISION."""
+    env = os.environ if environ is None else environ
+    if candidate.id == GRANITE_RERANKER:
+        pinned = str(env.get("WINGMAN_RERANKER_REVISION") or "").strip()
+        if pinned:
+            return pinned
+    return candidate.revision
+
+
+def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = None) -> str:
+    """Download one Hugging Face snapshot and refuse it when a pin does not match.
+
+    `fetch(candidate, folder, revision)` writes the files. A mismatch deletes the folder.
+    """
+    folder = Path(dest)
+    revision = snapshot_revision(candidate, environ)
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        fetch(candidate, folder, revision)
+        verify_vllm_directory(candidate, folder)
+    except DigestError:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return revision
+
+
+def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
+    """Download a pinned Hugging Face snapshot. Callers hash the result afterwards."""
+    import subprocess
+    import sys
+
+    repo = candidate.vllm_repo or candidate.id
+    script = (
+        "from huggingface_hub import snapshot_download\n"
+        "import sys\n"
+        "snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2] or None, local_dir=sys.argv[3])\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script, repo, revision or "", str(dest)],
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(f"The Hugging Face download of {repo} failed.")
+
+
 def resident_memory(model_id: str) -> float:
     item = find_candidate(model_id)
     if item is None:
@@ -722,11 +833,12 @@ def catalog_document(catalog: tuple[Candidate, ...] | list[Candidate] | None = N
     return {"schema": CATALOG_SCHEMA, "models": rows}
 
 
-def load_catalog_document(payload: dict) -> tuple[Candidate, ...]:
+def load_catalog_document(payload: dict, *, signed: bool = False) -> tuple[Candidate, ...]:
     """Load a versioned catalog document.
 
-    A signed feed can replace or extend this document later. This build accepts
-    schema 1 only and does not check a signature.
+    `signed=True` is for tests of a future signed feed. No command and no admin
+    API passes it. An unsigned document cannot change a headquarters country
+    or a recorded file hash.
     """
     if not isinstance(payload, dict):
         raise ValueError("The catalog document must be an object.")
@@ -741,6 +853,16 @@ def load_catalog_document(payload: dict) -> tuple[Candidate, ...]:
         files = tuple((str(item["name"]), str(item["sha256"])) for item in (row.get("files") or []) if isinstance(item, dict))
         if current is None:
             raise ValueError(f"{row['id']} is not in this build's catalog.")
+        if not signed:
+            incoming_country = str(row.get("hq_country") or "")
+            if incoming_country and incoming_country != current.hq_country:
+                raise ValueError(
+                    f"An unsigned catalog cannot change the headquarters country of {current.id}."
+                )
+            known = dict(current.files)
+            for name, digest in files:
+                if name not in known or known[name] != digest:
+                    raise ValueError(f"An unsigned catalog cannot change the file hash of {current.id}.")
         loaded.append(
             replace(
                 current,
@@ -956,6 +1078,7 @@ def rank(
     context: int = TARGET_CONTEXT,
     engine: str | None = None,
     catalog: tuple[Candidate, ...] | list[Candidate] = CATALOG,
+    us_only: bool = False,
 ) -> dict:
     users = max(1, int(users))
     context = max(1, int(context))
@@ -1001,6 +1124,15 @@ def rank(
         fits.append(row)
 
     for candidate in catalog:
+        if us_only and not us_company(candidate):
+            rejected.append(
+                {
+                    "id": candidate.id,
+                    "engine": requested or "",
+                    "reason": "US-only is on and the maker is not a US company.",
+                }
+            )
+            continue
         if requested == "both":
             left, _, _, _, _ = _eval_engine(candidate, hardware, "ollama", users, context, vision)
             right, total, kv, weight, used = _eval_engine(candidate, hardware, "vllm", users, context, vision)
@@ -1113,7 +1245,8 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
     engine = (answers.get("engine") or "").lower() or None
     if engine not in {None, "ollama", "vllm", "both"}:
         raise ValueError("engine must be ollama, vllm, or both")
-    report = rank(hardware, users=users, vision=vision, engine=engine, catalog=catalog)
+    us_only = parse_flag(answers.get("us_only"))
+    report = rank(hardware, users=users, vision=vision, engine=engine, catalog=catalog, us_only=us_only)
     requested = (answers.get("model") or "").strip()
     allow_unfit = bool(answers.get("allow_unfit"))
     warning = ""
@@ -1220,7 +1353,7 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
         plan["vllm_revision"] = VLLM_REVISIONS[repo]
     if warning:
         plan["model_warning"] = warning
-    roles = default_role_map(us_only=bool(answers.get("us_only")))
+    roles = default_role_map(us_only=us_only)
     if answers.get("role_map"):
         roles.update({str(key): str(value) for key, value in answers["role_map"].items() if value})
     roles.setdefault("task", "qwen2.5:0.5b")
@@ -1231,13 +1364,24 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
             continue
         if chosen_id:
             residents.append((role, resident_memory(str(chosen_id))))
-    total = hardware.vram_gb if hardware.pool else hardware.ram_gb
+    if selected_engine == "both":
+        ollama_id = plan["ollama_model"] or plan["model"]
+        if ollama_id:
+            residents.append(("ollama-main", resident_memory(str(ollama_id))))
+    # One card, not the sum. Two 24 GB GPUs share a model; the slice is 24 GB.
+    total = min(gpu.vram_gb for gpu in hardware.pool) if hardware.pool else hardware.ram_gb
     budget = memory_budget(total, residents)
+    if not budget["fits"] and not allow_unfit:
+        raise ValueError(
+            f"The resident models need {budget['used_gb']} GB and this computer allows "
+            f"{budget['usable_gb']} GB after a 10% reserve."
+        )
     plan["task_model"] = roles["task"]
     plan["task_alias"] = alias_for("task")
     plan["role_map"] = roles
     plan["vllm_gpu_share"] = budget["vllm_gpu_share"]
     plan["memory_budget"] = budget
+    plan["memory_residents"] = [name for name, _size in residents]
     return plan
 
 
@@ -1882,6 +2026,8 @@ def library_rows(
                 "context": item.context,
                 "licence": licence_name,
                 "license": licence_name,
+                "non_commercial": bool(item.non_commercial),
+                "license_note": item.license_note,
                 "roles": list(item.roles),
                 "downloaded": present,
                 "vllm_repo": item.vllm_repo,

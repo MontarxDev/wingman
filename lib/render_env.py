@@ -167,22 +167,52 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     engine = (answers.get("engine") or "ollama").lower()
     if engine not in {"ollama", "vllm", "both"}:
         raise ValueError(f"unknown engine {engine}")
-    from lib.models import ROLES, alias_for, default_role_map, ensure_allowed, find_candidate
+    from lib.models import ROLES, alias_for, default_role_map, ensure_allowed, find_candidate, parse_flag
 
-    us_only = bool(answers.get("us_only"))
+    us_only = parse_flag(answers.get("us_only"))
     role_map = {str(key): str(value) for key, value in (answers.get("role_map") or {}).items() if value}
     if not role_map:
         role_map = default_role_map(us_only=us_only)
     model = answers.get("default_model") or answers.get("model") or role_map.get("main") or "qwen2.5:0.5b"
-    if us_only:
-        ensure_allowed(str(model).removeprefix("vllm-"), us_only=True)
-        for chosen in role_map.values():
-            if chosen:
-                ensure_allowed(chosen, us_only=True)
     ollama_model = answers.get("ollama_model") or answers.get("model") or model
     embed = pin_embed(answers.get("embed_model") or ("nomic-embed-text" if not answers.get("e2e") else "all-minilm"))
     small_model = _small_model(model) or _small_model(str(answers.get("model") or ""))
     reranker = "" if answers.get("e2e") else (answers.get("reranker") or "")
+    if us_only:
+        seen: list[str] = []
+
+        def consider(value) -> None:
+            text = str(value or "").strip()
+            if not text or text.startswith("wingman-"):
+                return
+            if text.startswith("vllm-"):
+                text = text[len("vllm-") :]
+            if text in seen:
+                return
+            seen.append(text)
+            ensure_allowed(text, us_only=True)
+
+        consider(model)
+        consider(ollama_model)
+        consider(embed)
+        consider(reranker)
+        consider(answers.get("vllm_model"))
+        consider(answers.get("task_model"))
+        consider(answers.get("fast_model"))
+        consider(answers.get("vision_model"))
+        consider(answers.get("guard_model"))
+        consider(answers.get("code_model"))
+        consider(answers.get("speech_model"))
+        consider(answers.get("help_model"))
+        for chosen in role_map.values():
+            consider(chosen)
+    raw_share = answers.get("vllm_gpu_share")
+    gpu_share = 0.90 if raw_share in (None, "") else float(raw_share)
+    if gpu_share < 0.10 or gpu_share > 0.95:
+        raise ValueError(
+            f"vLLM GPU share {gpu_share:.2f} is outside 0.10 to 0.95. "
+            "Lower the resident models or pick a larger GPU."
+        )
     hybrid = bool(answers.get("hybrid_search")) and not answers.get("e2e") and not small_model and bool(reranker)
     chat_vllm = engine in {"vllm", "both"}
     chat_ollama = engine in {"ollama", "both"}
@@ -290,8 +320,8 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "VLLM_QUANTIZATION": answers.get("vllm_quant") or "awq",
             "VLLM_MAX_MODEL_LEN": str(int(answers.get("context") or 32768)),
             "VLLM_TENSOR_PARALLEL": str(int(answers.get("tensor_parallel") or 1)),
-            "VLLM_GPU_MEMORY_UTILIZATION": f"{float(answers.get('vllm_gpu_share') if answers.get('vllm_gpu_share') not in (None, '') else 0.90):.2f}",
-            "VLLM_SERVED_NAME": answers.get("vllm_served_name") or model,
+            "VLLM_GPU_MEMORY_UTILIZATION": f"{gpu_share:.2f}",
+            "VLLM_SERVED_NAME": alias_for("main"),
             "VLLM_API_KEY": "localdesk",
             "VLLM_REVISION": answers.get("vllm_revision") or "b25037543e9394b818fdfca67ab2a00ecc7dd641",
             "VLLM_NO_USAGE_STATS": "1",
@@ -335,7 +365,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "ENABLE_WEB_SEARCH": "false",
             "WEB_SEARCH_ENGINE": "",
             "SEARXNG_QUERY_URL": "",
-            "DEFAULT_MODELS": model,
+            "DEFAULT_MODELS": alias_for("main"),
             # Native function calling. The Ollama proxy also turns thinking off when a request includes tools.
             "DEFAULT_MODEL_PARAMS": json.dumps({"function_calling": "native"}, separators=(",", ":")),
         }

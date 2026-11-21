@@ -178,7 +178,25 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(len(pack["sha256"]), 64)
         with self.assertRaises(AgentError):
             self.agent.dispatch("logs.tail", {"service": "bash"}, session)
-        live = AdminAgent(self.state, self.data, self.install, runner=self.runner, execute=True)
+        from lib.models import find_candidate
+
+        pin = dict(find_candidate("qwen2.5:0.5b").files)["ollama-model"]
+        manifest = json.dumps(
+            {"layers": [{"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + pin}]}
+        )
+
+        class Honest(Recorder):
+            def __call__(self, argv, capture_output=True, text=True, check=False, **kwargs):
+                del capture_output, text, check, kwargs
+                self.calls.append(list(argv))
+                if "cat" in argv:
+                    return manifest
+                if "sha256sum" in argv:
+                    return pin + "  blob\n"
+                return "ok"
+
+        honest = Honest()
+        live = AdminAgent(self.state, self.data, self.install, runner=honest, execute=True)
         started = live.dispatch(
             "models.install",
             {"name": "qwen2.5:0.5b", "confirm": "qwen2.5:0.5b", "totp": totp_code(self.secret, int(time.time()))},
@@ -193,10 +211,11 @@ class AdminTests(unittest.TestCase):
                 if job.get("state") in {"done", "error"}:
                     break
             time.sleep(0.02)
+        self.assertEqual(job.get("state"), "done", job.get("error"))
         pull = live._compose_argv("exec", "-T", "ollama", "ollama", "pull", "qwen2.5:0.5b")
-        self.assertEqual(self.runner.calls[0], pull)
-        self.assertIsInstance(self.runner.calls[0], list)
-        for call in self.runner.calls:
+        self.assertEqual(honest.calls[0], pull)
+        self.assertIsInstance(honest.calls[0], list)
+        for call in honest.calls:
             self.assertEqual(call[0], "docker")
             self.assertNotIn("bash", call)
             self.assertNotIn("sh", call)

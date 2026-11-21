@@ -232,7 +232,7 @@ class Installer:
     def answers(self) -> dict:
         preset = PRESETS.get(self.values.get("preset") or "", {})
         engine = self.values.get("engine") or self.profile.get("engine") or "ollama"
-        model = self.values.get("model") or self.profile.get("model") or "qwen2.5:3b"
+        model = self.values.get("model") or self.profile.get("model") or "qwen2.5:1.5b"
         groups = preset.get("groups") or ["staff"]
         addons = list(preset.get("addons") or [])
         us_only = bool(preset.get("us_only"))
