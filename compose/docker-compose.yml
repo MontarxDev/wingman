@@ -26,8 +26,12 @@ networks:
   sandbox:
     internal: true
   # Ollama is reachable only from ollama-proxy. The other private services stay off this network.
+  # The API listens on this address only, so a neighbor on egress cannot open it.
   ollama_net:
     internal: true
+    ipam:
+      config:
+        - subnet: 172.30.81.0/24
   automation:
 
 volumes:
@@ -168,7 +172,7 @@ services:
     environment:
       <<: *model-proxy
       OLLAMA_NO_CLOUD: "1"
-      OLLAMA_HOST: 0.0.0.0:11434
+      OLLAMA_HOST: 172.30.81.10:11434
     volumes:
       - ollama:/root/.ollama
     tmpfs:
@@ -176,7 +180,10 @@ services:
       - /run
     mem_limit: 8g
     pids_limit: 512
-    networks: [ollama_net, egress]
+    networks:
+      ollama_net:
+        ipv4_address: 172.30.81.10
+      egress:
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 15s
@@ -194,7 +201,7 @@ services:
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
       HOME: /tmp
-      WINGMAN_OLLAMA_UPSTREAM: http://ollama:11434
+      WINGMAN_OLLAMA_UPSTREAM: http://172.30.81.10:11434
       WINGMAN_PROXY_ENV: /opt/wingman/ollama-proxy.env
     volumes:
       - ${WINGMAN_INSTALL_DIR}/compose/ollama_proxy.py:/opt/wingman/ollama_proxy.py:ro
@@ -283,6 +290,7 @@ services:
       WINGMAN_SECRETS: /etc/wingman/secrets
       WINGMAN_SESSIONS: /etc/wingman/runtime/chat-sessions.json
       WINGMAN_AUDIT_DIR: /audit
+      WINGMAN_GATE_ENV: /opt/wingman/chat-gate.env
       WINGMAN_SKILLSPECTOR_SOCKET: /skillspector/skillspector.sock
       CLAMD_HOST: ${CLAMD_HOST}
       CLAMD_SOCKET: ${CLAMD_SOCKET:-/run/clamav/clamd.ctl}
@@ -296,6 +304,7 @@ services:
       - ${WINGMAN_STATE_DIR}/secrets/breakglass.totp:/etc/wingman/secrets/breakglass.totp:ro
       - ${WINGMAN_STATE_DIR}/secrets/webui-gate:/run/secrets/webui-gate:ro
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime
+      - ${WINGMAN_STATE_DIR}/env.d/chat-gate:/opt/wingman/chat-gate.env:ro
       - /srv/wingman/audit:/audit
       - /run/clamav:/run/clamav:ro
       - skillspector:/skillspector

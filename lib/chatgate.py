@@ -180,6 +180,32 @@ def _lock_key(email: str, client: str) -> str:
     return f"{email.strip().lower()}|{client.strip() or 'unknown'}"
 
 
+def _gate_file_env() -> dict:
+    """Role lines for the chat gate. Read on each request so a swap applies without a restart."""
+    path = os.environ.get("WINGMAN_GATE_ENV", "/opt/wingman/chat-gate.env")
+    found = {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return {}
+    for line in text.splitlines():
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        found[key.strip()] = value.strip().strip('"').strip("'")
+    return found
+
+
+def _gate_role_env() -> dict:
+    """The env file wins for role keys. Anything it does not set stays on the process environment."""
+    merged = dict(os.environ)
+    for key, value in _gate_file_env().items():
+        if key.startswith("WINGMAN_ROLE_") or key.startswith("WINGMAN_ALIAS_"):
+            merged[key] = value
+    return merged
+
+
 def _setup_retry(headers: dict, client: str) -> bool:
     if not internal_client(client):
         return False
@@ -301,7 +327,7 @@ class Gate:
         self.upstream_attempts = 0
         self.signin_rates = RateWindow(limit=10, window_seconds=900)
         self._used_totp: set[str] = set()
-        self._chat_roles: dict[str, str] = {}
+        self._chat_roles: dict[str, tuple[str, float]] = {}
         self.book = SessionBook(self.sessions_path)
         self.sessions: dict[str, str] = {}
 
@@ -580,20 +606,26 @@ class Gate:
     def _chat_admin(self, email: str, headers: dict) -> bool:
         if self._break_glass(email):
             return True
+        now = float(self.clock().timestamp())
         cached = self._chat_roles.get(email)
-        if cached is None:
-            status, _headers, raw = self._proxy("GET", "/api/v1/auths/", headers, b"")
-            role = ""
-            if status == 200:
-                try:
-                    payload = json.loads(raw.decode() or "{}")
-                except json.JSONDecodeError:
-                    payload = {}
-                if isinstance(payload, dict):
-                    role = str(payload.get("role") or "")
-            self._chat_roles[email] = role
-            cached = role
-        return cached == "admin"
+        if cached is not None:
+            role, seen = cached
+            if role and now - seen < 300:
+                return role == "admin"
+        status, _headers, raw = self._proxy("GET", "/api/v1/auths/", headers, b"")
+        role = ""
+        if status == 200 and raw:
+            try:
+                payload = json.loads(raw.decode() or "{}")
+            except json.JSONDecodeError:
+                payload = {}
+            if isinstance(payload, dict):
+                role = str(payload.get("role") or "").strip()
+        if role:
+            self._chat_roles[email] = (role, now)
+        else:
+            self._chat_roles.pop(email, None)
+        return role == "admin"
 
     def _filter_model_list(self, raw: bytes, email: str, headers: dict) -> bytes:
         from lib.models import filter_picker, published_chat_aliases
@@ -602,7 +634,7 @@ class Gate:
             payload = json.loads(raw.decode() or "{}")
         except json.JSONDecodeError:
             return raw
-        published = published_chat_aliases(dict(os.environ))
+        published = published_chat_aliases(_gate_role_env())
         filtered = filter_picker(payload, admin=self._chat_admin(email, headers), published=published)
         return json.dumps(filtered).encode()
 
@@ -853,10 +885,7 @@ class Gate:
             self._note("refused sign-in: authenticator code missing")
             return self._json(401, {"detail": NEED_CODE})
         secret = totp_secret(self.secrets_dir, email, self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", ""))
-        # A break-glass sign-in from this host may reuse the current step. The
-        # installer calls add-user immediately after its own sign-in.
-        allow_reuse = setup_retry and self._break_glass(email)
-        if not secret or not self._code_ok(secret, email, code, allow_reuse=allow_reuse):
+        if not secret or not self._code_ok(secret, email, code):
             if email and not setup_retry:
                 note_failure(self.lockouts, lock, self.clock())
             self._note("refused sign-in: authenticator code rejected")
@@ -907,7 +936,7 @@ class Gate:
                 response_headers.append((key, value))
         return 200, response_headers, raw
 
-    def _code_ok(self, secret: str, email: str, code: str, *, allow_reuse: bool = False) -> bool:
+    def _code_ok(self, secret: str, email: str, code: str) -> bool:
         import hmac
 
         moment = int(self.clock().timestamp())
@@ -916,7 +945,7 @@ class Gate:
                 continue
             step = (moment + offset) // 30
             mark = f"{email.strip().lower()}:{step}"
-            if mark in self._used_totp and not allow_reuse:
+            if mark in self._used_totp:
                 return False
             self._used_totp.add(mark)
             if len(self._used_totp) > 256:

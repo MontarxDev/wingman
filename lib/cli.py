@@ -19,7 +19,7 @@ from lib.guide import render_index, render_topic
 from lib.models import engine_status_lines, format_report, mapped_model_id, parse_flag, rank, try_refresh
 from lib.models import detect_hardware
 from lib.render_env import parse_env
-from lib.webui import WebUI, join_default_chat_group
+from lib.webui import WebUI, WebUIError, join_default_chat_group
 
 
 class _SplitTty:
@@ -405,38 +405,71 @@ def _toggle(addon: str, enabled: bool) -> None:
     setup.apply(answers)
 
 
+def _auth_detail(exc: WebUIError) -> str:
+    try:
+        payload = json.loads(exc.body or "{}")
+    except json.JSONDecodeError:
+        return exc.body
+    if isinstance(payload, dict) and payload.get("detail"):
+        return str(payload["detail"])
+    return exc.body
+
+
+def _rollback_added_user(client, user_id: str, email: str) -> None:
+    from lib.retrieval import remove_totp
+
+    if user_id:
+        try:
+            client.request("DELETE", f"/api/v1/users/{user_id}", ok=(200, 204))
+        except Exception as exc:
+            print(f"Could not remove {email} after the failure: {exc}")
+    remove_totp(setup.STATE / "secrets", email)
+
+
 def cmd_add_user(args) -> None:
     from lib.retrieval import enroll_totp
 
     env = parse_env((setup.STATE / "env").read_text())
-    # The installer signs in from this host. The setup header lets that
-    # authenticator step be reused so add-user works right after another sign-in.
     client = WebUI(
         "http://127.0.0.1",
         env["WEBUI_ADMIN_EMAIL"],
         env["WEBUI_ADMIN_PASSWORD"],
-        headers={"X-Wingman-Setup": "1"},
     )
-    client.signin()
-    password = os.urandom(9).hex()
-    created = client.request(
-        "POST",
-        "/api/v1/auths/add",
-        {"name": args.name or args.email.split("@")[0], "email": args.email, "password": password, "role": "user"},
-    )
-    if isinstance(created, dict) and str(created.get("role") or "") not in {"", "user", "admin"} and created.get("id"):
-        client.request(
+    user_id = ""
+    try:
+        client.signin()
+        password = os.urandom(9).hex()
+        created = client.request(
             "POST",
-            f"/api/v1/users/{created['id']}/update",
-            {
-                "role": "user",
-                "name": created.get("name") or args.email.split("@")[0],
-                "email": created.get("email") or args.email,
-                "password": password,
-            },
+            "/api/v1/auths/add",
+            {"name": args.name or args.email.split("@")[0], "email": args.email, "password": password, "role": "user"},
         )
-    group = join_default_chat_group(client, env, args.email)
-    secret = enroll_totp(setup.STATE / "secrets", args.email)
+        created = created if isinstance(created, dict) else {}
+        user_id = str(created.get("id") or "")
+        role = str(created.get("role") or "")
+        if role != "user":
+            if not user_id:
+                raise SystemExit(f"{args.email} was not created as a user, and the chat service did not return an id.")
+            client.request(
+                "POST",
+                f"/api/v1/users/{user_id}/update",
+                {
+                    "role": "user",
+                    "name": created.get("name") or args.email.split("@")[0],
+                    "email": created.get("email") or args.email,
+                    "password": password,
+                },
+            )
+        group = join_default_chat_group(client, env, args.email)
+        secret = enroll_totp(setup.STATE / "secrets", args.email)
+    except WebUIError as exc:
+        _rollback_added_user(client, user_id, args.email)
+        if exc.status == 401:
+            print(_auth_detail(exc))
+        raise SystemExit(str(exc)) from exc
+    except Exception:
+        _rollback_added_user(client, user_id, args.email)
+        raise
     print(f"Created {args.email}")
     print(f"One-time password (shown once): {password}")
     print(f"Authenticator secret (shown once): {secret}")
@@ -445,6 +478,17 @@ def cmd_add_user(args) -> None:
         print(f"Placed in {group}, which can use the default chat model. An admin can remove them from that group.")
     else:
         print("No default chat group is configured, so this person will not see a model until an admin adds them to one.")
+
+
+def cmd_reset_totp(args) -> None:
+    email = str(args.email or "").strip()
+    if "@" not in email:
+        raise SystemExit("Give the person's email address.")
+    from lib.retrieval import enroll_totp
+
+    secret = enroll_totp(setup.STATE / "secrets", email)
+    print(f"Authenticator secret for {email} (shown once): {secret}")
+    print("The previous code no longer works. Put this secret in an authenticator app.")
 
 
 def cmd_group(args) -> None:
@@ -1296,6 +1340,9 @@ def main() -> None:
     add_user.add_argument("email")
     add_user.add_argument("name", nargs="?")
     add_user.set_defaults(func=cmd_add_user)
+    reset_totp = sub.add_parser("reset-totp")
+    reset_totp.add_argument("email")
+    reset_totp.set_defaults(func=cmd_reset_totp)
     invite = sub.add_parser("invite")
     invite.add_argument("email")
     invite.add_argument("name", nargs="?")

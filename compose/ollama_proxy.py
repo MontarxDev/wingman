@@ -76,12 +76,27 @@ HOP = {
 }
 
 
-def blocked(path: str) -> bool:
-    raw = path.split("?", 1)[0]
+def upstream_path(path: str) -> str | None:
+    """The canonical allowlisted path, or None when the request is refused.
+
+    A path is forwarded only when lowercasing and stripping a trailing slash
+    already produce the normalized form. Dot segments, double slashes, and
+    encoded slashes never reach Ollama.
+    """
+    raw, _, query = path.partition("?")
     if "%" in raw or "\\" in raw:
-        return True
+        return None
+    folded = raw.lower().rstrip("/") or "/"
     normalized = posixpath.normpath(raw).lower().rstrip("/") or "/"
-    return normalized not in ALLOWED
+    if normalized != folded or normalized not in ALLOWED:
+        return None
+    if query:
+        return normalized + "?" + query
+    return normalized
+
+
+def blocked(path: str) -> bool:
+    return upstream_path(path) is None
 
 
 def _file_env() -> dict:
@@ -177,7 +192,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def _forward(self) -> None:
-        if blocked(self.path):
+        target = upstream_path(self.path)
+        if target is None:
             self._reject()
             return
         length = int(self.headers.get("Content-Length", "0") or 0)
@@ -190,7 +206,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if body:
             headers["Content-Length"] = str(len(body))
         try:
-            connection.request(self.command, self.path, body=body or None, headers=headers)
+            connection.request(self.command, target, body=body or None, headers=headers)
             response = connection.getresponse()
             self.send_response(response.status)
             for key, value in response.getheaders():

@@ -14,6 +14,11 @@ import urllib.request
 from pathlib import Path
 
 
+def _code_was_rejected(body: str) -> bool:
+    text = (body or "").lower()
+    return "authenticator code was rejected" in text or "reused" in text
+
+
 def _totp_for(email: str) -> str:
     """Authenticator code for the chat gate. Empty when this host has no secret yet."""
     secrets = Path(env_get("WINGMAN_SECRETS", "/etc/wingman/secrets"))
@@ -80,12 +85,28 @@ class WebUI:
             return {"token": self.token}
         if not force and self._signed_in_at and now - self._signed_in_at < 60:
             raise WebUIError(429, "Sign-in is cooling down so Open WebUI is not rate limited.", "/api/v1/auths/signin")
+        # A second sign-in in the same 30s step is rejected. Wait for the next
+        # step and retry once here, so the 60s cooldown above is not hit.
+        return self._post_signin(totp, allow_fresh_code=totp is None)
+
+    def _post_signin(self, totp: str | None, *, allow_fresh_code: bool, retried: bool = False) -> dict:
         payload = {"email": self.email, "password": self.password}
         code = totp if totp is not None else _totp_for(self.email)
         if code:
             payload["totp"] = code
-        self._signed_in_at = now
-        data = self.request("POST", "/api/v1/auths/signin", payload, auth=False)
+        self._signed_in_at = time.time()
+        try:
+            data = self.request("POST", "/api/v1/auths/signin", payload, auth=False)
+        except WebUIError as exc:
+            if (
+                not retried
+                and allow_fresh_code
+                and exc.status == 401
+                and _code_was_rejected(exc.body)
+            ):
+                time.sleep(31 - (time.time() % 30))
+                return self._post_signin(None, allow_fresh_code=False, retried=True)
+            raise
         self._remember_token(str(data.get("token") or ""))
         return data
 

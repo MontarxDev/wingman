@@ -59,14 +59,15 @@ class ProxyAllowlistTests(unittest.TestCase):
             "/API/PULL",
             "/api\\pull",
             "/api/chat/../pull",
+            "/api/./chat",
+            "/api//chat",
+            "/api/chat/../chat",
         )
         for path in closed:
             self.assertTrue(proxy.blocked(path), path)
         opened = (
             "/api/chat",
             "/API/CHAT",
-            "/api/./chat",
-            "/api//chat",
             "/api/chat/",
             "/api/generate",
             "/api/embed",
@@ -83,6 +84,10 @@ class ProxyAllowlistTests(unittest.TestCase):
         )
         for path in opened:
             self.assertFalse(proxy.blocked(path), path)
+        self.assertEqual(proxy.upstream_path("/API/CHAT"), "/api/chat")
+        self.assertEqual(proxy.upstream_path("/api/chat/"), "/api/chat")
+        self.assertEqual(proxy.upstream_path("/v1/models?limit=1"), "/v1/models?limit=1")
+        self.assertIsNone(proxy.upstream_path("/api/./chat"))
 
     def test_a_rewritten_env_file_changes_the_alias_without_restarting(self):
         proxy = _proxy()
@@ -185,6 +190,13 @@ class NetworkSplitTests(unittest.TestCase):
         ollama = text.split("image: ${OLLAMA_IMAGE}", 1)[1].split("  ollama-proxy:", 1)[0]
         proxy = text.split("  ollama-proxy:\n", 1)[1].split("  open-webui:", 1)[0]
         self.assertIn("ollama_net", ollama)
+        self.assertIn("ipv4_address: 172.30.81.10", ollama)
+        self.assertIn("OLLAMA_HOST: 172.30.81.10:11434", ollama)
+        self.assertNotIn("0.0.0.0:11434", ollama)
+        self.assertIn("egress:", ollama)
+        self.assertIn("<<: *model-proxy", ollama)
+        self.assertIn("HTTPS_PROXY: http://172.30.80.1:15080", text)
+        self.assertIn("WINGMAN_OLLAMA_UPSTREAM: http://172.30.81.10:11434", proxy)
         self.assertNotIn("private", ollama.split("networks:", 1)[1].split("\n", 1)[0])
         self.assertIn("ollama_net", proxy)
         self.assertIn("private", proxy)
@@ -223,7 +235,17 @@ class RoleSwapTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
             agent = AdminAgent(state, Path(tmp) / "data", Path(tmp) / "install", runner=runner, execute=True)
-            agent.webui = type("C", (), {"request": lambda *args, **kwargs: {}})()
+            class Chat:
+                def signin(self):
+                    order.append("refresh-signin")
+                    return {}
+
+                def request(self, method, path, payload=None, **kwargs):
+                    del payload, kwargs
+                    order.append((method, path))
+                    return {}
+
+            agent.webui = Chat()
             agent.model_group_ids = ["g-staff"]
 
             def fail(env, model_id, env_path):
@@ -246,7 +268,8 @@ class RoleSwapTests(unittest.TestCase):
 
             with patch("lib.cli.fetch_role_model", fetch):
                 result = agent.models_set_role({"role": "fast", "name": "llama3.2:1b", "confirm": "llama3.2:1b"}, "admin@example.edu")
-            self.assertEqual(order, [("fetch", "llama3.2:1b", False)])
+            self.assertEqual(order[0], ("fetch", "llama3.2:1b", False))
+            self.assertIn(("GET", "/api/models"), order)
             self.assertEqual(result["alias"], "wingman-fast")
             self.assertIn("WINGMAN_ROLE_FAST=llama3.2:1b", (state / "env").read_text())
             proxy_env = (state / "env.d" / "ollama-proxy").read_text()
@@ -318,11 +341,23 @@ class PickerTests(unittest.TestCase):
         }
         published = published_chat_aliases(env)
         self.assertEqual(published, ["wingman-main", "wingman-fast"])
+        wider = dict(env)
+        wider["WINGMAN_ROLE_VISION"] = "llama3.2-vision:11b"
+        wider["WINGMAN_ROLE_CODE"] = "granite-code:3b"
+        wider["WINGMAN_ROLE_HELP"] = "phi3.5:3.8b"
+        published = published_chat_aliases(wider)
+        self.assertEqual(
+            published,
+            ["wingman-main", "wingman-fast", "wingman-vision", "wingman-code", "wingman-help"],
+        )
         payload = {
             "data": [
                 {"id": "wingman-main"},
                 {"id": "wingman-fast"},
                 {"id": "wingman-task"},
+                {"id": "wingman-vision"},
+                {"id": "wingman-code"},
+                {"id": "wingman-help"},
                 {"id": "llama3.1:8b"},
                 {"id": "nomic-embed-text"},
                 {"id": alias_for("embed")},
@@ -330,13 +365,16 @@ class PickerTests(unittest.TestCase):
             ]
         }
         hidden = filter_picker(payload, admin=False, published=published)
-        self.assertEqual([row["id"] for row in hidden["data"]], ["wingman-main", "wingman-fast"])
+        self.assertEqual(
+            [row["id"] for row in hidden["data"]],
+            ["wingman-main", "wingman-fast", "wingman-vision", "wingman-code", "wingman-help"],
+        )
         shown = filter_picker(payload, admin=True, published=published)
         self.assertEqual(len(shown["data"]), len(payload["data"]))
 
 
 class AddUserTests(unittest.TestCase):
-    def test_add_user_reuses_the_admin_step_and_enrolls_an_authenticator(self):
+    def test_add_user_enrolls_an_authenticator_and_forces_the_user_role(self):
         from lib import cli
 
         seen = {}
@@ -352,7 +390,7 @@ class AddUserTests(unittest.TestCase):
             def request(self, method, path, payload=None):
                 seen.setdefault("calls", []).append((method, path, payload))
                 if path.endswith("/add"):
-                    return {"id": "user-1", "role": "pending", "email": payload["email"], "name": payload["name"]}
+                    return {"id": "user-1", "role": "admin", "email": payload["email"], "name": payload["name"]}
                 return {}
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -360,15 +398,18 @@ class AddUserTests(unittest.TestCase):
             (state / "env").write_text("WEBUI_ADMIN_EMAIL=admin@example.edu\nWEBUI_ADMIN_PASSWORD=secret\n")
             original = cli.setup.STATE
             cli.setup.STATE = state
+            previous = os.umask(0)
             try:
                 with patch.object(cli, "WebUI", Fake), patch.object(cli, "join_default_chat_group", lambda *args: "staff"):
                     cli.cmd_add_user(type("A", (), {"name": "Ada", "email": "ada@example.edu"})())
-                self.assertEqual(seen["headers"], {"X-Wingman-Setup": "1"})
-                update = [row for row in seen["calls"] if row[1].endswith("/update")]
+                self.assertFalse(seen["headers"])
+                update = [row for row in seen["calls"] if str(row[1]).endswith("/update")]
                 self.assertEqual(update[0][2]["role"], "user")
-                secret = (state / "secrets" / "totp" / "ada@example.edu").read_text().strip()
-                self.assertTrue(secret)
+                secret_path = state / "secrets" / "totp" / "ada@example.edu"
+                self.assertTrue(secret_path.read_text().strip())
+                self.assertEqual(secret_path.stat().st_mode & 0o777, 0o600)
             finally:
+                os.umask(previous)
                 cli.setup.STATE = original
 
 
@@ -437,6 +478,262 @@ class SignInReasonTests(unittest.TestCase):
             first = gate._signin(body, {}, "127.0.0.1")
             self.assertEqual(first[0], 200, first[2])
             again = gate._signin(body, {"X-Wingman-Setup": "1"}, "127.0.0.1")
-            self.assertEqual(again[0], 200, again[2])
-            remote = gate._signin(body, {"X-Wingman-Setup": "1"}, "10.9.9.9")
-            self.assertEqual(remote[0], 401)
+            self.assertEqual(again[0], 401, again[2])
+            self.assertIn(BAD_CODE, again[2].decode())
+
+
+class SameStepSignInTests(unittest.TestCase):
+    def test_two_sign_ins_in_the_same_step_both_succeed(self):
+        from lib.webui import WebUI, WebUIError
+
+        clock = {"now": 1_700_000_010.0}
+        sent = []
+
+        def request(self, method, path, payload=None, **kwargs):
+            del method, kwargs
+            sent.append((payload or {}).get("totp"))
+            if len(sent) == 2:
+                raise WebUIError(
+                    401,
+                    '{"detail":"That sign-in was not accepted. The authenticator code was rejected."}',
+                    path,
+                )
+            return {"token": "tok-" + str(len(sent))}
+
+        def sleep(seconds):
+            clock["now"] += seconds
+
+        def totp_for(email):
+            del email
+            return "step-" + str(int(clock["now"]) // 30)
+
+        with (
+            patch("lib.webui.time.time", lambda: clock["now"]),
+            patch("lib.webui.time.sleep", sleep),
+            patch("lib.webui._totp_for", totp_for),
+            patch.object(WebUI, "request", request),
+        ):
+            first = WebUI("http://127.0.0.1", "admin@example.edu", "secret")
+            first.signin()
+            second = WebUI("http://127.0.0.1", "admin@example.edu", "secret")
+            second.signin()
+        self.assertEqual(sent[0], sent[1])
+        self.assertNotEqual(sent[1], sent[2])
+        self.assertEqual(first.token, "tok-1")
+        self.assertEqual(second.token, "tok-3")
+
+    def test_a_password_rejection_is_printed_and_not_retried(self):
+        from lib import cli
+        from lib.webui import WebUIError
+
+        slept = []
+
+        class Fake:
+            def __init__(self, *args, **kwargs):
+                del args, kwargs
+
+            def signin(self):
+                raise WebUIError(
+                    401,
+                    '{"detail":"That sign-in was not accepted. The email or password was rejected. pending"}',
+                    "/api/v1/auths/signin",
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "env").write_text("WEBUI_ADMIN_EMAIL=admin@example.edu\nWEBUI_ADMIN_PASSWORD=secret\n")
+            original = cli.setup.STATE
+            cli.setup.STATE = state
+            try:
+                from contextlib import redirect_stdout
+                from io import StringIO
+
+                buffer = StringIO()
+                with patch.object(cli, "WebUI", Fake), patch("lib.webui.time.sleep", lambda seconds: slept.append(seconds)):
+                    with redirect_stdout(buffer):
+                        with self.assertRaises(SystemExit) as caught:
+                            cli.cmd_add_user(type("A", (), {"name": "Ada", "email": "ada@example.edu"})())
+            finally:
+                cli.setup.STATE = original
+        self.assertIn("That sign-in was not accepted. The email or password was rejected. pending", buffer.getvalue())
+        self.assertIn("pending", str(caught.exception))
+        self.assertEqual(slept, [])
+
+
+class AddUserRollbackTests(unittest.TestCase):
+    def test_a_failed_enroll_removes_the_user_and_the_secret(self):
+        from lib import cli
+        from lib.retrieval import enroll_totp as real_enroll
+
+        seen = []
+
+        class Fake:
+            def __init__(self, *args, **kwargs):
+                del args, kwargs
+
+            def signin(self):
+                return {}
+
+            def request(self, method, path, payload=None, **kwargs):
+                del kwargs
+                seen.append((method, path))
+                if path.endswith("/add"):
+                    return {"id": "user-9", "role": "user", "email": "ada@example.edu", "name": "Ada"}
+                return {}
+
+        def boom(secrets, email):
+            real_enroll(secrets, email)
+            raise OSError("disk full")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "env").write_text("WEBUI_ADMIN_EMAIL=admin@example.edu\nWEBUI_ADMIN_PASSWORD=secret\n")
+            original = cli.setup.STATE
+            cli.setup.STATE = state
+            try:
+                with (
+                    patch.object(cli, "WebUI", Fake),
+                    patch.object(cli, "join_default_chat_group", lambda *args: ""),
+                    patch("lib.retrieval.enroll_totp", boom),
+                ):
+                    with self.assertRaises(OSError):
+                        cli.cmd_add_user(type("A", (), {"name": "Ada", "email": "ada@example.edu"})())
+            finally:
+                cli.setup.STATE = original
+            self.assertIn(("DELETE", "/api/v1/users/user-9"), seen)
+            self.assertFalse((state / "secrets" / "totp" / "ada@example.edu").exists())
+
+    def test_reset_totp_replaces_the_secret(self):
+        from lib import cli
+        from lib.retrieval import enroll_totp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            original = cli.setup.STATE
+            cli.setup.STATE = state
+            try:
+                first = enroll_totp(state / "secrets", "ada@example.edu")
+                cli.cmd_reset_totp(type("A", (), {"email": "ada@example.edu"})())
+                second = (state / "secrets" / "totp" / "ada@example.edu").read_text().strip()
+            finally:
+                cli.setup.STATE = original
+        self.assertNotEqual(first, second)
+        self.assertTrue(second)
+
+
+class GateRoleFileTests(unittest.TestCase):
+    def test_a_role_file_changes_the_picker_without_a_restart(self):
+        from lib.chatgate import Gate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "secrets").mkdir()
+            (root / "access.yaml").write_text("groups: [staff]\n")
+            (root / "retrieval-catalog.json").write_text("{}\n")
+            (root / "membership.json").write_text("{}\n")
+            gate = Gate(
+                upstream="http://127.0.0.1:9",
+                policy_path=root / "access.yaml",
+                catalog_path=root / "retrieval-catalog.json",
+                membership_path=root / "membership.json",
+                secrets_dir=root / "secrets",
+            )
+            gate._chat_admin = lambda email, headers: False
+            body = json.dumps(
+                {
+                    "data": [
+                        {"id": "wingman-main"},
+                        {"id": "wingman-fast"},
+                        {"id": "llama3.2:1b"},
+                        {"id": "wingman-embed"},
+                    ]
+                }
+            ).encode()
+            env_file = root / "chat-gate.env"
+            env_file.write_text("WINGMAN_ROLE_MAIN=llama3.1:8b\nWINGMAN_ROLE_FAST=llama3.2:1b\n")
+            with patch.dict(os.environ, {"WINGMAN_GATE_ENV": str(env_file), "WINGMAN_ROLE_FAST": ""}, clear=False):
+                shown = json.loads(gate._filter_model_list(body, "ada@example.edu", {}))
+                self.assertEqual([row["id"] for row in shown["data"]], ["wingman-main", "wingman-fast"])
+                env_file.write_text("WINGMAN_ROLE_MAIN=llama3.1:8b\nWINGMAN_ROLE_FAST=\n")
+                cleared = json.loads(gate._filter_model_list(body, "ada@example.edu", {}))
+                self.assertEqual([row["id"] for row in cleared["data"]], ["wingman-main"])
+
+    def test_chat_admin_cache_expires_and_skips_failures(self):
+        from datetime import datetime, timedelta, timezone
+
+        from lib.chatgate import Gate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "secrets").mkdir()
+            moment = {"when": datetime(2026, 11, 21, 12, 0, tzinfo=timezone.utc)}
+            gate = Gate(
+                upstream="http://127.0.0.1:9",
+                policy_path=root / "access.yaml",
+                catalog_path=root / "catalog.json",
+                membership_path=root / "membership.json",
+                secrets_dir=root / "secrets",
+                clock=lambda: moment["when"],
+            )
+            (root / "access.yaml").write_text("groups: [staff]\n")
+            (root / "catalog.json").write_text("{}\n")
+            (root / "membership.json").write_text("{}\n")
+            calls = {"n": 0}
+
+            def proxy(method, path, headers, body, token=""):
+                del method, path, headers, body, token
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return 500, [], b""
+                if calls["n"] == 2:
+                    return 200, [], b'{"role":""}'
+                return 200, [], b'{"role":"admin"}'
+
+            gate._proxy = proxy
+            self.assertFalse(gate._chat_admin("ada@example.edu", {}))
+            self.assertFalse(gate._chat_admin("ada@example.edu", {}))
+            self.assertEqual(calls["n"], 2)
+            self.assertTrue(gate._chat_admin("ada@example.edu", {}))
+            self.assertEqual(calls["n"], 3)
+            self.assertTrue(gate._chat_admin("ada@example.edu", {}))
+            self.assertEqual(calls["n"], 3)
+            moment["when"] = moment["when"] + timedelta(seconds=301)
+            self.assertTrue(gate._chat_admin("ada@example.edu", {}))
+            self.assertEqual(calls["n"], 4)
+
+
+class ProjectorPinTests(unittest.TestCase):
+    def test_a_projector_layer_requires_a_catalog_pin(self):
+        from dataclasses import replace
+
+        from lib.models import MODEL_CATALOG
+
+        checked = 0
+        for item in MODEL_CATALOG:
+            pins = dict(item.files)
+            if "ollama-model" not in pins or "ollama-projector" in pins:
+                continue
+            layers = [{"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + pins["ollama-model"]}]
+            for name, media in (
+                ("ollama-template", "application/vnd.ollama.image.template"),
+                ("ollama-system", "application/vnd.ollama.image.system"),
+            ):
+                if name in pins:
+                    layers.append({"mediaType": media, "digest": "sha256:" + pins[name]})
+            layers.append({"mediaType": "application/vnd.ollama.image.projector", "digest": "sha256:" + "cd" * 32})
+            with self.assertRaises(DigestError) as caught:
+                verify_ollama_manifest(item, {"layers": layers}, pins["ollama-model"])
+            self.assertIn("no pin", str(caught.exception), item.id)
+            checked += 1
+        self.assertGreater(checked, 0)
+        sample = find_candidate("qwen2.5:0.5b")
+        pins = dict(sample.files)
+        digest = "ab" * 32
+        layers = [
+            {"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + pins["ollama-model"]},
+            {"mediaType": "application/vnd.ollama.image.template", "digest": "sha256:" + pins["ollama-template"]},
+            {"mediaType": "application/vnd.ollama.image.system", "digest": "sha256:" + pins["ollama-system"]},
+            {"mediaType": "application/vnd.ollama.image.projector", "digest": "sha256:" + digest},
+        ]
+        pinned = replace(sample, files=sample.files + (("ollama-projector", digest),))
+        verify_ollama_manifest(pinned, {"layers": layers}, pins["ollama-model"])

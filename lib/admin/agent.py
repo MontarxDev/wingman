@@ -1893,7 +1893,7 @@ class AdminAgent:
         os.chmod(path, 0o600)
 
     def _swap_main_model(self, name: str, env: dict) -> dict:
-        """Pull, check, and restart so chats that already use wingman-main follow the new base model."""
+        """Record the swap and restart the chat containers so wingman-main follows the new base model."""
         from lib.engine_swap import SwapBoard, SwapError
 
         commands = []
@@ -2751,7 +2751,13 @@ class AdminAgent:
         engine = str(env.get("WINGMAN_ENGINE") or "ollama").lower()
         served = (env.get("VLLM_SERVED_NAME") or alias_for("main")) if engine in {"vllm", "both"} else ""
         group_ids = list(getattr(self, "model_group_ids", None) or []) or group_ids_for_models(client, env)
-        return sync_role_aliases(client, role_map, group_ids, served_by_engine=served)
+        synced = sync_role_aliases(client, role_map, group_ids, served_by_engine=served)
+        try:
+            client.signin()
+            client.request("GET", "/api/models")
+        except Exception as exc:
+            print(f"The alias was saved. The chat model list will refresh when the chat service answers: {exc}")
+        return synced
 
     def _update_env(self, updates: dict) -> None:
         from lib.render_env import quote_env

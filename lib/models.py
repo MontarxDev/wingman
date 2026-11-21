@@ -599,7 +599,7 @@ def alias_for(role: str) -> str:
     return f"wingman-{role}"
 
 
-PICKER_ROLES = ("main", "fast", "task")
+PICKER_ROLES = ("main", "fast", "task", "vision", "code", "help")
 
 
 def published_chat_aliases(env: dict) -> list[str]:
