@@ -727,10 +727,12 @@ class ReviewFollowupTests(unittest.TestCase):
         self.assertNotIn("ibm-granite/granite-embedding-reranker-english-r2", pulls)
         with self.assertRaises(RuntimeError) as missing:
             install_ollama_pulls({**env, "WINGMAN_ROLE_FAST": "missing:9b"})
-        self.assertIn("no Ollama tag", str(missing.exception))
-        with self.assertRaises(RuntimeError) as bare:
-            install_ollama_pulls({**env, "WINGMAN_ROLE_CODE": "ibm-granite/granite-embedding-reranker-english-r2"})
-        self.assertIn("no Ollama tag", str(bare.exception))
+        self.assertEqual(str(missing.exception), "missing:9b is not in the catalog, so it cannot be pulled.")
+        skipped = install_ollama_pulls(
+            {**env, "WINGMAN_ROLE_CODE": "ibm-granite/granite-embedding-reranker-english-r2"}
+        )
+        self.assertNotIn("ibm-granite/granite-embedding-reranker-english-r2", skipped)
+        self.assertEqual(skipped, pulls)
 
     def test_download_plan_lists_every_pull_and_checks_disk(self):
         from lib.models import find_candidate, install_ollama_pulls
@@ -863,6 +865,152 @@ class ReviewFollowupTests(unittest.TestCase):
         self.assertIn("download failed", str(caught.exception))
         self.assertNotIn("hash check", str(caught.exception))
         self.assertIn("WINGMAN_ROLE_FAST=qwen2.5:1.5b", (tmp / "env").read_text())
+
+    def test_us_only_small_cpu_task_is_never_a_foreign_model(self):
+        from lib.models import us_company
+
+        plan = plan_install(hw(6, 2, 40, ()), {"engine": "ollama", "us_only": True, "concurrent_users": 1})
+        task_id = plan["role_map"].get("task") or ""
+        env = build_env(
+            {
+                "admin_email": "a@example.edu",
+                "groups": ["staff"],
+                "auth": "later",
+                "engine": "ollama",
+                "us_only": True,
+                "model": plan["model"],
+                "ollama_model": plan["ollama_model"],
+                "embed_model": plan["embed_model"],
+                "role_map": plan["role_map"],
+            },
+            load_versions(ROOT / "VERSIONS"),
+            {},
+        )
+        if task_id:
+            self.assertTrue(us_company(find_candidate(task_id)), task_id)
+            self.assertNotIn("qwen", task_id)
+            self.assertEqual(env["WINGMAN_TASK_MODEL"], task_id)
+        else:
+            self.assertEqual(env["TASK_MODEL"], "")
+            self.assertEqual(env["WINGMAN_TASK_MODEL"], "")
+            self.assertNotIn("WINGMAN_ALIAS_TASK", env)
+        self.assertNotIn("qwen", env["WINGMAN_TASK_MODEL"])
+        emptied = build_env(
+            {
+                "admin_email": "a@example.edu",
+                "groups": ["staff"],
+                "auth": "later",
+                "engine": "ollama",
+                "us_only": True,
+                "model": "granite3.1-moe:1b",
+                "role_map": {"main": "granite3.1-moe:1b", "task": ""},
+            },
+            load_versions(ROOT / "VERSIONS"),
+            {},
+        )
+        self.assertEqual(emptied["TASK_MODEL"], "")
+        self.assertEqual(emptied["WINGMAN_TASK_MODEL"], "")
+        self.assertNotIn("WINGMAN_ALIAS_TASK", emptied)
+
+    def test_an_emptied_chat_role_deactivates_its_alias(self):
+        from lib.models import sync_role_aliases
+        from lib.webui import WebUIError
+
+        class FakeAPI:
+            def __init__(self):
+                self.rows = {
+                    "wingman-vision": {
+                        "id": "wingman-vision",
+                        "base_model_id": "llama3.2-vision:11b",
+                        "is_active": True,
+                        "access_grants": [{"principal_id": "g-staff"}],
+                    }
+                }
+
+            def request(self, method, path, payload=None, **kwargs):
+                del kwargs
+                if method == "GET":
+                    alias = path.split("id=", 1)[-1]
+                    if alias not in self.rows:
+                        raise WebUIError(404, "missing", path)
+                    return dict(self.rows[alias])
+                self.rows[payload["id"]] = dict(payload)
+                return payload
+
+        client = FakeAPI()
+        actions = sync_role_aliases(client, {"vision": ""})
+        vision = [row for row in actions if row["id"] == "wingman-vision"]
+        self.assertEqual(vision[0]["action"], "deactivate")
+        self.assertFalse(client.rows["wingman-vision"]["is_active"])
+        self.assertEqual(client.rows["wingman-vision"]["access_grants"][0]["principal_id"], "g-staff")
+
+    def test_disk_check_skips_a_tag_whose_pin_is_already_listed(self):
+        import subprocess
+        from unittest.mock import patch
+
+        from lib.models import find_candidate
+        from lib.setup import require_download_space
+
+        env = {
+            "WINGMAN_ENGINE": "ollama",
+            "WINGMAN_MODEL": "qwen2.5:7b",
+            "WINGMAN_EMBED_MODEL": "nomic-embed-text:v1.5",
+            "WINGMAN_US_ONLY": "0",
+        }
+        pin = dict(find_candidate("qwen2.5:7b").files)["ollama-model"]
+
+        def listed(*args, **kwargs):
+            del args, kwargs
+            return subprocess.CompletedProcess(
+                ["ollama", "list"],
+                0,
+                stdout=f"qwen2.5:7b {pin[:12]} 4.7 GB\nNAME ID\n",
+            )
+
+        def offline(*args, **kwargs):
+            del args, kwargs
+            raise FileNotFoundError("ollama")
+
+        with patch("lib.setup.subprocess.run", listed):
+            # The pin is not on the list line, so the model still counts.
+            full = require_download_space(env, gpu=False, free_gb=10000)
+        listed_line = f"qwen2.5:7b sha256:{pin} 4.7 GB\n"
+
+        def present(*args, **kwargs):
+            del args, kwargs
+            return subprocess.CompletedProcess(["ollama", "list"], 0, stdout=listed_line)
+
+        with patch("lib.setup.subprocess.run", present):
+            smaller = require_download_space(env, gpu=False, free_gb=10000)
+        self.assertLess(smaller, full)
+        self.assertAlmostEqual(full - smaller, 4.7, places=2)
+        with patch("lib.setup.subprocess.run", offline):
+            again = require_download_space(env, gpu=False, free_gb=10000)
+        self.assertAlmostEqual(again, full, places=2)
+
+    def test_a_kept_tag_does_not_say_the_file_was_refused(self):
+        from unittest.mock import patch
+
+        calls = []
+
+        def compose(env, log, *args, **kwargs):
+            del env, log, kwargs
+            calls.append(args)
+            if "rm" in args:
+                return 0
+            if "cat" in args:
+                return json.dumps(
+                    {"layers": [{"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + "ab" * 32}]}
+                )
+            if "sha256sum" in args:
+                return "cd" * 32 + "  blob\n"
+            return 0
+
+        with patch("lib.setup._compose", compose):
+            with self.assertRaises(RuntimeError) as caught:
+                setup._verify_ollama_model({}, lambda _line: None, "gemma2:2b", remove_on_failure=False)
+        self.assertNotIn("The file was refused.", str(caught.exception))
+        self.assertNotIn("rm", " ".join(" ".join(call) for call in calls))
 
 
 if __name__ == "__main__":

@@ -561,7 +561,7 @@ def install_ollama_pulls(env: dict) -> list[str]:
     ordered: list[str] = []
     seen: set[str] = set()
 
-    def add(raw: str, *, optional_tag: bool = False) -> None:
+    def add(raw: str) -> None:
         text = str(raw or "").strip()
         if not text:
             return
@@ -570,10 +570,10 @@ def install_ollama_pulls(env: dict) -> list[str]:
         if us_only:
             ensure_allowed(text, us_only=True)
         item = find_candidate(text)
-        if item is None or not item.ollama_tag:
-            if optional_tag and item is not None:
-                return
-            raise RuntimeError(f"{text} is not in the catalog, so it has no Ollama tag and cannot be pulled.")
+        if item is None:
+            raise RuntimeError(f"{text} is not in the catalog, so it cannot be pulled.")
+        if not item.ollama_tag:
+            return
         tag = item.ollama_tag
         if ":latest" in tag:
             raise RuntimeError(f"Refusing to download a floating tag ({tag}).")
@@ -589,7 +589,7 @@ def install_ollama_pulls(env: dict) -> list[str]:
     for role in ("fast", "task", "vision", "code", "help"):
         add(env.get(f"WINGMAN_ROLE_{role.upper()}") or "")
     add(env.get("WINGMAN_EMBED_MODEL") or "")
-    add(env.get("WINGMAN_RERANKER") or "", optional_tag=True)
+    add(env.get("WINGMAN_RERANKER") or "")
     return ordered
 
 
@@ -739,7 +739,7 @@ def sync_role_aliases(client, role_map: dict, group_ids: list[str] | None = None
         alias = alias_for(role)
         if alias == served:
             continue
-        if _retire_non_chat_alias(role, model_id):
+        if not model_id or not _publish_chat_alias(role, model_id) or _retire_non_chat_alias(role, model_id):
             existing = _lookup_alias(client, alias)
             if isinstance(existing, dict) and existing.get("is_active") is not False:
                 base_id = str(existing.get("base_model_id") or model_id or alias)
@@ -750,8 +750,6 @@ def sync_role_aliases(client, role_map: dict, group_ids: list[str] | None = None
                     body["access_grants"] = existing["access_grants"]
                 client.request("POST", "/api/v1/models/model/update", body)
                 actions.append({"action": "deactivate", "id": alias, "base_model_id": base_id})
-            continue
-        if not _publish_chat_alias(role, model_id):
             continue
         base = _preset_base(model_id)
         if not base:
@@ -1537,6 +1535,17 @@ def _fit_side_roles(roles: dict, hardware: Hardware, catalog, *, us_only: bool) 
             for candidate in search
             if role in candidate.roles and (not us_only or us_company(candidate)) and _model_fits_machine(candidate, hardware)
         ]
+        if not fitting and role == "task":
+            for donor_role in ("fast", "main"):
+                donor_id = str(updated.get(donor_role) or "").strip()
+                donor = find_candidate(donor_id, search) or find_candidate(donor_id)
+                if donor is None or not _model_fits_machine(donor, hardware):
+                    continue
+                if us_only and not us_company(donor):
+                    continue
+                updated["task"] = donor.id
+                fitting = [donor]
+                break
         if fitting:
             best = max(fitting, key=lambda candidate: (candidate.quality, candidate.params_b))
             updated[role] = best.id

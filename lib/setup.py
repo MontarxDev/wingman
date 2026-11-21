@@ -599,6 +599,43 @@ _IMAGE_GB = {
 }
 
 
+def _installed_pinned_tags(names: list[str]) -> set[str]:
+    """Tags `ollama list` already shows with the catalog model-layer digest.
+
+    A missing `ollama` command, a timeout, or a failed list means nothing is
+    treated as already installed.
+    """
+    from lib.models import find_candidate
+
+    try:
+        completed = subprocess.run(
+            ["ollama", "list"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    if completed.returncode != 0:
+        return set()
+    listing = completed.stdout or ""
+    found: set[str] = set()
+    for name in names:
+        item = find_candidate(name)
+        pin = str(dict(item.files).get("ollama-model") or "") if item is not None else ""
+        if not pin:
+            continue
+        for line in listing.splitlines():
+            fields = line.split()
+            if not fields or fields[0] != name:
+                continue
+            if pin in line.replace("sha256:", ""):
+                found.add(name)
+                break
+    return found
+
+
 def _download_pieces(env: dict, *, gpu: bool) -> tuple[list[tuple[str, float | None]], float, str]:
     """Image rows, the known-size total, and a pull-list error.
 
@@ -627,9 +664,13 @@ def _download_pieces(env: dict, *, gpu: bool) -> tuple[list[tuple[str, float | N
     except (RuntimeError, ValueError) as exc:
         pulls = []
         pull_error = str(exc)
+    already = _installed_pinned_tags(pulls)
     for name in pulls:
         item = find_candidate(name)
         size = float(item.ollama_gb) if item is not None and item.ollama_gb else None
+        if name in already:
+            parts.append((f"{name} already installed", 0.0))
+            continue
         parts.append((name, size))
     if engine in {"vllm", "both"}:
         chat = env.get("WINGMAN_MODEL") or ""
@@ -1662,33 +1703,36 @@ def _verify_ollama_model(env: dict, log, model: str, *, remove_on_failure: bool 
             return
         _compose(env, log, "exec", "-T", "ollama", "ollama", "rm", model, check=False)
 
+    def fail(message: str, exc: BaseException | None = None) -> None:
+        remove()
+        if not remove_on_failure:
+            message = message.replace("The download was removed.", "The existing copy was kept.")
+            message = message.replace("was removed because", "was kept because")
+            message = message.replace("The file was refused.", "The existing copy was kept.")
+        raise RuntimeError(message) from exc
+
     item = find_candidate(model)
     if item is None or not dict(item.files).get("ollama-model"):
-        remove()
-        raise RuntimeError(f"No recorded file hash for {model}. The download was removed.")
+        fail(f"No recorded file hash for {model}. The download was removed.")
     try:
         manifest_text = _compose(env, log, "exec", "-T", "ollama", "cat", _ollama_manifest_path(model), return_output=True)
         manifest = json.loads(str(manifest_text))
     except (SystemExit, RuntimeError, json.JSONDecodeError, OSError) as exc:
-        remove()
-        raise RuntimeError(f"{model} was removed because its manifest could not be read.") from exc
+        fail(f"{model} was removed because its manifest could not be read.", exc)
     try:
         digest = model_layer_digest(manifest)
     except DigestError as exc:
-        remove()
-        raise RuntimeError(f"{model} was removed because its manifest has no model layer.") from exc
+        fail(f"{model} was removed because its manifest has no model layer.", exc)
     blob = "/root/.ollama/models/blobs/sha256-" + digest.removeprefix("sha256:")
     try:
         summed = str(_compose(env, log, "exec", "-T", "ollama", "sha256sum", blob, return_output=True))
     except (SystemExit, RuntimeError) as exc:
-        remove()
-        raise RuntimeError(f"{model} was removed because its weight hash could not be computed.") from exc
+        fail(f"{model} was removed because its weight hash could not be computed.", exc)
     blob_sha = summed.split()[0] if summed.split() else ""
     try:
         verify_ollama_manifest(item, manifest, blob_sha)
     except DigestError as exc:
-        remove()
-        raise RuntimeError(str(exc)) from exc
+        fail(str(exc), exc)
     log(f"Checked the file hash for {model}.")
 
 
