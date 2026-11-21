@@ -1950,6 +1950,20 @@ MODEL_OPTIONS: tuple[Option, ...] = (
         ),
     ),
     _opt(
+        "granite3.1-moe:1b",
+        "Granite 3.1 MoE 1B",
+        (
+            "An IBM chat model small enough for a 2-core CPU.",
+            "Apache-2.0 weights, and the company is based in the United States.",
+            "It can be the main model when a larger file would be too slow.",
+        ),
+        (
+            "Weaker writing than an 8B model.",
+            "The library tag is the Q8_0 weights, about 1.3 GB.",
+            "A machine with more cores can hold a larger model.",
+        ),
+    ),
+    _opt(
         "granite3.3:2b",
         "Granite 3.3 2B",
         (
@@ -2017,6 +2031,20 @@ MODEL_OPTIONS: tuple[Option, ...] = (
             "About 13 GB before the reply cache, so a small card cannot hold it.",
             "It does not have an AWQ build in this catalog, so vLLM will not serve it.",
             "A person still has to check the answer.",
+        ),
+    ),
+    _opt(
+        "llama3.2:1b",
+        "Llama 3.2 1B",
+        (
+            "A Meta model small enough for a 2-core CPU.",
+            "The maker is a US company.",
+            "Lighter than the 3B Llama build.",
+        ),
+        (
+            "The Llama community license is not Apache-2.0.",
+            "Writing quality is below the 3B and 8B builds.",
+            "The library tag is the Q8_0 weights, not a 4-bit file.",
         ),
     ),
     _opt(
