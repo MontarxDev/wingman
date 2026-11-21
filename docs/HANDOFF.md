@@ -21,7 +21,7 @@ The old repository URL `https://github.com/MontarxDev/localdesk-ai` redirects to
 - Microsoft Entra ID or on-premises Active Directory over LDAPS, plus group folders. Local break-glass remains for the day the directory is down.
 - Drop folders and Knowledge sources (local folder, SMB, NFS, SharePoint, work or school OneDrive, WebDAV or Nextcloud, S3-compatible storage, optional Google Drive). Remote files are mirrored and scanned before indexing.
 - Per-person Outlook, calendar, and SharePoint through the signed-in work or school account. Personal Outlook.com is not supported. Drafts are optional and are never sent by Wingman.
-- Optional Laya. Ollama, vLLM, or both, with 4-bit weights (GGUF Q4 for Ollama, AWQ or GPTQ for vLLM).
+- Ollama, vLLM, or both, with 4-bit weights (GGUF Q4 for Ollama, AWQ or GPTQ for vLLM).
 - A model picked from the machine's CPU, RAM, and GPU, with a self-test that flags a model whose native tool call comes back empty.
 - Plain-English help on each admin choice, including pros and cons.
 - Pinned tools and images. Community sharing and user-published skills, tools, and models stay off.
@@ -60,7 +60,7 @@ Wingman can reset a local password and the Wingman authenticator from the admin 
 ## Known limits
 
 - Unit tests do not log into a live directory, call Microsoft Graph, open a real websocket, run restic, unlock LUKS, or run OpenSCAP.
-- The CI installer run skips Docling, the code runner, Laya, vLLM, the firewall, the GPU, the capability self-test, ClamAV, Uptime Kuma, and supply downloads. It does install the package, finish the wizard, and check group isolation on a tiny CPU model.
+- The CI installer run skips Docling, the code runner, vLLM, the firewall, the GPU, the capability self-test, ClamAV, Uptime Kuma, and supply downloads. It does install the package, finish the wizard, and check group isolation on a tiny CPU model.
 - `privacy.erase` deletes that person's Postgres chats when the agent is allowed to run SQL, including chats still inside the retention window. A legal hold refuses the erase. `privacy.purge` deletes only chats older than the retention window, and deletes nothing when retention is `never`.
 - The chat gate cannot close a socket it does not hold. The next request or websocket upgrade is refused.
 - A longer workday token applies inside Open WebUI after that container restarts.

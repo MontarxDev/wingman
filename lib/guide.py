@@ -279,18 +279,6 @@ _TOPICS: tuple[Topic, ...] = (
         aliases=("code", "sandbox"),
     ),
     Topic(
-        id="laya",
-        title="Laya",
-        what="Laya is an experimental, optional helper that tries to pick which shared folder a question is about. It is off unless you enable it.",
-        when="Enable it only if people search across several folders and you want help choosing among the folders they already belong to.",
-        tip="If Laya is unsure, or names a folder outside the person's groups, nothing is attached. That is the safe outcome.",
-        more=(
-            "The benefit is fewer wrong folders in an answer. The cost is another service to run, a pinned download, and more memory. "
-            "It does not grant new access. It can only choose a library the person's groups already allow. "
-            "Leave it off until the basic chat and folders are working."
-        ),
-    ),
-    Topic(
         id="searxng",
         title="Web search",
         what="SearXNG is a private search box on this server. The assistant can use it to look at the public web. It is off by default.",
@@ -386,7 +374,7 @@ _TOPICS: tuple[Topic, ...] = (
         title="Reranker",
         what="A reranker is a second, smaller model that re-reads the search hits and puts the best passage first.",
         when="Leave the suggestion. It is added only when this computer has room to keep it loaded next to the chat model.",
-        tip="The model is BAAI/bge-reranker-v2-m3, pinned to one Hugging Face revision. It is not downloaded on a small test machine.",
+        tip="The default is an IBM Granite reranker, pinned by file hash. A smaller machine does not download it. Other rerankers stay in the catalog and can be chosen when US-only is off.",
         more=(
             "Search still works without it. With it, answers are more likely to use the right paragraph from a long folder. "
             "It does not see folders the person is not allowed to open."
@@ -1087,37 +1075,6 @@ OPTIONS: dict[str, tuple[Option, ...]] = {
                 "The assistant cannot check arithmetic or build a table in a locked box.",
                 "People paste numbers into chat and hope.",
                 "Turning the runner off does not stop the model from writing code. It only stops that code from running.",
-            ),
-        ),
-    ),
-    "laya": (
-        _opt(
-            "laya-off",
-            "Leave Laya off",
-            (
-                "No experimental router sits in front of the folders.",
-                "Less memory, and no extra pinned download to maintain.",
-                "Folder choice stays with the groups you already set.",
-            ),
-            (
-                "The assistant is more likely to search the wrong folder among the ones a person may see.",
-                "A multi-folder office feels less automatic.",
-                "You can enable it later if that pain is real. Until then, leave the experiment out.",
-            ),
-            recommended=True,
-        ),
-        _opt(
-            "laya-on",
-            "Enable Laya (experimental)",
-            (
-                "It tries to pick which allowed folder a question is about.",
-                "If it is unsure, or names a folder outside the person's groups, nothing is attached.",
-                "It does not grant new access.",
-            ),
-            (
-                "Experimental. Expect rough edges and another service to update.",
-                "It costs memory and a pinned code download, and it writes its own cache.",
-                "A confident wrong pick still searches inside the allowed folders and can waste the answer.",
             ),
         ),
     ),
@@ -1990,6 +1947,132 @@ MODEL_OPTIONS: tuple[Option, ...] = (
             "Larger and slower than the text-only 7B.",
             "Turn it on only when people drop scans. Otherwise it is wasted memory.",
             "Pictures of private records are processed in graphics memory. The card is a sensitive place.",
+        ),
+    ),
+    _opt(
+        "gemma2:2b",
+        "Gemma 2 2B",
+        (
+            "A small Google model for titles, follow-ups, and quick replies.",
+            "The maker is a US company, so it stays available when US-only is on.",
+            "The weights stay on this server.",
+        ),
+        (
+            "Short context, so it is a poor main model for long documents.",
+            "A larger chat model still does the hard answers.",
+            "It is not a substitute for a person checking a contract or a grade.",
+        ),
+    ),
+    _opt(
+        "granite3.3:2b",
+        "Granite 3.3 2B",
+        (
+            "A small IBM model for task work and short replies.",
+            "Apache-2.0 weights from a US company.",
+            "Light enough to sit beside a larger chat model.",
+        ),
+        (
+            "Weaker writing than an 8B chat model.",
+            "It is not the model that should draft a long report.",
+            "Tool use on a 2B model is less reliable.",
+        ),
+    ),
+    _opt(
+        "granite3.3:8b",
+        "Granite 3.3 8B",
+        (
+            "An IBM 8B chat model with a long context.",
+            "Apache-2.0 weights, and the company is based in the United States.",
+            "A practical main model when a US maker is required.",
+        ),
+        (
+            "Needs several gigabytes of memory plus room for the reply.",
+            "It will not match a 70B model on hard reasoning.",
+            "Still needs a person to check anything that matters.",
+        ),
+    ),
+    _opt(
+        "granite-code:3b",
+        "Granite Code 3B",
+        (
+            "An IBM model aimed at code, not general chat.",
+            "Small enough to keep loaded for the code role.",
+            "Apache-2.0 weights from a US company.",
+        ),
+        (
+            "A 3B code model misses more bugs than a larger one.",
+            "It is not a general writing model.",
+            "Generated code still has to be read before it runs.",
+        ),
+    ),
+    _opt(
+        "phi3.5:3.8b",
+        "Phi 3.5 mini",
+        (
+            "A small Microsoft model for help text and quick replies.",
+            "MIT weights, and the maker is a US company.",
+            "Useful when the main model should stay free for chat.",
+        ),
+        (
+            "Too small to be the only model for long office documents.",
+            "It can sound confident and still be wrong.",
+            "A four-core CPU is a tight fit for this size.",
+        ),
+    ),
+    _opt(
+        "gpt-oss:20b",
+        "gpt-oss 20B",
+        (
+            "An OpenAI open-weight model in the 20B class.",
+            "Apache-2.0 weights from a US company.",
+            "Stronger than an 8B model when the card has room.",
+        ),
+        (
+            "About 13 GB before the reply cache, so a small card cannot hold it.",
+            "It does not have an AWQ build in this catalog, so vLLM will not serve it.",
+            "A person still has to check the answer.",
+        ),
+    ),
+    _opt(
+        "llama3.2:3b",
+        "Llama 3.2 3B",
+        (
+            "A small Meta model for fast replies.",
+            "The maker is a US company.",
+            "Lighter than the 8B Llama build.",
+        ),
+        (
+            "The Llama community license is not Apache-2.0.",
+            "Writing quality is below the 8B and 70B builds.",
+            "It is a poor fit for a long legal memo.",
+        ),
+    ),
+    _opt(
+        "deepseek-r1:7b",
+        "DeepSeek R1 7B",
+        (
+            "A reasoning-style 7B model that stays optional.",
+            "Shown with its maker and country on the models screen.",
+            "Available only when US-only is off.",
+        ),
+        (
+            "The maker is not a US company, so US-only refuses it.",
+            "Reasoning models can be slow and still be wrong.",
+            "Do not treat it as the default for a finance desk.",
+        ),
+    ),
+    _opt(
+        "mistral:7b",
+        "Mistral 7B",
+        (
+            "A 7B model from Mistral AI with Apache-2.0 weights.",
+            "Optional, and labeled with the maker and France as the headquarters.",
+            "A useful alternative when US-only is off.",
+        ),
+        (
+            "US-only refuses it because the company is not based in the United States.",
+            "No AWQ build is pinned here, so chat stays on Ollama.",
+            "It is not a vision model.",
         ),
     ),
 )

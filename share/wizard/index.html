@@ -380,8 +380,6 @@
       <div class="guide" data-guide="searxng"></div>
       <label class="check"><input id="addon-n8n" type="checkbox"> Workflows (n8n). Off by default. The license is for internal use, not for reselling or hosting it for others. An admin password is required on this server only.</label>
       <div class="guide" data-guide="n8n"></div>
-      <label class="check"><input id="addon-laya" type="checkbox"> Laya (experimental). Off by default. It may only pick a knowledge base the person's groups already allow.</label>
-      <div class="guide" data-guide="laya"></div>
       <div class="guide" data-guide="copilot"></div>
       <p class="note">Office files, meeting notes, mailbox help, and spreadsheet answers stay off until an administrator enables them for a group. Mail is never sent.</p>
       <div class="guide" data-guide="clamav"></div>
@@ -923,7 +921,6 @@
       const addons = [];
       if ($("addon-searxng").checked) addons.push("searxng");
       if ($("addon-n8n").checked) addons.push("n8n");
-      if ($("addon-laya").checked) addons.push("laya");
       return {
         org_name: $("org-name").value.trim(),
         admin_email: $("admin-email").value.trim(),

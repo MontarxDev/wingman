@@ -22,7 +22,6 @@ SECRET_KEYS = (
     "N8N_ENCRYPTION_KEY",
     "ENTRA_CLIENT_SECRET",
     "LDAP_BIND_PASSWORD",
-    "LAYA_API_KEY",
     "MS365_CLIENT_SECRET",
     "RESTIC_PASSWORD",
     "OAUTH2_PROXY_COOKIE_SECRET",
@@ -168,7 +167,18 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     engine = (answers.get("engine") or "ollama").lower()
     if engine not in {"ollama", "vllm", "both"}:
         raise ValueError(f"unknown engine {engine}")
-    model = answers.get("default_model") or answers.get("model") or "qwen2.5:0.5b"
+    from lib.models import ROLES, alias_for, default_role_map, ensure_allowed, find_candidate
+
+    us_only = bool(answers.get("us_only"))
+    role_map = {str(key): str(value) for key, value in (answers.get("role_map") or {}).items() if value}
+    if not role_map:
+        role_map = default_role_map(us_only=us_only)
+    model = answers.get("default_model") or answers.get("model") or role_map.get("main") or "qwen2.5:0.5b"
+    if us_only:
+        ensure_allowed(str(model).removeprefix("vllm-"), us_only=True)
+        for chosen in role_map.values():
+            if chosen:
+                ensure_allowed(chosen, us_only=True)
     ollama_model = answers.get("ollama_model") or answers.get("model") or model
     embed = pin_embed(answers.get("embed_model") or ("nomic-embed-text" if not answers.get("e2e") else "all-minilm"))
     small_model = _small_model(model) or _small_model(str(answers.get("model") or ""))
@@ -259,6 +269,9 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "ENABLE_TITLE_GENERATION": "false",
             "ENABLE_TAGS_GENERATION": "false",
             "ENABLE_FOLLOW_UP_GENERATION": "false",
+            # Titles, tags, follow-ups, and search queries use this alias when those switches are turned on.
+            "TASK_MODEL": alias_for("task"),
+            "WINGMAN_TASK_MODEL": role_map.get("task") or "qwen2.5:0.5b",
             **meeting_notes_env(),
             "ENABLE_OLLAMA_API": _flag(chat_ollama),
             "OLLAMA_BASE_URL": "http://ollama-proxy:11434",
@@ -277,6 +290,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "VLLM_QUANTIZATION": answers.get("vllm_quant") or "awq",
             "VLLM_MAX_MODEL_LEN": str(int(answers.get("context") or 32768)),
             "VLLM_TENSOR_PARALLEL": str(int(answers.get("tensor_parallel") or 1)),
+            "VLLM_GPU_MEMORY_UTILIZATION": f"{float(answers.get('vllm_gpu_share') if answers.get('vllm_gpu_share') not in (None, '') else 0.90):.2f}",
             "VLLM_SERVED_NAME": answers.get("vllm_served_name") or model,
             "VLLM_API_KEY": "localdesk",
             "VLLM_REVISION": answers.get("vllm_revision") or "b25037543e9394b818fdfca67ab2a00ecc7dd641",
@@ -306,7 +320,8 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "WINGMAN_AUTO_REBOOT": answers.get("auto_reboot") or "off",
             "WINGMAN_TLS_SOURCE": answers.get("tls_source") or "acme",
             "HF_HUB_OFFLINE": "1",
-            "WINGMAN_RERANKER_REVISION": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e" if reranker else "",
+            "WINGMAN_RERANKER_REVISION": (find_candidate(reranker).revision if reranker and find_candidate(reranker) else ""),
+            "WINGMAN_US_ONLY": "1" if us_only else "0",
             "RAG_FULL_CONTEXT": _flag(bool(answers.get("e2e") or small_model)),
             "VECTOR_DB": "pgvector",
             "PGVECTOR_CREATE_EXTENSION": "true",
@@ -325,6 +340,9 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "DEFAULT_MODEL_PARAMS": json.dumps({"function_calling": "native"}, separators=(",", ":")),
         }
     )
+    for role in ROLES:
+        env[f"WINGMAN_ALIAS_{role.upper()}"] = alias_for(role)
+        env[f"WINGMAN_ROLE_{role.upper()}"] = str(role_map.get(role) or "")
     if answers.get("e2e"):
         # Open WebUI keeps its own default on a normal install. E2E turns on
         # DEBUG so a knowledge create that never returns still leaves a trace.

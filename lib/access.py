@@ -136,32 +136,3 @@ def reconcile_membership(current: set[str], idp: set[str], managed: set[str]) ->
     """
     return (set(current) - set(managed)) | (set(idp) & set(managed))
 
-
-def decide_route(user_groups: list[str] | None, candidate: str | None, group_kb: dict[str, list[str]]) -> str | None:
-    """Return a knowledge-base id Laya may attach, or None.
-
-    Fail closed: unknown groups, an empty allow-list, or a candidate outside
-    the user's groups never becomes a retrieval target.
-    """
-    if not candidate or not user_groups:
-        return None
-    allowed: set[str] = set()
-    for name in user_groups:
-        allowed.update(group_kb.get(name, []))
-    if candidate in allowed:
-        return candidate
-    return None
-
-
-def filter_attachments(files: list[dict] | None, user_groups: list[str] | None, group_kb: dict[str, list[str]], laya_choice: str | None) -> list[dict]:
-    """Keep the caller's attachments and add a Laya choice only when it is in-group.
-
-    Existing attachments are not stripped here. Open WebUI enforces those
-    against access grants. This function's job is to refuse to add a knowledge
-    base the router's guess is not allowed to name.
-    """
-    kept = list(files or [])
-    chosen = decide_route(user_groups, laya_choice, group_kb)
-    if chosen and not any(item.get("id") == chosen for item in kept):
-        kept.append({"type": "collection", "id": chosen})
-    return kept

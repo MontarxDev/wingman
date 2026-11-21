@@ -108,6 +108,7 @@ READ_COMMANDS = frozenset(
             "branding.get",
             "skillspector.policy.get",
             "models.library",
+            "models.roles",
             "memory.policy_get",
         }
 )
@@ -135,6 +136,7 @@ REAUTH = frozenset(
         "holds.place",
         "holds.release",
         "models.install",
+        "models.set_role",
         "models.remove",
         "chat.revoke",
         "chat.revoke_all",
@@ -263,6 +265,8 @@ class AdminAgent:
             "models.status": self.models_status,
             "models.recommend": self.models_recommend,
             "models.library": self.models_library,
+            "models.roles": self.models_roles,
+            "models.set_role": self.models_set_role,
             "models.install": self.models_install,
             "models.remove": self.models_remove,
             "models.default": self.models_default,
@@ -1670,13 +1674,25 @@ class AdminAgent:
         env = self._env()
         from lib.access import default_chat_group
 
+        from lib.models import MODEL_CATALOG, ROLES, alias_for, us_company
+
+        us_only = env.get("WINGMAN_US_ONLY") == "1"
+        roles = {}
+        for role in ROLES:
+            roles[role] = {
+                "alias": env.get(f"WINGMAN_ALIAS_{role.upper()}") or alias_for(role),
+                "model": env.get(f"WINGMAN_ROLE_{role.upper()}") or "",
+            }
+        catalog = [item.id for item in MODEL_CATALOG if not us_only or us_company(item)]
         return {
             "engine": env.get("WINGMAN_ENGINE", "ollama"),
             "model": env.get("WINGMAN_MODEL", ""),
-            "catalog": [item.id for item in CATALOG],
+            "catalog": catalog,
             "quant": env.get("VLLM_QUANTIZATION", "awq"),
             "swap": self._swap_status(),
             "default_group": default_chat_group(env),
+            "us_only": us_only,
+            "roles": roles,
         }
 
     def _installed_models(self) -> set[str]:
@@ -1709,19 +1725,80 @@ class AdminAgent:
         if isinstance(downloaded, str):
             downloaded = [part.strip() for part in downloaded.split(",") if part.strip()]
         present = set(str(item) for item in downloaded) | self._installed_models()
+        us_only = self._env().get("WINGMAN_US_ONLY") == "1" or bool(args.get("us_only"))
         rows = library_rows(
             downloaded=present,
             engine=str(args.get("engine") or ""),
             quant=str(args.get("quant") or ""),
-            licence=str(args.get("licence") or ""),
+            licence=str(args.get("licence") or args.get("license") or ""),
             max_gb=float(args["max_gb"]) if args.get("max_gb") not in (None, "") else None,
             min_context=int(args.get("min_context") or 0),
+            origin=str(args.get("origin") or ""),
+            country=str(args.get("country") or ""),
+            company=str(args.get("company") or ""),
+            role=str(args.get("role") or ""),
+            us_only=us_only,
+            fit_gb=float(args["fit"]) if args.get("fit") not in (None, "") else None,
         )
         return {"models": rows}
+
+    def _require_origin(self, name: str) -> None:
+        from lib.models import OriginError, ensure_allowed
+
+        try:
+            ensure_allowed(name, us_only=self._env().get("WINGMAN_US_ONLY") == "1")
+        except (OriginError, ValueError) as exc:
+            raise AgentError(str(exc)) from exc
+
+    def models_roles(self, args: dict, actor: str) -> dict:
+        del args
+        status = self.models_status({}, actor)
+        return {"us_only": status["us_only"], "roles": status["roles"]}
+
+    def models_set_role(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.models import ROLES, alias_for, assign_role
+
+        role = str(args.get("role") or "")
+        if role not in ROLES:
+            raise AgentError("Unknown role.")
+        name = self._catalog(str(args.get("name") or ""))
+        self._confirm(args, name)
+        self._require_origin(name)
+        env = self._env()
+        current = {item: env.get(f"WINGMAN_ROLE_{item.upper()}", "") for item in ROLES}
+        try:
+            updated = assign_role(current, role, name, us_only=env.get("WINGMAN_US_ONLY") == "1")
+        except ValueError as exc:
+            raise AgentError(str(exc)) from exc
+        changes = {
+            f"WINGMAN_ROLE_{role.upper()}": updated[role],
+            f"WINGMAN_ALIAS_{role.upper()}": alias_for(role),
+        }
+        if role == "main":
+            changes["WINGMAN_MODEL"] = updated[role]
+        if role == "task":
+            changes["WINGMAN_TASK_MODEL"] = updated[role]
+            changes["TASK_MODEL"] = alias_for("task")
+        self._update_env(changes)
+        path = self.state / "answers.json"
+        if path.is_file():
+            try:
+                saved = json.loads(path.read_text() or "{}")
+            except json.JSONDecodeError:
+                saved = {}
+            if isinstance(saved, dict):
+                saved_roles = dict(saved.get("role_map") or {})
+                saved_roles[role] = updated[role]
+                saved["role_map"] = saved_roles
+                path.write_text(json.dumps(saved, indent=2) + "\n")
+                os.chmod(path, 0o600)
+        return {"role": role, "model": updated[role], "alias": alias_for(role)}
 
     def models_default(self, args: dict, actor: str) -> dict:
         name = self._catalog(str(args.get("name") or ""))
         self._confirm(args, name)
+        self._require_origin(name)
         engine = str(args.get("engine") or self._env().get("WINGMAN_ENGINE") or "ollama").lower()
         if engine not in ENGINES:
             raise AgentError("The engine must be Ollama, vLLM, or both.")
@@ -1772,13 +1849,48 @@ class AdminAgent:
         del actor
         name = self._catalog(str(args.get("name", "")))
         self._confirm(args, name)
+        self._require_origin(name)
         argv = self._compose_argv("exec", "-T", "ollama", "ollama", "pull", name)
         if not self.execute:
             return {"ran": False, "argv": argv, "note": "Install is armed for the office server."}
         text, code = self._checked(argv)
         if code not in (0, None):
             raise AgentError(f"The model download failed ({code}). {text[-400:] or 'The pull did not finish.'}")
+        self._verify_pulled_model(name)
         return {"ran": True, "name": name}
+
+    def _verify_pulled_model(self, name: str) -> None:
+        import json as _json
+
+        from lib.models import DigestError, find_candidate, verify_ollama_manifest
+        from lib.setup import _ollama_manifest_path
+
+        item = find_candidate(name)
+        if item is None or not dict(item.files).get("ollama-model"):
+            self._checked(self._compose_argv("exec", "-T", "ollama", "ollama", "rm", name))
+            raise AgentError(f"No recorded file hash for {name}. The download was removed.")
+        manifest_text, code = self._checked(self._compose_argv("exec", "-T", "ollama", "cat", _ollama_manifest_path(name)))
+        if code not in (0, None):
+            raise AgentError(f"The model manifest for {name} could not be read.")
+        try:
+            manifest = _json.loads(manifest_text)
+        except _json.JSONDecodeError as exc:
+            raise AgentError(f"The model manifest for {name} could not be read.") from exc
+        digest = ""
+        for layer in manifest.get("layers") or []:
+            if "image.model" in str(layer.get("mediaType") or ""):
+                digest = str(layer.get("digest") or "")
+                break
+        blob = "/root/.ollama/models/blobs/sha256-" + digest.removeprefix("sha256:")
+        summed, sum_code = self._checked(self._compose_argv("exec", "-T", "ollama", "sha256sum", blob))
+        if sum_code not in (0, None):
+            raise AgentError(f"The model file for {name} could not be hashed.")
+        blob_sha = summed.split()[0] if summed.split() else ""
+        try:
+            verify_ollama_manifest(item, manifest, blob_sha)
+        except DigestError as exc:
+            self._checked(self._compose_argv("exec", "-T", "ollama", "ollama", "rm", name))
+            raise AgentError(str(exc)) from exc
 
     def models_remove(self, args: dict, actor: str) -> dict:
         del actor

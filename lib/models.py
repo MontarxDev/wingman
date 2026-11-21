@@ -14,19 +14,34 @@ from __future__ import annotations
 
 from lib.compat import env_get
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import urllib.request
 from dataclasses import dataclass, replace
+from pathlib import Path
+
+from lib.catalog_data import FILE_PINS, MODEL_META
 
 MIN_CONTEXT = 32768
 MIN_VLLM_CC = 7.5
 VRAM_FRACTION = 0.90
+HEADROOM = 0.10
 CPU_RAM_FRACTION = 0.65
 DISK_MARGIN_GB = 2.0
 TARGET_CONTEXT = 32768
+CATALOG_SCHEMA = 1
+ROLES = ("main", "fast", "task", "embed", "rerank", "vision", "guard", "code", "speech", "help")
+GRANITE_RERANKER = "ibm-granite/granite-embedding-reranker-english-r2"
+BGE_RERANKER = "BAAI/bge-reranker-v2-m3"
+COUNTRY_NAMES = {
+    "US": "United States",
+    "CN": "China",
+    "FR": "France",
+    "DE": "Germany",
+}
 ALLOWED_VLLM_ORGS = ("Qwen/", "meta-llama/", "hugging-quants/", "BAAI/")
 # Hugging Face commit ids checked on 2026-10-22. safetensors only. No remote code.
 VLLM_REVISIONS = {
@@ -98,6 +113,14 @@ class Hardware:
         return similar
 
 
+class OriginError(ValueError):
+    """A model was refused because US-only is on and the maker is not a US company."""
+
+
+class DigestError(ValueError):
+    """A pulled file did not match the SHA-256 recorded in the catalog."""
+
+
 @dataclass(frozen=True)
 class Candidate:
     id: str
@@ -117,6 +140,13 @@ class Candidate:
     vllm_quant: str
     vllm_gb: float
     quality: int
+    maker: str = ""
+    hq_country: str = ""
+    licence: str = ""
+    roles: tuple[str, ...] = ()
+    min_memory_gb: float = 0.0
+    files: tuple[tuple[str, str], ...] = ()
+    revision: str = ""
 
 
 def _chat(
@@ -129,6 +159,7 @@ def _chat(
     *,
     context: int = 131072,
     tools: bool = True,
+    instruct: bool = True,
     code: bool = True,
     vision: bool = False,
     ollama_gb: float,
@@ -136,8 +167,9 @@ def _chat(
     vllm_quant: str = "awq",
     vllm_gb: float = 0.0,
     quality: int,
-    ollama_tag: str = "",
+    ollama_tag: str | None = None,
 ) -> Candidate:
+    tag = id_ if ollama_tag is None else ollama_tag
     return Candidate(
         id=id_,
         family=family,
@@ -147,10 +179,10 @@ def _chat(
         head_dim=head_dim,
         context=context,
         tools=tools,
-        instruct=True,
+        instruct=instruct,
         code=code,
         vision=vision,
-        ollama_tag=ollama_tag or id_,
+        ollama_tag=tag,
         ollama_gb=ollama_gb,
         vllm_repo=vllm_repo,
         vllm_quant=vllm_quant,
@@ -303,7 +335,153 @@ CATALOG: tuple[Candidate, ...] = (
         vllm_gb=6.5,
         quality=6,
     ),
+    _chat(
+        "gemma2:2b",
+        "gemma2",
+        2,
+        26,
+        4,
+        256,
+        context=8192,
+        ollama_gb=1.52,
+        quality=4,
+    ),
+    _chat(
+        "granite3.3:2b",
+        "granite3.3",
+        2,
+        40,
+        8,
+        128,
+        ollama_gb=1.44,
+        quality=4,
+    ),
+    _chat(
+        "granite3.3:8b",
+        "granite3.3",
+        8,
+        40,
+        8,
+        128,
+        ollama_gb=4.60,
+        quality=6,
+    ),
+    _chat(
+        "granite-code:3b",
+        "granite-code",
+        3,
+        32,
+        8,
+        128,
+        ollama_gb=1.86,
+        quality=3,
+    ),
+    _chat(
+        "phi3.5:3.8b",
+        "phi3.5",
+        3.8,
+        32,
+        8,
+        96,
+        ollama_gb=2.03,
+        quality=4,
+    ),
+    _chat(
+        "gpt-oss:20b",
+        "gpt-oss",
+        20,
+        24,
+        8,
+        128,
+        ollama_gb=12.85,
+        quality=8,
+    ),
+    _chat(
+        "llama3.2:3b",
+        "llama3.2",
+        3,
+        28,
+        8,
+        128,
+        ollama_gb=1.88,
+        quality=3,
+    ),
+    _chat(
+        "deepseek-r1:7b",
+        "deepseek-r1",
+        7,
+        28,
+        4,
+        128,
+        ollama_gb=4.36,
+        quality=5,
+    ),
+    _chat(
+        "mistral:7b",
+        "mistral",
+        7,
+        32,
+        8,
+        128,
+        context=32768,
+        ollama_gb=4.07,
+        quality=5,
+    ),
 )
+
+
+def _annotate(item: Candidate) -> Candidate:
+    meta = MODEL_META.get(item.id, {})
+    revision = str(meta.get("revision") or "") or VLLM_REVISIONS.get(item.vllm_repo, "") or item.revision
+    fields = {key: value for key, value in meta.items() if key != "revision"}
+    return replace(item, files=FILE_PINS.get(item.id, item.files), revision=revision, **fields)
+
+
+CATALOG = tuple(_annotate(item) for item in CATALOG)
+
+
+def _side(
+    id_: str,
+    family: str,
+    *,
+    ollama_tag: str = "",
+    ollama_gb: float = 0.0,
+    context: int = 8192,
+    params_b: float = 0.1,
+) -> Candidate:
+    return _annotate(
+        _chat(
+            id_,
+            family,
+            params_b,
+            2,
+            1,
+            64,
+            context=context,
+            tools=False,
+            instruct=False,
+            code=False,
+            ollama_tag=ollama_tag,
+            ollama_gb=ollama_gb,
+            quality=1,
+        )
+    )
+
+
+# Not part of the chat ranker. The models screen, role map, and checksum
+# checks still see them. A vision model in the ranker would win on parameter
+# count even when nobody asked for vision.
+EXTRA_CATALOG: tuple[Candidate, ...] = (
+    _side("nomic-embed-text", "nomic-embed-text", ollama_tag="nomic-embed-text:v1.5", ollama_gb=0.26, params_b=0.1),
+    _side("all-minilm", "all-minilm", ollama_tag="all-minilm:22m", ollama_gb=0.05, params_b=0.02),
+    _side(GRANITE_RERANKER, "granite-reranker", ollama_tag="", ollama_gb=0.56, params_b=0.3),
+    _side(BGE_RERANKER, "bge-reranker", ollama_tag="", ollama_gb=2.12, params_b=0.6),
+    _side("openai/whisper-base", "whisper", ollama_tag="", ollama_gb=0.27, params_b=0.07),
+    _side("granite3-guardian:2b", "granite3-guardian", ollama_tag="granite3-guardian:2b", ollama_gb=2.51, params_b=2, context=32768),
+    _side("llama3.2-vision:11b", "llama3.2-vision", ollama_tag="llama3.2-vision:11b", ollama_gb=7.28, params_b=11, context=131072),
+)
+
+MODEL_CATALOG: tuple[Candidate, ...] = CATALOG + EXTRA_CATALOG
 
 
 def kv_gib(candidate: Candidate, context: int, users: int) -> float:
@@ -325,14 +503,297 @@ def _attach_tradeoff(row: dict) -> None:
     row["recommended_for_most"] = option.recommended
 
 
-def find_candidate(model_id: str, catalog: tuple[Candidate, ...] | list[Candidate] = CATALOG) -> Candidate | None:
+def find_candidate(model_id: str, catalog: tuple[Candidate, ...] | list[Candidate] | None = None) -> Candidate | None:
     key = (model_id or "").strip()
     if key.startswith("vllm-"):
         key = key[len("vllm-") :]
+    if catalog is None:
+        catalog = MODEL_CATALOG
     for candidate in catalog:
         if key in {candidate.id, candidate.ollama_tag, candidate.vllm_repo}:
             return candidate
     return None
+
+
+def alias_for(role: str) -> str:
+    if role not in ROLES:
+        raise ValueError(f"Unknown role {role}.")
+    return f"wingman-{role}"
+
+
+def country_name(code: str) -> str:
+    return COUNTRY_NAMES.get((code or "").upper(), code or "unknown")
+
+
+def us_company(candidate: Candidate) -> bool:
+    """US-only means the maker's headquarters is in the United States."""
+    return (candidate.hq_country or "").upper() == "US"
+
+
+def ensure_allowed(model_id: str, *, us_only: bool, catalog=None) -> Candidate:
+    item = find_candidate(model_id, catalog)
+    if item is None:
+        raise ValueError(f"{model_id} is not in the Wingman catalog.")
+    if us_only and not us_company(item):
+        raise OriginError(
+            f"{item.id} is made by {item.maker} ({country_name(item.hq_country)}). "
+            "US-only is on, so this server refuses it."
+        )
+    return item
+
+
+def assign_role(role_map: dict, role: str, model_id: str, *, us_only: bool) -> dict:
+    if role not in ROLES:
+        raise ValueError(f"Unknown role {role}.")
+    item = ensure_allowed(model_id, us_only=us_only)
+    if role not in item.roles:
+        raise ValueError(f"{item.id} is not offered for the {role} role.")
+    updated = dict(role_map)
+    updated[role] = item.id
+    return updated
+
+
+def resolve_alias(alias: str, role_map: dict) -> str:
+    for role in ROLES:
+        if alias == alias_for(role):
+            return str((role_map or {}).get(role) or "")
+    return ""
+
+
+OPEN_ROLES = {
+    "main": "qwen2.5:7b",
+    "fast": "qwen2.5:1.5b",
+    "task": "qwen2.5:0.5b",
+    "embed": "nomic-embed-text",
+    "rerank": GRANITE_RERANKER,
+    "vision": "qwen2.5vl:7b",
+    "guard": "granite3-guardian:2b",
+    "code": "qwen2.5:7b",
+    "speech": "openai/whisper-base",
+    "help": "gemma2:2b",
+}
+
+FINANCE_ROLES = {
+    "main": "llama3.1:8b",
+    "fast": "gemma2:2b",
+    "task": "gemma2:2b",
+    "embed": "nomic-embed-text",
+    "rerank": GRANITE_RERANKER,
+    "vision": "llama3.2-vision:11b",
+    "guard": "granite3-guardian:2b",
+    "code": "granite-code:3b",
+    "speech": "openai/whisper-base",
+    "help": "phi3.5:3.8b",
+}
+
+ROLE_PRESETS = {
+    "finance": {"us_only": True, "roles": FINANCE_ROLES},
+    "schools": {"us_only": False, "roles": OPEN_ROLES},
+    "small-business": {"us_only": False, "roles": OPEN_ROLES},
+    "email-contract": {"us_only": False, "roles": OPEN_ROLES},
+}
+
+
+def default_role_map(*, us_only: bool) -> dict[str, str]:
+    return dict(FINANCE_ROLES if us_only else OPEN_ROLES)
+
+
+def role_preset(name: str) -> dict:
+    found = ROLE_PRESETS.get(name or "")
+    if found is None:
+        return {"us_only": False, "roles": dict(OPEN_ROLES)}
+    return {"us_only": bool(found["us_only"]), "roles": dict(found["roles"])}
+
+
+def memory_budget(total_gb: float, residents: list[tuple[str, float]]) -> dict:
+    """Combined resident-role budget with 10% headroom.
+
+    vLLM's GPU share is the fraction of the whole card left after that
+    headroom and after every resident role that is not the vLLM main model.
+    """
+    total = float(total_gb)
+    usable = total * (1.0 - HEADROOM)
+    used = sum(float(size) for _role, size in residents)
+    others = sum(float(size) for role, size in residents if role != "main")
+    if total <= 0:
+        share = 0.0
+    else:
+        share = min(max(0.0, (usable - others) / total), 1.0 - HEADROOM)
+    return {
+        "total_gb": round(total, 4),
+        "usable_gb": round(usable, 4),
+        "used_gb": round(used, 4),
+        "headroom": HEADROOM,
+        "fits": used <= usable + 1e-9,
+        "vllm_gpu_share": round(share, 4),
+    }
+
+
+def _sha256_hex(value: str) -> str:
+    text = (value or "").strip().lower()
+    if text.startswith("sha256:"):
+        text = text[7:]
+    return text
+
+
+def verify_sha256(expected: str, actual: str, *, label: str) -> None:
+    want = _sha256_hex(expected)
+    got = _sha256_hex(actual)
+    if len(want) != 64 or any(ch not in "0123456789abcdef" for ch in want):
+        raise DigestError(f"{label} has no SHA-256 pin in the catalog.")
+    if got != want:
+        raise DigestError(f"{label} SHA-256 mismatch. The file was refused.")
+
+
+def pins_for(candidate: Candidate, engine: str) -> tuple[tuple[str, str], ...]:
+    engine = (engine or "").lower()
+    if engine == "ollama":
+        rows = tuple(pair for pair in candidate.files if pair[0] == "ollama-model")
+    elif engine in {"vllm", "hf"}:
+        rows = tuple(pair for pair in candidate.files if pair[0] != "ollama-model")
+    else:
+        raise DigestError(f"Unknown engine {engine}.")
+    if not rows:
+        raise DigestError(f"{candidate.id} has no SHA-256 pin for {engine}.")
+    return rows
+
+
+def verify_pull(candidate: Candidate, engine: str, actual: dict[str, str]) -> None:
+    for name, expected in pins_for(candidate, engine):
+        verify_sha256(expected, (actual or {}).get(name, ""), label=f"{candidate.id} {name}")
+
+
+def verify_ollama_manifest(candidate: Candidate, manifest: dict, blob_sha256: str) -> None:
+    layers = manifest.get("layers") or []
+    model_layers = [layer for layer in layers if "image.model" in str(layer.get("mediaType") or "")]
+    if len(model_layers) != 1:
+        raise DigestError(f"{candidate.id} manifest does not name one model file.")
+    expected = dict(pins_for(candidate, "ollama"))["ollama-model"]
+    verify_sha256(expected, str(model_layers[0].get("digest") or ""), label=f"{candidate.id} manifest")
+    verify_sha256(expected, blob_sha256, label=f"{candidate.id} model file")
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_vllm_directory(candidate: Candidate, root: Path) -> None:
+    present: dict[str, str] = {}
+    folder = Path(root)
+    for name, _expected in pins_for(candidate, "vllm"):
+        path = folder / name
+        if not path.is_file():
+            raise DigestError(f"{candidate.id} is missing {name}.")
+        present[name] = sha256_file(path)
+    verify_pull(candidate, "vllm", present)
+
+
+def resident_memory(model_id: str) -> float:
+    item = find_candidate(model_id)
+    if item is None:
+        return 0.0
+    if item.min_memory_gb:
+        return float(item.min_memory_gb)
+    return float(item.vllm_gb or item.ollama_gb or 0.0)
+
+
+def catalog_document(catalog: tuple[Candidate, ...] | list[Candidate] | None = None) -> dict:
+    rows = []
+    for item in catalog or MODEL_CATALOG:
+        rows.append(
+            {
+                "id": item.id,
+                "maker": item.maker,
+                "hq_country": item.hq_country,
+                "license": item.licence,
+                "roles": list(item.roles),
+                "min_memory_gb": item.min_memory_gb or max(item.ollama_gb, item.vllm_gb),
+                "ollama_gb": item.ollama_gb,
+                "vllm_gb": item.vllm_gb,
+                "context": item.context,
+                "revision": item.revision,
+                "files": [{"name": name, "sha256": digest} for name, digest in item.files],
+            }
+        )
+    return {"schema": CATALOG_SCHEMA, "models": rows}
+
+
+def load_catalog_document(payload: dict) -> tuple[Candidate, ...]:
+    """Load a versioned catalog document.
+
+    A signed feed can replace or extend this document later. This build accepts
+    schema 1 only and does not check a signature.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("The catalog document must be an object.")
+    schema = int(payload.get("schema") or 0)
+    if schema != CATALOG_SCHEMA:
+        raise ValueError(f"Catalog schema {schema} is not supported. This build reads schema {CATALOG_SCHEMA}.")
+    loaded: list[Candidate] = []
+    for row in payload.get("models") or []:
+        if not isinstance(row, dict) or not row.get("id"):
+            raise ValueError("A catalog row needs an id.")
+        current = find_candidate(str(row["id"]))
+        files = tuple((str(item["name"]), str(item["sha256"])) for item in (row.get("files") or []) if isinstance(item, dict))
+        if current is None:
+            raise ValueError(f"{row['id']} is not in this build's catalog.")
+        loaded.append(
+            replace(
+                current,
+                maker=str(row.get("maker") or current.maker),
+                hq_country=str(row.get("hq_country") or current.hq_country),
+                licence=str(row.get("license") or current.licence),
+                roles=tuple(row.get("roles") or current.roles),
+                min_memory_gb=float(row.get("min_memory_gb") or current.min_memory_gb),
+                files=files or current.files,
+                revision=str(row.get("revision") or current.revision),
+            )
+        )
+    if not loaded:
+        raise ValueError("The catalog document has no models.")
+    return tuple(loaded)
+
+
+def filter_models(
+    catalog=None,
+    *,
+    origin: str = "",
+    country: str = "",
+    company: str = "",
+    license_text: str = "",
+    role: str = "",
+    us_only: bool = False,
+    fit_gb: float | None = None,
+) -> list[Candidate]:
+    origin = (origin or "").strip().upper()
+    country = (country or "").strip().upper()
+    company = (company or "").strip().lower()
+    license_text = (license_text or "").strip().lower()
+    role = (role or "").strip().lower()
+    rows: list[Candidate] = []
+    for item in catalog or MODEL_CATALOG:
+        if us_only and not us_company(item):
+            continue
+        if origin == "US" and not us_company(item):
+            continue
+        if origin in {"NON-US", "NONUS"} and us_company(item):
+            continue
+        if country and item.hq_country.upper() != country:
+            continue
+        if company and company not in item.maker.lower():
+            continue
+        if license_text and license_text not in (item.licence or "").lower():
+            continue
+        if role and role not in item.roles:
+            continue
+        if fit_gb is not None and resident_memory(item.id) > float(fit_gb) + 1e-9:
+            continue
+        rows.append(item)
+    return rows
 
 
 VLLM_CPU_WARNING = (
@@ -627,7 +1088,7 @@ def auxiliaries(hardware: Hardware) -> tuple[str, str, bool]:
     embed = "all-minilm" if tight_cpu else "nomic-embed-text"
     if hardware.vram_gb >= 24 or hardware.ram_gb >= 32:
         hybrid = hardware.vram_gb >= 24 or hardware.ram_gb >= 64
-        return embed, "BAAI/bge-reranker-v2-m3", hybrid
+        return embed, GRANITE_RERANKER, hybrid
     return embed, "", False
 
 
@@ -759,6 +1220,24 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
         plan["vllm_revision"] = VLLM_REVISIONS[repo]
     if warning:
         plan["model_warning"] = warning
+    roles = default_role_map(us_only=bool(answers.get("us_only")))
+    if answers.get("role_map"):
+        roles.update({str(key): str(value) for key, value in answers["role_map"].items() if value})
+    roles.setdefault("task", "qwen2.5:0.5b")
+    residents = [("main", float(chosen.get("weight_gb") or resident_memory(str(plan["model"]))))]
+    for role in ("embed", "rerank", "task"):
+        chosen_id = embed if role == "embed" else reranker if role == "rerank" else roles["task"]
+        if role == "rerank" and not hybrid:
+            continue
+        if chosen_id:
+            residents.append((role, resident_memory(str(chosen_id))))
+    total = hardware.vram_gb if hardware.pool else hardware.ram_gb
+    budget = memory_budget(total, residents)
+    plan["task_model"] = roles["task"]
+    plan["task_alias"] = alias_for("task")
+    plan["role_map"] = roles
+    plan["vllm_gpu_share"] = budget["vllm_gpu_share"]
+    plan["memory_budget"] = budget
     return plan
 
 
@@ -1281,6 +1760,8 @@ def suggest_defaults(hardware: Hardware, profile: dict | None = None) -> dict:
 
 
 def licence_for(candidate: Candidate) -> str:
+    if candidate.licence:
+        return candidate.licence
     if candidate.family.startswith("qwen"):
         return "Apache-2.0"
     if candidate.family.startswith("llama"):
@@ -1333,7 +1814,7 @@ def accept_extra_model(repo: str, revision: str, quant: str) -> dict:
 
 
 def library_rows(
-    catalog=CATALOG,
+    catalog=None,
     *,
     downloaded: set[str] | None = None,
     engine: str = "",
@@ -1341,41 +1822,71 @@ def library_rows(
     licence: str = "",
     max_gb: float | None = None,
     min_context: int = 0,
+    origin: str = "",
+    country: str = "",
+    company: str = "",
+    role: str = "",
+    us_only: bool = False,
+    fit_gb: float | None = None,
 ) -> list[dict]:
     downloaded = downloaded or set()
     rows = []
-    for item in catalog:
+    chosen = filter_models(
+        catalog if catalog is not None else MODEL_CATALOG,
+        origin=origin,
+        country=country,
+        company=company,
+        license_text=licence,
+        role=role,
+        us_only=us_only,
+        fit_gb=fit_gb,
+    )
+    for item in chosen:
         licence_name = licence_for(item)
-        size = item.ollama_gb
+        size = item.ollama_gb or item.min_memory_gb
         item_quant = "q4_k_m"
-        item_engine = "ollama"
+        if item.vllm_repo:
+            item_engine = "vllm" if engine == "vllm" else "ollama"
+        elif item.ollama_tag:
+            item_engine = "ollama"
+        else:
+            item_engine = "hf"
         if engine == "vllm":
             if not item.vllm_repo:
                 continue
-            size = item.vllm_gb or item.ollama_gb
+            size = item.vllm_gb or item.ollama_gb or item.min_memory_gb
             item_quant = item.vllm_quant or "awq"
             item_engine = "vllm"
+        elif engine == "ollama" and not item.ollama_tag:
+            continue
+        elif engine == "hf" and item.ollama_tag:
+            continue
         if quant and item_quant != quant and not (engine != "vllm" and quant in {"", "q4_k_m"}):
             if not (quant == item_quant or (quant == "q4_k_m" and item_engine == "ollama")):
                 continue
-        if licence and licence.lower() not in licence_name.lower():
-            continue
         if max_gb is not None and size > max_gb:
             continue
         if min_context and item.context < min_context:
             continue
-        present = item.id in downloaded or item.ollama_tag in downloaded
+        present = item.id in downloaded or (item.ollama_tag and item.ollama_tag in downloaded)
         rows.append(
             {
                 "id": item.id,
+                "maker": item.maker,
+                "hq_country": item.hq_country,
+                "country": country_name(item.hq_country),
                 "engine": item_engine,
-                "quant": item_quant if item_engine == "vllm" else "q4_k_m",
+                "quant": item_quant if item_engine == "vllm" else ("hf" if item_engine == "hf" else "q4_k_m"),
                 "size_gb": size,
+                "min_memory_gb": resident_memory(item.id),
                 "context": item.context,
                 "licence": licence_name,
+                "license": licence_name,
+                "roles": list(item.roles),
                 "downloaded": present,
                 "vllm_repo": item.vllm_repo,
                 "tools": item.tools,
+                "us_company": us_company(item),
             }
         )
     return rows
@@ -1390,4 +1901,6 @@ def plan_model_fetch(name: str, engine: str, *, four_bit: bool = True, preferenc
     if engine == "vllm":
         quant = resolve_quant(item, four_bit, preference)
         return ["vllm-fetch", item.vllm_repo, quant, vllm_revision(item.vllm_repo)]
+    if not item.ollama_tag:
+        raise ValueError(f"{item.id} has no Ollama tag. It is verified as a Hugging Face file.")
     return ["ollama", "pull", item.ollama_tag]

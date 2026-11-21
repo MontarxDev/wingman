@@ -562,20 +562,31 @@ function splitGroups(value) {
   return value.split(",").map(function (item) { return item.trim(); }).filter(Boolean);
 }
 
-function loadLibrary() {
-  return call("models.library", {
+function libraryFilters() {
+  const fit = document.getElementById("library-fit").value;
+  return {
+    origin: document.getElementById("library-origin").value,
+    country: document.getElementById("library-country").value.trim(),
+    company: document.getElementById("library-company").value.trim(),
+    role: document.getElementById("library-role").value,
+    fit: fit === "" ? "" : Number(fit),
     engine: document.getElementById("library-engine").value,
     quant: document.getElementById("library-quant").value,
     licence: document.getElementById("library-licence").value.trim(),
     min_context: Number(document.getElementById("library-context").value || 0)
-  }).then(renderLibrary);
+  };
+}
+
+function loadLibrary() {
+  return call("models.library", libraryFilters()).then(renderLibrary);
 }
 
 function loadModels() {
   return Promise.all([call("models.status"), call("health"), loadLibrary()]).then(function (parts) {
     const status = parts[0];
     const swap = status.swap || {};
-    document.getElementById("engine-now").textContent = "Chat engine now: " + (status.engine || "ollama") + (status.model ? ". Selected model: " + status.model + "." : ".") + (status.quant ? " vLLM quant: " + status.quant + "." : "");
+    document.getElementById("engine-now").textContent = "Chat engine now: " + (status.engine || "ollama") + (status.model ? ". Selected model: " + status.model + "." : ".") + (status.quant ? " vLLM quant: " + status.quant + "." : "") + (status.us_only ? " US-only is on." : " US-only is off.");
+    renderRoles(status);
     const groupNote = document.getElementById("model-default-group");
     const accessNote = document.getElementById("default-group-note");
     const groupLine = status.default_group
@@ -1026,6 +1037,63 @@ function loadSettings() {
   });
 }
 
+function renderRoles(status) {
+  const note = document.getElementById("role-us-only");
+  if (note) {
+    note.textContent = status.us_only
+      ? "US-only is on. This server refuses a model whose maker is not a US company."
+      : "US-only is off. Models from other countries stay in the catalog and can be selected.";
+  }
+  const roles = status.roles || {};
+  const names = Object.keys(roles);
+  const roleSelect = document.getElementById("role-name");
+  const modelSelect = document.getElementById("role-model");
+  if (roleSelect) {
+    const current = roleSelect.value;
+    clear(roleSelect);
+    names.forEach(function (name) {
+      const option = el("option", name + " (" + ((roles[name] || {}).alias || "") + ")");
+      option.value = name;
+      roleSelect.appendChild(option);
+    });
+    if (current) roleSelect.value = current;
+  }
+  if (modelSelect) {
+    const currentModel = modelSelect.value;
+    clear(modelSelect);
+    (status.catalog || []).forEach(function (name) {
+      const option = el("option", name);
+      option.value = name;
+      modelSelect.appendChild(option);
+    });
+    if (currentModel) modelSelect.value = currentModel;
+  }
+  const list = document.getElementById("role-list");
+  if (!list) return;
+  clear(list);
+  if (!names.length) {
+    list.appendChild(el("p", "No roles are recorded yet.", "note"));
+    return;
+  }
+  const table = el("table");
+  const head = el("tr");
+  ["Role", "Stable name", "Model"].forEach(function (name) {
+    head.appendChild(el("th", name));
+  });
+  table.appendChild(el("thead", null)).appendChild(head);
+  const body = el("tbody");
+  names.forEach(function (name) {
+    const row = roles[name] || {};
+    const line = el("tr");
+    line.appendChild(el("td", name));
+    line.appendChild(el("td", row.alias || ""));
+    line.appendChild(el("td", row.model || "Not set"));
+    body.appendChild(line);
+  });
+  table.appendChild(body);
+  list.appendChild(table);
+}
+
 function renderLibrary(result) {
   const node = document.getElementById("library-list");
   clear(node);
@@ -1036,7 +1104,7 @@ function renderLibrary(result) {
   }
   const table = el("table");
   const head = el("tr");
-  ["Model", "Engine", "Quant", "Size", "Context", "Licence", "On server"].forEach(function (name) {
+  ["Model", "Maker", "Country", "Roles", "Engine", "Quant", "Size", "Memory", "Context", "Licence", "On server"].forEach(function (name) {
     head.appendChild(el("th", name));
   });
   table.appendChild(el("thead", null)).appendChild(head);
@@ -1044,9 +1112,13 @@ function renderLibrary(result) {
   rows.forEach(function (row) {
     const line = el("tr");
     line.appendChild(el("td", row.id || ""));
+    line.appendChild(el("td", row.maker || ""));
+    line.appendChild(el("td", (row.country || "") + (row.hq_country ? " (" + row.hq_country + ")" : "")));
+    line.appendChild(el("td", (row.roles || []).join(", ")));
     line.appendChild(el("td", row.engine || ""));
     line.appendChild(el("td", row.quant || ""));
     line.appendChild(el("td", (row.size_gb || "") + " GB"));
+    line.appendChild(el("td", (row.min_memory_gb || "") + " GB"));
     line.appendChild(el("td", String(row.context || "")));
     line.appendChild(el("td", row.licence || ""));
     line.appendChild(el("td", row.downloaded ? "Downloaded" : "Not downloaded"));
@@ -1401,12 +1473,17 @@ document.getElementById("model-default").addEventListener("click", function () {
   }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("library-filter").addEventListener("click", function () {
-  call("models.library", {
-    engine: document.getElementById("library-engine").value,
-    quant: document.getElementById("library-quant").value,
-    licence: document.getElementById("library-licence").value.trim(),
-    min_context: Number(document.getElementById("library-context").value || 0)
-  }).then(renderLibrary).catch(function (error) { showStatus(error.message, "bad"); });
+  call("models.library", libraryFilters()).then(renderLibrary).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("role-set").addEventListener("click", function () {
+  const role = document.getElementById("role-name").value;
+  const name = document.getElementById("role-model").value;
+  confirmed(name, "The stable name for " + role + " stays the same. Type the model name to put " + name + " behind it.", function () {
+    return call("models.set_role", { role: role, name: name, confirm: name }).then(function () {
+      showStatus("That role now uses " + name + ".", "ok");
+      return loadModels();
+    });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("model-remove").addEventListener("click", function () {
   const name = document.getElementById("model-name").value;

@@ -328,3 +328,34 @@ body:has(#login:not([hidden])) {
   .topbar { flex-direction: column; align-items: flex-start; }
   .who { text-align: left; }
 }
+
+/* Models screen: larger type and ink on paper, for a long reading session. */
+#page-models {
+  font-size: 1.125rem;
+  line-height: 1.55;
+  color: #1a140f;
+  background: #fffaf2;
+}
+html[data-theme="dark"] #page-models {
+  color: #f6f1e7;
+  background: #1a1814;
+}
+#page-models h2,
+#page-models h3,
+#page-models p,
+#page-models label,
+#page-models td,
+#page-models th {
+  color: inherit;
+}
+#page-models .note { color: #1a140f; }
+html[data-theme="dark"] #page-models .note { color: #f6f1e7; }
+#page-models input,
+#page-models select,
+#page-models button {
+  min-height: 2.75rem;
+  font-size: 1.125rem;
+}
+#page-models table { font-size: 1.05rem; }
+#page-models th,
+#page-models td { padding: 0.55rem 0.7rem; }

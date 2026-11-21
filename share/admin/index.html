@@ -375,14 +375,59 @@
         </div>
         <p id="swap-state" class="note"></p>
         <div id="gpu"></div>
-        <h3>Model library</h3>
-        <p class="note">Filters run on this server's catalog. Weights are downloaded here and are not pushed to anyone's laptop.</p>
+        <h3>Roles</h3>
+        <p id="role-us-only" class="note"></p>
+        <p class="note">Each role keeps a stable name such as wingman-main. Changing the model behind that name does not rename the chats that already use it.</p>
         <div class="filters">
+          <label for="role-name">Role
+            <select id="role-name"></select>
+          </label>
+          <label for="role-model">Model for that role
+            <select id="role-model"></select>
+          </label>
+        </div>
+        <div class="actions"><button type="button" id="role-set">Use this model for the role</button></div>
+        <div id="role-list"></div>
+        <h3>Model library</h3>
+        <p class="note">Filters run on this server's catalog. Every row shows the maker and the country where that company is based. Weights are downloaded here and are not pushed to anyone's laptop.</p>
+        <div class="filters">
+          <label for="library-origin">Origin
+            <select id="library-origin">
+              <option value="">Any country</option>
+              <option value="US">US companies</option>
+              <option value="NON-US">Other companies</option>
+            </select>
+          </label>
+          <label for="library-country">Country code
+            <input id="library-country" type="text" placeholder="US">
+          </label>
+          <label for="library-company">Company
+            <input id="library-company" type="text" placeholder="IBM">
+          </label>
+          <label for="library-role">Role
+            <select id="library-role">
+              <option value="">Any role</option>
+              <option value="main">main</option>
+              <option value="fast">fast</option>
+              <option value="task">task</option>
+              <option value="embed">embed</option>
+              <option value="rerank">rerank</option>
+              <option value="vision">vision</option>
+              <option value="guard">guard</option>
+              <option value="code">code</option>
+              <option value="speech">speech</option>
+              <option value="help">help</option>
+            </select>
+          </label>
+          <label for="library-fit">Fits in GB
+            <input id="library-fit" type="number" min="0" step="0.5" value="">
+          </label>
           <label for="library-engine">Engine
             <select id="library-engine">
               <option value="">Either</option>
               <option value="ollama">Ollama</option>
               <option value="vllm">vLLM</option>
+              <option value="hf">Hugging Face file</option>
             </select>
           </label>
           <label for="library-quant">Quant

@@ -725,7 +725,7 @@ services:
       - --max-model-len
       - ${VLLM_MAX_MODEL_LEN:-32768}
       - --gpu-memory-utilization
-      - "0.90"
+      - "${VLLM_GPU_MEMORY_UTILIZATION:-0.90}"
       - --tensor-parallel-size
       - ${VLLM_TENSOR_PARALLEL:-1}
       - --api-key

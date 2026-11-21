@@ -16,7 +16,6 @@
     {"id": "OAUTH2_PROXY_IMAGE", "reference": "quay.io/oauth2-proxy/oauth2-proxy:v7.15.5@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916", "min": "7.15.5", "signature": "digest", "changelog": "https://github.com/oauth2-proxy/oauth2-proxy/releases/tag/v7.15.5", "advisory": ""},
     {"id": "SEARXNG_IMAGE", "reference": "searxng/searxng:2026.10.19-81371861f@sha256:5ed0323b5f5f8701264ef65e239a2bd83cb57098f2b971fa30bf79c06eeae271", "min": "2026.10.19", "signature": "digest", "changelog": "https://github.com/searxng/searxng", "advisory": ""},
     {"id": "OPEN_TERMINAL_IMAGE", "reference": "ghcr.io/open-webui/open-terminal:0.14.2@sha256:b3a8f4bfb649824e686c3c7d60ab928553466023aba8ef46056d7deafc7a9392", "min": "0.14.2", "signature": "digest", "changelog": "https://github.com/open-webui/open-terminal/releases/tag/v0.14.2", "advisory": ""},
-    {"id": "PYTHON_IMAGE", "reference": "python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c", "min": "3.12.12", "signature": "digest", "changelog": "https://hub.docker.com/_/python", "advisory": ""},
-    {"id": "LAYA_PYTHON_IMAGE", "reference": "python:3.11-slim-trixie@sha256:cce12316475d7d56d605f76e1d811d0dc4e7227f2d4afd29951521264f504ff8", "min": "3.11", "signature": "digest", "changelog": "https://hub.docker.com/_/python", "advisory": ""}
+    {"id": "PYTHON_IMAGE", "reference": "python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c", "min": "3.12.12", "signature": "digest", "changelog": "https://hub.docker.com/_/python", "advisory": ""}
   ]
 }

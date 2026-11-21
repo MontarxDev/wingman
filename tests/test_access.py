@@ -4,11 +4,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from addons.laya import filter as laya_filter
 from lib.access import (
     assert_private,
-    decide_route,
-    filter_attachments,
     grants_for_groups,
     group_grants,
     is_public_grant,
@@ -51,26 +48,11 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(add, set())
         self.assertEqual(remove, {"staff", "finance"})
 
-    def test_laya_matches_access_helper_and_fails_closed(self):
-        mapping = {"staff": ["kb-staff"]}
-        cases = [
-            (["staff"], "kb-staff", mapping),
-            (["staff"], "kb-finance", mapping),
-            ([], "kb-staff", mapping),
-            (None, "kb-staff", mapping),
-            (["staff"], None, mapping),
-            (["finance"], "kb-staff", mapping),
-        ]
-        for groups, candidate, group_kb in cases:
-            self.assertEqual(
-                decide_route(groups, candidate, group_kb),
-                laya_filter.decide_route(groups, candidate, group_kb),
-            )
-        self.assertIsNone(decide_route(["staff"], "kb-finance", mapping))
-        files = filter_attachments([{"type": "file", "id": "keep"}], ["staff"], mapping, "kb-finance")
-        self.assertEqual(files, [{"type": "file", "id": "keep"}])
-        added = filter_attachments([], ["staff"], mapping, "kb-staff")
-        self.assertEqual(added, [{"type": "collection", "id": "kb-staff"}])
+    def test_folder_router_addon_is_not_imported(self):
+        import lib.access as access
+
+        self.assertFalse(hasattr(access, "decide_route"))
+        self.assertFalse(hasattr(access, "filter_attachments"))
 
 
 if __name__ == "__main__":

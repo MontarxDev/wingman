@@ -57,7 +57,7 @@ class RankTests(unittest.TestCase):
         self.assertTrue(rejected)
         self.assertIn("GB", rejected[0]["reason"])
         self.assertEqual(report["embed_model"], "nomic-embed-text")
-        self.assertEqual(report["reranker"], "BAAI/bge-reranker-v2-m3")
+        self.assertEqual(report["reranker"], "ibm-granite/granite-embedding-reranker-english-r2")
         self.assertFalse(report["hybrid_search"])
 
     def test_24gb_prefers_vllm_for_four_users_and_rejects_14b(self):
@@ -68,7 +68,7 @@ class RankTests(unittest.TestCase):
         self.assertIn("simultaneous", recommended["why"])
         self.assertFalse(any(row["id"] == "qwen2.5:14b" and row["engine"] == "vllm" for row in report["choices"]))
         self.assertTrue(report["hybrid_search"])
-        self.assertEqual(report["reranker"], "BAAI/bge-reranker-v2-m3")
+        self.assertEqual(report["reranker"], "ibm-granite/granite-embedding-reranker-english-r2")
         vision = rank(PROFILE_24, users=4, vision=True)
         self.assertEqual(vision["recommended"]["id"], "qwen2.5vl:7b")
         self.assertTrue(vision["recommended"]["vision"])
@@ -116,7 +116,7 @@ class RankTests(unittest.TestCase):
 
     def test_old_compute_capability_cannot_use_vllm(self):
         report = rank(hw(64, 8, 400, (gpu(24, 6.1, "P100"),)), users=4)
-        self.assertEqual(report["recommended"]["id"], "qwen2.5:14b")
+        self.assertEqual(report["recommended"]["id"], "gpt-oss:20b")
         self.assertEqual(report["recommended"]["engine"], "ollama")
         self.assertTrue(all(row["engine"] != "vllm" for row in report["choices"]))
         self.assertTrue(any("compute capability" in row["reason"] for row in report["rejected"]))
@@ -275,7 +275,7 @@ class InstallPlanTests(unittest.TestCase):
         self.assertIn("--quantization", compose)
         self.assertIn("${VLLM_QUANTIZATION:-awq}", compose)
         self.assertIn("${VLLM_MAX_MODEL_LEN:-32768}", compose)
-        self.assertIn('"0.90"', compose)
+        self.assertIn("${VLLM_GPU_MEMORY_UTILIZATION:-0.90}", compose)
         self.assertIn("--tensor-parallel-size", compose)
         self.assertIn("hf-cache:/root/.cache/huggingface", compose)
         self.assertNotIn("8787", compose)

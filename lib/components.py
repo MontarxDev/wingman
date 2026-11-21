@@ -42,7 +42,6 @@ IMAGE_NAMES = {
     "SEARXNG_IMAGE": "SearXNG",
     "OPEN_TERMINAL_IMAGE": "Open Terminal",
     "PYTHON_IMAGE": "Python",
-    "LAYA_PYTHON_IMAGE": "Laya Python",
 }
 
 _HASH = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64}|sha256:[0-9a-f]{64})$")
