@@ -541,6 +541,45 @@ def find_candidate(model_id: str, catalog: tuple[Candidate, ...] | list[Candidat
     return None
 
 
+def install_ollama_pulls(env: dict) -> list[str]:
+    """Distinct Ollama tags to pull and hash-check during install.
+
+    Chat-capable roles are main, fast, task, vision, code, and help. The
+    embedding model is included. A reranker is included only when it has an
+    Ollama tag; the pinned Hugging Face reranker is not an Ollama pull.
+    US-only refuses a maker outside the United States before the tag is returned.
+    """
+    us_only = parse_flag(env.get("WINGMAN_US_ONLY"))
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: str) -> None:
+        text = str(raw or "").strip()
+        if not text:
+            return
+        if ":latest" in text:
+            raise RuntimeError(f"Refusing to download a floating tag ({text}).")
+        if us_only:
+            ensure_allowed(text, us_only=True)
+        item = find_candidate(text)
+        if item is not None and not item.ollama_tag:
+            return
+        tag = item.ollama_tag if item is not None else text
+        if ":latest" in tag:
+            raise RuntimeError(f"Refusing to download a floating tag ({tag}).")
+        if tag in seen:
+            return
+        seen.add(tag)
+        ordered.append(tag)
+
+    add(env.get("WINGMAN_OLLAMA_MODEL") or env.get("WINGMAN_MODEL") or "")
+    for role in ("main", "fast", "task", "vision", "code", "help"):
+        add(env.get(f"WINGMAN_ROLE_{role.upper()}") or "")
+    add(env.get("WINGMAN_EMBED_MODEL") or "")
+    add(env.get("WINGMAN_RERANKER") or "")
+    return ordered
+
+
 def alias_for(role: str) -> str:
     if role not in ROLES:
         raise ValueError(f"Unknown role {role}.")
@@ -1597,11 +1636,20 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
             allow_unfit=allow_unfit,
             planned_id=str(chosen.get("id") or friendly),
         )
+    # The alias wingman-main is the planned chat model, including allow_unfit
+    # and machines with more than two cores.
+    roles["main"] = plan["model"]
     residents = [("main", float(chosen.get("weight_gb") or resident_memory(str(plan["model"]))))]
-    for role in ("embed", "rerank", "task"):
-        chosen_id = embed if role == "embed" else reranker if role == "rerank" else roles["task"]
-        if role == "rerank" and not hybrid:
-            continue
+    main_ids = {plan["model"], roles["main"]}
+    for role in ("embed", "rerank", "task", "fast"):
+        if role == "fast":
+            chosen_id = roles.get("fast") or ""
+            if not chosen_id or chosen_id in main_ids:
+                continue
+        else:
+            chosen_id = embed if role == "embed" else reranker if role == "rerank" else roles["task"]
+            if role == "rerank" and not hybrid:
+                continue
         if chosen_id:
             residents.append((role, resident_memory(str(chosen_id))))
     if selected_engine == "both":

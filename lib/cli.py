@@ -658,6 +658,48 @@ def cmd_models_roles(args) -> None:
         print(f"{alias_for(role)}\t{role}\t{mapping.get(role, '')}")
 
 
+def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
+    """Download and hash-check a role model before its alias is saved."""
+    from lib.models import DigestError, download_hf_snapshot, ensure_allowed, find_candidate, install_snapshot
+    from lib.render_env import pin_embed
+
+    item = find_candidate(model_id)
+    if item is None:
+        raise SystemExit(f"{model_id} is not in the Wingman catalog.")
+    if env.get("WINGMAN_US_ONLY") == "1":
+        ensure_allowed(model_id, us_only=True)
+    if not item.ollama_tag:
+        dest = Path("/var/lib/wingman/hf") / model_id.replace("/", "--")
+        try:
+            install_snapshot(item, dest, download_hf_snapshot, environ=env)
+        except DigestError as exc:
+            raise SystemExit(str(exc)) from exc
+        return item.id
+    pull_name = pin_embed(item.ollama_tag)
+    subprocess.run(
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_path),
+            "--project-directory",
+            str(setup.ROOT / "compose"),
+            "-f",
+            str(setup.COMPOSE),
+            "exec",
+            "-T",
+            "ollama",
+            "ollama",
+            "pull",
+            pull_name,
+        ],
+        check=True,
+        cwd=setup.ROOT / "compose",
+    )
+    setup._verify_ollama_model(env, print, pull_name)
+    return pull_name
+
+
 def cmd_models_set(args) -> None:
     _require_root("models set")
     from lib.models import ROLES, alias_for, assign_role, save_role_assignment
@@ -676,6 +718,10 @@ def cmd_models_set(args) -> None:
         updated = assign_role(current, role, args.model, us_only=env.get("WINGMAN_US_ONLY") == "1")
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+    try:
+        fetch_role_model(env, updated[role], env_path)
+    except (OSError, subprocess.CalledProcessError, RuntimeError) as exc:
+        raise SystemExit(f"{updated[role]} was not saved. The download did not pass its hash check: {exc}") from exc
     updates = {
         f"WINGMAN_ROLE_{role.upper()}": updated[role],
         f"WINGMAN_ALIAS_{role.upper()}": alias_for(role),

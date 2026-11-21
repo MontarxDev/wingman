@@ -526,5 +526,157 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(any("http://vllm:8000/v1" in line for line in lines))
 
 
+class InstallRoleTests(unittest.TestCase):
+    def _env(self, plan, *, us_only=False):
+        env = {
+            "WINGMAN_ENGINE": plan["engine"],
+            "WINGMAN_MODEL": plan["model"],
+            "WINGMAN_OLLAMA_MODEL": plan.get("ollama_model") or "",
+            "WINGMAN_EMBED_MODEL": plan.get("embed_model") or "",
+            "WINGMAN_RERANKER": plan.get("reranker") or "",
+            "WINGMAN_US_ONLY": "1" if us_only else "0",
+        }
+        for role, model_id in plan["role_map"].items():
+            env[f"WINGMAN_ROLE_{role.upper()}"] = model_id
+        return env
+
+    def test_install_pulls_every_distinct_chat_role_and_checks_the_pin(self):
+        from lib.models import OriginError, install_ollama_pulls
+        from lib.setup import download_installed_models
+
+        eight = plan_install(hw(32, 8, 200, ()), {"engine": "ollama", "us_only": False})
+        sixteen = plan_install(hw(64, 16, 400, ()), {"engine": "ollama", "us_only": False})
+        self.assertEqual(eight["model"], "qwen3:8b")
+        self.assertEqual(eight["role_map"]["main"], "qwen3:8b")
+        self.assertEqual(sixteen["model"], "qwen2.5:14b")
+        self.assertEqual(sixteen["role_map"]["main"], "qwen2.5:14b")
+        for plan, expected in ((eight, "qwen3:8b"), (sixteen, "qwen2.5:14b")):
+            pulls = install_ollama_pulls(self._env(plan))
+            self.assertEqual(len(pulls), len(set(pulls)))
+            self.assertIn(expected, pulls)
+            for role in ("fast", "task", "vision", "code", "help"):
+                item = find_candidate(plan["role_map"][role])
+                self.assertIn(item.ollama_tag, pulls, role)
+            embed = find_candidate(plan["embed_model"])
+            self.assertIn(embed.ollama_tag, pulls)
+            self.assertNotIn(plan.get("reranker") or "ibm-granite/granite-embedding-reranker-english-r2", pulls)
+            for name in pulls:
+                self.assertTrue(dict(find_candidate(name).files).get("ollama-model"), name)
+            pulled = []
+            verified = []
+            download_installed_models(
+                self._env(plan),
+                lambda _line: None,
+                compose=pulled.append,
+                verify=verified.append,
+            )
+            self.assertEqual(pulled, verified)
+            self.assertIn(expected, pulled)
+            self.assertNotIn(embed.ollama_tag, pulled)
+
+        blocked = self._env(eight, us_only=True)
+        blocked["WINGMAN_ROLE_VISION"] = "qwen2.5vl:7b"
+        with self.assertRaises(OriginError):
+            install_ollama_pulls(blocked)
+
+    def test_main_role_matches_the_planned_model_when_allow_unfit(self):
+        machine = hw(16, 2, 80, ())
+        plan = plan_install(
+            machine,
+            {
+                "model": "llama3.2:3b",
+                "engine": "ollama",
+                "us_only": True,
+                "allow_unfit": True,
+                "concurrent_users": 1,
+            },
+        )
+        self.assertEqual(plan["model"], "llama3.2:3b")
+        self.assertEqual(plan["role_map"]["main"], plan["model"])
+        env = build_env(
+            {
+                "admin_email": "a@example.edu",
+                "groups": ["staff"],
+                "auth": "later",
+                "engine": "ollama",
+                "us_only": True,
+                "model": plan["model"],
+                "default_model": plan["default_model"],
+                "ollama_model": plan["ollama_model"],
+                "role_map": plan["role_map"],
+            },
+            load_versions(ROOT / "VERSIONS"),
+            {},
+        )
+        self.assertEqual(env["WINGMAN_ROLE_MAIN"], env["WINGMAN_MODEL"])
+        self.assertEqual(env["WINGMAN_ROLE_MAIN"], "llama3.2:3b")
+
+    def test_a_separate_fast_model_is_in_the_memory_budget(self):
+        wide = plan_install(hw(32, 8, 200, ()), {"engine": "ollama", "us_only": False})
+        self.assertNotEqual(wide["role_map"]["fast"], wide["role_map"]["main"])
+        self.assertIn("fast", wide["memory_residents"])
+        small = plan_install(hw(16, 2, 80, ()), {"engine": "ollama", "us_only": True, "concurrent_users": 1})
+        self.assertEqual(small["role_map"]["fast"], small["role_map"]["main"])
+        self.assertNotIn("fast", small["memory_residents"])
+
+    def test_models_set_pulls_and_verifies_before_saving(self):
+        import subprocess
+        from unittest.mock import patch
+
+        order = []
+
+        def run(argv, **kwargs):
+            del kwargs
+            order.append("pull")
+            self.assertIn("gemma2:2b", argv)
+            return subprocess.CompletedProcess(argv, 0)
+
+        def verify(env, log, model):
+            del env, log
+            order.append(("verify", model))
+
+        with patch.object(cli.subprocess, "run", run), patch.object(cli.setup, "_verify_ollama_model", verify):
+            pulled = cli.fetch_role_model({"WINGMAN_US_ONLY": "0"}, "gemma2:2b", Path("/tmp/wingman-env"))
+        self.assertEqual(pulled, "gemma2:2b")
+        self.assertEqual(order, ["pull", ("verify", "gemma2:2b")])
+
+        saved = []
+
+        def snapshot(*args, **kwargs):
+            del args, kwargs
+            saved.append("hf")
+
+        with patch("lib.models.install_snapshot", snapshot), patch.object(
+            cli.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("ollama pull"))
+        ):
+            cli.fetch_role_model({"WINGMAN_US_ONLY": "0"}, "ibm-granite/granite-embedding-reranker-english-r2", Path("/tmp/x"))
+        self.assertEqual(saved, ["hf"])
+
+        tmp = Path("/tmp") / f"wingman-set-{os.getpid()}"
+        tmp.mkdir(parents=True, exist_ok=True)
+        (tmp / "env").write_text("WINGMAN_US_ONLY=0\nWINGMAN_ENGINE=ollama\nWINGMAN_ROLE_FAST=qwen2.5:1.5b\n")
+        original_state = cli.setup.STATE
+        original_euid = cli.os.geteuid
+        original_fetch = cli.fetch_role_model
+
+        def fail(env, model_id, env_path):
+            del env, model_id, env_path
+            raise RuntimeError("hash did not match")
+
+        cli.setup.STATE = tmp
+        cli.os.geteuid = lambda: 0
+        cli.fetch_role_model = fail
+        try:
+            with self.assertRaises(SystemExit) as caught:
+                cli.cmd_models_set(argparse.Namespace(role="fast", model="gemma2:2b"))
+        finally:
+            cli.setup.STATE = original_state
+            cli.os.geteuid = original_euid
+            cli.fetch_role_model = original_fetch
+        self.assertIn("was not saved", str(caught.exception))
+        self.assertIn("WINGMAN_ROLE_FAST=qwen2.5:1.5b", (tmp / "env").read_text())
+        self.assertNotIn("gemma2:2b", (tmp / "env").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1114,37 +1114,16 @@ def _apply(raw: dict, log=log_print) -> dict:
     embed_pull = env["WINGMAN_EMBED_MODEL"]
     if ":latest" in embed_pull:
         raise RuntimeError(f"Refusing to download a floating tag ({embed_pull}).")
-    if engine in {"ollama", "both"}:
-        model = env.get("WINGMAN_OLLAMA_MODEL") or env["WINGMAN_MODEL"]
-        if ":latest" in model:
-            raise RuntimeError(f"Refusing to download a floating tag ({model}).")
-        if hasattr(log, "begin"):
-            log.begin("chat")
-        log(f"Downloading the Ollama chat model ({model}).")
-        _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
-        _verify_ollama_model(env, log, model)
-    else:
-        if hasattr(log, "begin"):
-            log.begin("chat")
-        log("Chat is served by vLLM. Ollama is kept for embeddings only.")
+    if hasattr(log, "begin"):
+        log.begin("chat")
+    if engine not in {"ollama", "both"}:
+        log("Chat is served by vLLM. Ollama still downloads the other role models and embeddings.")
+    download_installed_models(env, log)
     if hasattr(log, "begin"):
         log.begin("embed")
     log(f"Downloading the embedding model ({embed_pull}).")
     _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", embed_pull)
     _verify_ollama_model(env, log, embed_pull)
-    task_model = env.get("WINGMAN_TASK_MODEL") or ""
-    pulled = {embed_pull}
-    if engine in {"ollama", "both"}:
-        pulled.add(env.get("WINGMAN_OLLAMA_MODEL") or env["WINGMAN_MODEL"])
-    if task_model and task_model not in pulled:
-        from lib.models import find_candidate
-
-        task_item = find_candidate(task_model)
-        task_tag = task_item.ollama_tag if task_item is not None else ""
-        if task_tag and ":latest" not in task_tag:
-            log(f"Downloading the task model ({task_tag}).")
-            _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", task_tag)
-            _verify_ollama_model(env, log, task_tag)
     if not pull_only:
         # Direct to the proxy, not through the guard. The first call loads the
         # model. The second shows whether a later knowledge create is past that.
@@ -1610,6 +1589,37 @@ def _retire_laya(log, runner=None, *, env_path=None, src=None, functions_dir=Non
             done.append("function")
             log("Removed the registered Laya Router chat function.")
     return done
+
+
+def download_installed_models(env: dict, log, *, compose=None, verify=None) -> list[str]:
+    """Pull and hash-check every chat role except the embedding model.
+
+    The embedding pull stays next to this call so the install log can warm it
+    afterwards. A reranker with no Ollama tag is left for its own snapshot.
+    """
+    from lib.models import OriginError, find_candidate, install_ollama_pulls
+
+    embed_pull = str(env.get("WINGMAN_EMBED_MODEL") or "")
+    embed_item = find_candidate(embed_pull)
+    embed_tag = embed_item.ollama_tag if embed_item is not None and embed_item.ollama_tag else embed_pull
+    try:
+        names = [name for name in install_ollama_pulls(env) if name != embed_tag]
+    except OriginError as exc:
+        raise RuntimeError(str(exc)) from exc
+
+    def default_compose(name: str) -> None:
+        _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", name)
+
+    def default_verify(name: str) -> None:
+        _verify_ollama_model(env, log, name)
+
+    pull = compose or default_compose
+    check = verify or default_verify
+    for name in names:
+        log(f"Downloading the Ollama model ({name}).")
+        pull(name)
+        check(name)
+    return names
 
 
 def _verify_ollama_model(env: dict, log, model: str) -> None:
