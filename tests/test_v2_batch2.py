@@ -1678,6 +1678,42 @@ class Round4Tests(unittest.TestCase):
             self.assertEqual(json.loads((root / "network-mode.json").read_text())["alert"], "network-resolve-empty")
             self.assertTrue(any(row["event"] == "network.resolve_empty" for row in _audit_events(root / "audit")))
 
+    def test_a_window_revert_error_fails_the_boot_unit(self):
+        from scripts.jobs import network_boot
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "network-mode.json").write_text(
+                json.dumps(
+                    {
+                        "mode": "window",
+                        "applied": True,
+                        "boot_id": "boot-a",
+                        "until": "2999-01-01T00:00:00+00:00",
+                    }
+                )
+            )
+            applied = []
+
+            def revert(*_args, **_kwargs):
+                raise NetworkError("The online window could not be closed.")
+
+            def rules(*_args, **_kwargs):
+                applied.append(True)
+
+            with patch("lib.network.revert_window", side_effect=revert), patch(
+                "lib.network.apply_saved_rules", side_effect=rules
+            ), patch.dict(os.environ, {"WINGMAN_STATE_DIR": str(root)}):
+                self.assertEqual(network_boot(), 1)
+            self.assertEqual(applied, [])
+            failed = [
+                row
+                for row in _audit_events(root / "audit")
+                if row.get("event") == "network.apply_failed"
+            ]
+            self.assertEqual(len(failed), 1)
+            self.assertEqual(failed[0]["reason"], "The online window could not be closed.")
+
     def test_missing_netfilter_stops_install_and_writes_no_mode_file(self):
         from lib.network import apply_saved_rules
         from lib.progress import InstallLog, plain_why

@@ -336,10 +336,10 @@ wingman_require_unit() {
   local state="" attempt=0
   if ! systemctl enable --now "${unit}"; then
     wingman_unit_error "${unit}" "systemctl enable --now failed"
-  if journalctl -u "${unit}" -n 40 --no-pager 2>/dev/null | grep -q "Wingman needs the ipset and iptables packages"; then
-    echo "Wingman needs the ipset and iptables packages. Run: sudo apt install ipset iptables" >&2
-  fi
-  return 1
+    if journalctl -u "${unit}" -n 40 --no-pager 2>/dev/null | grep -q "Wingman needs the ipset and iptables packages"; then
+      echo "Wingman needs the ipset and iptables packages. Run: sudo apt install ipset iptables" >&2
+    fi
+    return 1
   fi
   while (( attempt < 8 )); do
     attempt=$((attempt + 1))

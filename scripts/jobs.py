@@ -297,6 +297,14 @@ def network_boot() -> int:
     root = _state_root()
     try:
         fail_closed_on_boot(root, boot_id=read_boot_id(), audit_root=root / "audit")
+    except FileNotFoundError:
+        print(NEED_NETFILTER, file=sys.stderr)
+        return 1
+    except NetworkError as exc:
+        append_event(root / "audit", "network.apply_failed", {"actor": "wingman", "reason": str(exc)})
+        print(str(exc), file=sys.stderr)
+        return 1
+    try:
         apply_saved_rules(root)
     except FileNotFoundError:
         print(NEED_NETFILTER, file=sys.stderr)
