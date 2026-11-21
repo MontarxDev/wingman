@@ -196,6 +196,22 @@ class NetworkSplitTests(unittest.TestCase):
         self.assertIn("egress:", ollama)
         self.assertIn("<<: *model-proxy", ollama)
         self.assertIn("HTTPS_PROXY: http://172.30.80.1:15080", text)
+        listen = [line for line in ollama.splitlines() if "OLLAMA_HOST:" in line][0].split(":", 1)[1].strip()
+        listen = listen.rsplit(":", 1)[0]
+        anchor = text.split("x-model-proxy:", 1)[1].split("x-lockdown:", 1)[0]
+
+        def names(block, key):
+            for line in block.splitlines():
+                stripped = line.strip()
+                if stripped.startswith(key + ":"):
+                    return [part.strip() for part in stripped.split(":", 1)[1].split(",") if part.strip()]
+            return None
+
+        for key in ("NO_PROXY", "no_proxy"):
+            listed = names(ollama, key)
+            if listed is None and "<<: *model-proxy" in ollama:
+                listed = names(anchor, key)
+            self.assertIn(listen, listed or [], key)
         self.assertIn("WINGMAN_OLLAMA_UPSTREAM: http://172.30.81.10:11434", proxy)
         self.assertNotIn("private", ollama.split("networks:", 1)[1].split("\n", 1)[0])
         self.assertIn("ollama_net", proxy)
@@ -480,6 +496,8 @@ class SignInReasonTests(unittest.TestCase):
             again = gate._signin(body, {"X-Wingman-Setup": "1"}, "127.0.0.1")
             self.assertEqual(again[0], 401, again[2])
             self.assertIn(BAD_CODE, again[2].decode())
+        source = (ROOT / "lib" / "chatgate.py").read_text()
+        self.assertNotIn("The installer sends X-Wingman-Setup", source)
 
 
 class SameStepSignInTests(unittest.TestCase):
@@ -611,14 +629,64 @@ class AddUserRollbackTests(unittest.TestCase):
             state = Path(tmp)
             original = cli.setup.STATE
             cli.setup.STATE = state
+            (state / "env").write_text("WEBUI_ADMIN_EMAIL=admin@example.edu\nWEBUI_ADMIN_PASSWORD=secret\n")
+
+            class Listed:
+                def __init__(self, *args, **kwargs):
+                    del args, kwargs
+
+                def signin(self):
+                    return {}
+
+                def request(self, method, path, payload=None, **kwargs):
+                    del method, path, payload, kwargs
+                    return [{"email": "ada@example.edu", "id": "user-1"}]
+
             try:
                 first = enroll_totp(state / "secrets", "ada@example.edu")
-                cli.cmd_reset_totp(type("A", (), {"email": "ada@example.edu"})())
+                with patch.object(cli, "WebUI", Listed):
+                    cli.cmd_reset_totp(type("A", (), {"email": "ada@example.edu"})())
                 second = (state / "secrets" / "totp" / "ada@example.edu").read_text().strip()
             finally:
                 cli.setup.STATE = original
         self.assertNotEqual(first, second)
         self.assertTrue(second)
+
+    def test_reset_totp_refuses_the_admin_and_a_missing_account(self):
+        from lib import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "env").write_text(
+                "WEBUI_ADMIN_EMAIL=admin@example.edu\nWEBUI_ADMIN_PASSWORD=secret\n"
+            )
+            original = cli.setup.STATE
+            cli.setup.STATE = state
+            try:
+                with self.assertRaises(SystemExit) as admin_refused:
+                    cli.cmd_reset_totp(type("A", (), {"email": "admin@example.edu"})())
+                self.assertFalse((state / "secrets" / "totp" / "admin@example.edu").exists())
+                self.assertNotEqual(getattr(admin_refused.exception, "code", 1), 0)
+
+                class Empty:
+                    def __init__(self, *args, **kwargs):
+                        del args, kwargs
+
+                    def signin(self):
+                        return {}
+
+                    def request(self, method, path, payload=None, **kwargs):
+                        del method, path, payload, kwargs
+                        return {"users": []}
+
+                with patch.object(cli, "WebUI", Empty):
+                    with self.assertRaises(SystemExit) as missing:
+                        cli.cmd_reset_totp(type("A", (), {"email": "nobody@example.edu"})())
+                self.assertFalse((state / "secrets" / "totp" / "nobody@example.edu").exists())
+                self.assertNotEqual(getattr(missing.exception, "code", 1), 0)
+                self.assertIn("nobody@example.edu", str(missing.exception))
+            finally:
+                cli.setup.STATE = original
 
     def test_a_rejected_existing_email_keeps_that_users_secret(self):
         from lib import cli
@@ -735,6 +803,19 @@ class GateRoleFileTests(unittest.TestCase):
             with patch.dict(os.environ, {**startup, "WINGMAN_GATE_ENV": str(missing)}, clear=False):
                 fallback = _gate_role_env()
             self.assertEqual(fallback.get("WINGMAN_ROLE_FAST"), "llama3.2:1b")
+            broken = root / "broken.env"
+            broken.write_bytes(b"\xff\xfe")
+            with patch.dict(os.environ, {**startup, "WINGMAN_GATE_ENV": str(broken)}, clear=False):
+                decoded = _gate_role_env()
+            self.assertEqual(decoded.get("WINGMAN_ROLE_FAST"), "llama3.2:1b")
+
+            def refuse(*args, **kwargs):
+                del args, kwargs
+                raise ValueError("unreadable")
+
+            with patch.dict(os.environ, startup, clear=False), patch("builtins.open", refuse):
+                valued = _gate_role_env()
+            self.assertEqual(valued.get("WINGMAN_ROLE_FAST"), "llama3.2:1b")
 
     def test_chat_admin_cache_expires_and_skips_failures(self):
         from datetime import datetime, timedelta, timezone
@@ -869,7 +950,8 @@ class OllamaNetUpgradeTests(unittest.TestCase):
         self.assertLess(stop_at, len(calls))
         self.assertIn(("compose", "pull"), calls)
         self.assertIn(("compose", "up", "-d"), calls)
-        self.assertLess(calls.index(("compose", "stop")), calls.index(("compose", "pull")))
+        self.assertLess(calls.index(("compose", "pull")), calls.index(("compose", "stop")))
+        self.assertLess(calls.index(("compose", "stop")), calls.index(("compose", "up", "-d")))
 
     def test_the_right_subnet_and_other_networks_stay(self):
         seen = []
@@ -888,3 +970,207 @@ class OllamaNetUpgradeTests(unittest.TestCase):
             [("docker", "network", "inspect", "localdesk_ollama_net")],
         )
         self.assertEqual([row for row in seen if row[:3] == ("docker", "network", "rm")], [])
+
+    def test_update_pulls_before_it_stops_and_a_failed_pull_leaves_the_stack(self):
+        import argparse
+
+        from lib import cli, setup
+
+        calls = []
+
+        def compose(*args):
+            calls.append(args)
+
+        def docker(argv, **kwargs):
+            del kwargs
+            payload = [{"IPAM": {"Config": [{"Subnet": "172.30.81.0/24"}]}}]
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "env").write_text("WINGMAN_ENGINE=ollama\n")
+            with (
+                patch("lib.supply.assert_versions_match_lock"),
+                patch("lib.supply.assert_minimums"),
+                patch("lib.supply.update_briefing", return_value=""),
+                patch("lib.supply.verify_live_digests"),
+                patch.object(cli, "cmd_backup"),
+                patch.object(setup, "_retire_laya"),
+                patch.object(cli, "_compose", side_effect=compose),
+                patch.object(setup, "STATE", state),
+                patch("lib.setup.subprocess.run", side_effect=docker),
+            ):
+                cli.cmd_update(argparse.Namespace(yes=True, check=False))
+        self.assertLess(calls.index(("pull",)), calls.index(("stop",)))
+        self.assertLess(calls.index(("stop",)), calls.index(("up", "-d")))
+
+        calls.clear()
+
+        def failing(*args):
+            calls.append(args)
+            if args[:1] == ("pull",):
+                raise subprocess.CalledProcessError(1, ["docker", "compose", "pull"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "env").write_text("WINGMAN_ENGINE=ollama\n")
+            with (
+                patch("lib.supply.assert_versions_match_lock"),
+                patch("lib.supply.assert_minimums"),
+                patch("lib.supply.update_briefing", return_value=""),
+                patch("lib.supply.verify_live_digests"),
+                patch.object(cli, "cmd_backup"),
+                patch.object(setup, "_retire_laya"),
+                patch.object(cli, "_compose", side_effect=failing),
+                patch.object(setup, "STATE", state),
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    cli.cmd_update(argparse.Namespace(yes=True, check=False))
+        self.assertEqual(calls, [("pull",)])
+
+    def test_a_failed_network_removal_exits_before_the_stack_starts(self):
+        import argparse
+
+        from lib import cli, setup
+
+        calls = []
+
+        def compose(*args):
+            calls.append(args)
+
+        def docker(argv, **kwargs):
+            del kwargs
+            if tuple(argv[:3]) == ("docker", "network", "rm"):
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="network has active endpoints")
+            payload = [{"IPAM": {"Config": [{"Subnet": "172.18.0.0/16"}]}}]
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "env").write_text("WINGMAN_ENGINE=ollama\n")
+            with (
+                patch("lib.supply.assert_versions_match_lock"),
+                patch("lib.supply.assert_minimums"),
+                patch("lib.supply.update_briefing", return_value=""),
+                patch("lib.supply.verify_live_digests"),
+                patch.object(cli, "cmd_backup"),
+                patch.object(setup, "_retire_laya"),
+                patch.object(cli, "_compose", side_effect=compose),
+                patch.object(setup, "STATE", state),
+                patch("lib.setup.subprocess.run", side_effect=docker),
+            ):
+                with self.assertRaises(SystemExit) as caught:
+                    cli.cmd_update(argparse.Namespace(yes=True, check=False))
+        self.assertNotEqual(getattr(caught.exception, "code", 1), 0)
+        self.assertIn("localdesk_ollama_net", str(caught.exception))
+        self.assertNotIn(("up", "-d"), calls)
+
+
+class ReplayWindowTests(unittest.TestCase):
+    def _gate(self, root, moment):
+        from datetime import datetime, timezone
+
+        from lib.chatgate import Gate
+
+        (root / "secrets").mkdir(exist_ok=True)
+        (root / "access.yaml").write_text("groups: [staff]\n")
+        (root / "retrieval-catalog.json").write_text("{}\n")
+        (root / "membership.json").write_text("{}\n")
+        return Gate(
+            upstream="http://127.0.0.1:9",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "retrieval-catalog.json",
+            membership_path=root / "membership.json",
+            secrets_dir=root / "secrets",
+            admin_email="admin@example.edu",
+            clock=lambda: moment,
+        )
+
+    def test_other_sign_ins_in_the_same_step_do_not_allow_a_replay(self):
+        from datetime import datetime, timezone
+
+        from lib.chatgate import BAD_CODE
+        from lib.retrieval import enroll_totp
+        from lib.security.controls import totp_code
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            moment = datetime(2026, 11, 21, 12, 0, tzinfo=timezone.utc)
+            gate = self._gate(root, moment)
+            gate._proxy = lambda *args, **kwargs: (200, [], b'{"token":"ok","role":"user"}')
+            secret = enroll_totp(root / "secrets", "ada@example.edu")
+            code = totp_code(secret, int(moment.timestamp()))
+            body = json.dumps({"email": "ada@example.edu", "password": "secret", "totp": code}).encode()
+            first = gate._signin(body, {}, "10.1.0.1")
+            self.assertEqual(first[0], 200, first[2])
+            for number in range(320):
+                address = f"person{number}@example.edu"
+                other = enroll_totp(root / "secrets", address)
+                other_code = totp_code(other, int(moment.timestamp()))
+                payload = json.dumps({"email": address, "password": "secret", "totp": other_code}).encode()
+                client = f"10.{number // 65536}.{(number // 256) % 256}.{number % 256}"
+                signed = gate._signin(payload, {}, client)
+                self.assertEqual(signed[0], 200, signed[2])
+            again = gate._signin(body, {}, "10.9.9.9")
+            self.assertEqual(again[0], 401, again[2])
+            self.assertIn(BAD_CODE, again[2].decode())
+
+    def test_the_replay_check_and_mark_are_one_step(self):
+        import threading
+        import time
+        from datetime import datetime, timezone
+
+        from lib.retrieval import enroll_totp
+        from lib.security.controls import totp_code
+
+        class SlowSet(set):
+            def __init__(self):
+                super().__init__()
+                self.depth = 0
+                self.peak = 0
+                self.guard = threading.Lock()
+
+            def __contains__(self, item):
+                with self.guard:
+                    self.depth += 1
+                    self.peak = max(self.peak, self.depth)
+                time.sleep(0.05)
+                try:
+                    return super().__contains__(item)
+                finally:
+                    with self.guard:
+                        self.depth -= 1
+
+            def add(self, item):
+                with self.guard:
+                    self.depth += 1
+                    self.peak = max(self.peak, self.depth)
+                time.sleep(0.05)
+                try:
+                    super().add(item)
+                finally:
+                    with self.guard:
+                        self.depth -= 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            moment = datetime(2026, 11, 21, 12, 0, tzinfo=timezone.utc)
+            gate = self._gate(root, moment)
+            watched = SlowSet()
+            gate._used_totp = watched
+            secret = enroll_totp(root / "secrets", "ada@example.edu")
+            code = totp_code(secret, int(moment.timestamp()))
+            results = []
+            start = threading.Barrier(2)
+
+            def attempt():
+                start.wait()
+                results.append(gate._code_ok(secret, "ada@example.edu", code))
+
+            threads = [threading.Thread(target=attempt) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(sorted(results), [False, True])
+        self.assertEqual(watched.peak, 1)

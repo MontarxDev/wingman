@@ -11,6 +11,7 @@ from lib.compat import env_get
 
 import json
 import os
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
@@ -176,6 +177,16 @@ def _websocket_path(path: str) -> bool:
     return decoded.startswith("/ws/socket.io")
 
 
+def _totp_mark_step(mark: str) -> int | None:
+    _email, sep, raw = mark.rpartition(":")
+    if not sep:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
 def _lock_key(email: str, client: str) -> str:
     return f"{email.strip().lower()}|{client.strip() or 'unknown'}"
 
@@ -186,14 +197,14 @@ def _gate_file_env() -> dict | None:
     try:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
-    except OSError:
+        found = {}
+        for line in text.splitlines():
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            found[key.strip()] = value.strip().strip('"').strip("'")
+    except (OSError, UnicodeDecodeError, ValueError):
         return None
-    found = {}
-    for line in text.splitlines():
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        found[key.strip()] = value.strip().strip('"').strip("'")
     return found
 
 
@@ -339,6 +350,7 @@ class Gate:
         self.upstream_attempts = 0
         self.signin_rates = RateWindow(limit=10, window_seconds=900)
         self._used_totp: set[str] = set()
+        self._totp_lock = threading.Lock()
         self._chat_roles: dict[str, tuple[str, float]] = {}
         self.book = SessionBook(self.sessions_path)
         self.sessions: dict[str, str] = {}
@@ -881,7 +893,8 @@ class Gate:
         # is retried. Those attempts must not lock the break-glass admin.
         # A lock on the email alone lets anyone who can guess the address
         # freeze that person out. Count this address together with the email.
-        # The installer sends X-Wingman-Setup from localhost and is not counted.
+        # A setup request from this host may send X-Wingman-Setup. That request
+        # is not counted toward the sign-in lock. The authenticator code stays single use.
         setup_retry = _setup_retry(headers, client)
         lock = _lock_key(email, client)
         if client and not setup_retry and not self.signin_rates.allow(client, self.clock()):
@@ -952,18 +965,20 @@ class Gate:
         import hmac
 
         moment = int(self.clock().timestamp())
-        for offset in (0, -30, 30):
-            if not hmac.compare_digest(code, totp_code(secret, moment + offset)):
-                continue
-            step = (moment + offset) // 30
-            mark = f"{email.strip().lower()}:{step}"
-            if mark in self._used_totp:
-                return False
-            self._used_totp.add(mark)
-            if len(self._used_totp) > 256:
-                self._used_totp = set(list(self._used_totp)[-128:])
-            return True
-        return False
+        current = moment // 30
+        with self._totp_lock:
+            for offset in (0, -30, 30):
+                if not hmac.compare_digest(code, totp_code(secret, moment + offset)):
+                    continue
+                step = (moment + offset) // 30
+                mark = f"{email.strip().lower()}:{step}"
+                if mark in self._used_totp:
+                    return False
+                self._used_totp.add(mark)
+                window = {current - 1, current, current + 1}
+                self._used_totp = {item for item in self._used_totp if _totp_mark_step(item) in window}
+                return True
+            return False
 
     def _cookie_flags(self, headers: dict) -> str:
         proto = self._header(headers, "x-forwarded-proto").split(",")[0].strip().lower()

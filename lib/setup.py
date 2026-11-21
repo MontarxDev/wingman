@@ -1591,7 +1591,8 @@ def refresh_ollama_network(log=log_print, runner=None) -> bool:
 
     Call this after the stack is stopped. Compose recreates the network on the
     next start. A missing network and the pinned subnet are left alone. No
-    other network is removed.
+    other network is removed. A failed removal stops the update before the
+    stack is started again.
     """
     name = f"{compose_project_name()}_ollama_net"
 
@@ -1633,8 +1634,10 @@ def refresh_ollama_network(log=log_print, runner=None) -> bool:
     if _command_ok(removed):
         log(f"Removed {name} so it can be recreated on {OLLAMA_NET_SUBNET}.")
         return True
-    log(f"{name} is on {subnet or 'an unknown subnet'} and could not be removed.")
-    return False
+    raise SystemExit(
+        f"Could not remove {name}. It is still on {subnet or 'an unknown subnet'}. "
+        "The update stopped before starting the stack."
+    )
 
 
 def _command_ok(result) -> bool:

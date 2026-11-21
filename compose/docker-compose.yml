@@ -53,8 +53,8 @@ x-model-proxy: &model-proxy
   HTTPS_PROXY: http://172.30.80.1:15080
   http_proxy: http://172.30.80.1:15080
   https_proxy: http://172.30.80.1:15080
-  NO_PROXY: 0.0.0.0,localhost,127.0.0.1,::1,ollama,db,ollama-proxy,vllm,open-webui,chat-gate,webui-guard,docling,caddy,admin,ingest,ms365
-  no_proxy: 0.0.0.0,localhost,127.0.0.1,::1,ollama,db,ollama-proxy,vllm,open-webui,chat-gate,webui-guard,docling,caddy,admin,ingest,ms365
+  NO_PROXY: 0.0.0.0,localhost,127.0.0.1,::1,ollama,db,ollama-proxy,vllm,open-webui,chat-gate,webui-guard,docling,caddy,admin,ingest,ms365,172.30.81.10
+  no_proxy: 0.0.0.0,localhost,127.0.0.1,::1,ollama,db,ollama-proxy,vllm,open-webui,chat-gate,webui-guard,docling,caddy,admin,ingest,ms365,172.30.81.10
 
 x-lockdown: &lockdown
   security_opt:

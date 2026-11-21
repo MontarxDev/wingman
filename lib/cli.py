@@ -325,9 +325,9 @@ def cmd_update(args) -> None:
     from lib.env_scope import ensure_service_env_dir
 
     ensure_service_env_dir(setup.STATE / "env")
+    _compose("pull")
     _compose("stop")
     setup.refresh_ollama_network(print)
-    _compose("pull")
     _compose("up", "-d")
     print("Updated to the pinned versions in VERSIONS. Containers were not floated to latest.")
 
@@ -487,6 +487,21 @@ def cmd_reset_totp(args) -> None:
     email = str(args.email or "").strip()
     if "@" not in email:
         raise SystemExit("Give the person's email address.")
+    env = parse_env((setup.STATE / "env").read_text())
+    admin = str(env.get("WEBUI_ADMIN_EMAIL") or "").strip().lower()
+    if admin and email.lower() == admin:
+        raise SystemExit(f"{email} is the break-glass admin. This command does not reset that authenticator.")
+    from lib.webui import WebUIError, _user_rows
+
+    client = WebUI("http://127.0.0.1", env.get("WEBUI_ADMIN_EMAIL", ""), env.get("WEBUI_ADMIN_PASSWORD", ""))
+    client.signin()
+    try:
+        payload = client.request("GET", "/api/v1/users/all")
+    except WebUIError:
+        payload = client.request("GET", "/api/v1/users/")
+    known = any(str(row.get("email") or "").strip().lower() == email.lower() for row in _user_rows(payload))
+    if not known:
+        raise SystemExit(f"No chat account is named {email}. The authenticator was not changed.")
     from lib.retrieval import enroll_totp
 
     secret = enroll_totp(setup.STATE / "secrets", email)
