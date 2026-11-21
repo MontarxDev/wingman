@@ -105,6 +105,10 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
     "llama3.2:3b": (
         ("ollama-model", "dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff"),
     ),
+    "llama3.2:1b": (
+        # library tag llama3.2:1b, registry.ollama.ai, 2026-11-21. The tag is Q8_0.
+        ("ollama-model", "74701a8c35f6c8d9a4b91f3f3497643001d63e0c7a84e085bed452548fa88d45"),
+    ),
     "deepseek-r1:7b": (
         ("ollama-model", "96c415656d377afbff962f6cdb2394ab092ccbcbaab4b82525bc4ca800fe8a49"),
     ),
@@ -228,6 +232,7 @@ MODEL_META: dict[str, dict] = {
         "licence": "Apache-2.0",
         "roles": ("main", "fast"),
         "min_memory_gb": 1.32,
+        "ollama_quant": "Q8_0",
     },
     "granite3.3:2b": {
         "maker": "IBM",
@@ -270,6 +275,14 @@ MODEL_META: dict[str, dict] = {
         "licence": "Llama 3.2 Community License",
         "roles": ("fast", "main"),
         "min_memory_gb": 1.88,
+    },
+    "llama3.2:1b": {
+        "maker": "Meta",
+        "hq_country": "US",
+        "licence": "Llama 3.2 Community License",
+        "roles": ("main", "fast"),
+        "min_memory_gb": 1.23,
+        "ollama_quant": "Q8_0",
     },
     "deepseek-r1:7b": {
         "maker": "DeepSeek",

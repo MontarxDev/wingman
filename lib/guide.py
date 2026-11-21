@@ -2034,6 +2034,20 @@ MODEL_OPTIONS: tuple[Option, ...] = (
         ),
     ),
     _opt(
+        "llama3.2:1b",
+        "Llama 3.2 1B",
+        (
+            "A Meta model small enough for a 2-core CPU.",
+            "The maker is a US company.",
+            "Lighter than the 3B Llama build.",
+        ),
+        (
+            "The Llama community license is not Apache-2.0.",
+            "Writing quality is below the 3B and 8B builds.",
+            "The library tag is the Q8_0 weights, not a 4-bit file.",
+        ),
+    ),
+    _opt(
         "llama3.2:3b",
         "Llama 3.2 3B",
         (

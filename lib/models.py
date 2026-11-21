@@ -151,6 +151,7 @@ class Candidate:
     revision: str = ""
     non_commercial: bool = False
     license_note: str = ""
+    ollama_quant: str = "Q4_K_M"
 
 
 def _chat(
@@ -419,6 +420,17 @@ CATALOG: tuple[Candidate, ...] = (
         128,
         ollama_gb=1.88,
         quality=3,
+    ),
+    # Library tag llama3.2:1b is Q8_0, confirmed on registry.ollama.ai.
+    _chat(
+        "llama3.2:1b",
+        "llama3.2",
+        1.2,
+        16,
+        8,
+        64,
+        ollama_gb=1.23,
+        quality=2,
     ),
     _chat(
         "deepseek-r1:7b",
@@ -1188,7 +1200,12 @@ def _why(candidate: Candidate, engine: str, users: int, total: float, vision: bo
         bits.append("instruction following for reports and markdown")
     if candidate.vision:
         bits.append("vision for scanned pages")
-    runtime = "Ollama GGUF 4-bit" if engine == "ollama" else f"vLLM {candidate.vllm_quant.upper()} 4-bit"
+    if engine == "ollama" and (candidate.ollama_quant or "Q4_K_M") == "Q8_0":
+        runtime = "Ollama GGUF Q8_0"
+    elif engine == "ollama":
+        runtime = "Ollama GGUF 4-bit"
+    else:
+        runtime = f"vLLM {candidate.vllm_quant.upper()} 4-bit"
     if engine == "both":
         runtime = "Ollama and vLLM"
     extra = ""
@@ -1390,39 +1407,35 @@ def tensor_split(tensor_parallel: int, gpu_count: int) -> int:
     return max(1, width)
 
 
-def _best_us_main(catalog, cap: float) -> Candidate | None:
-    """Largest US chat model that stays under a CPU parameter cap."""
-    best = None
-    for item in catalog:
-        if not us_company(item) or "main" not in item.roles or not item.tools or not item.instruct:
-            continue
-        if item.context < MIN_CONTEXT or not item.ollama_tag or item.params_b > cap + 1e-9:
-            continue
-        if best is None or item.params_b > best.params_b:
-            best = item
-    return best
+def _fit_small_cpu_roles(roles: dict, hardware: Hardware, catalog, *, allow_unfit: bool, planned_id: str) -> dict:
+    """On a 2-core CPU, resize main and fast so they fit the speed gate.
 
-
-def _fit_small_us_cpu_roles(roles: dict, hardware: Hardware, catalog) -> dict:
-    """On a 2-core US-only CPU, keep main and fast inside the speed gate."""
-    cap = _cpu_param_cap(hardware.cpu_cores)
-    small = _best_us_main(catalog, cap)
+    An explicit non-US id is left alone so the env builder can refuse it.
+    Embed, rerank, vision, guard, and speech are not resized.
+    """
     updated = {str(key): str(value) for key, value in roles.items()}
-    for role, model_id in list(updated.items()):
-        item = find_candidate(model_id, catalog)
-        if item is not None and us_company(item):
-            continue
-        fallback = find_candidate(FINANCE_ROLES.get(role, ""), catalog)
-        if fallback is not None and us_company(fallback):
-            updated[role] = fallback.id
-        elif small is not None:
-            updated[role] = small.id
+    if allow_unfit or hardware.pool or int(hardware.cpu_cores) > 2:
+        return updated
+    cap = _cpu_param_cap(hardware.cpu_cores)
+    planned = find_candidate(planned_id, catalog)
+    if planned is None or planned.params_b > cap + 1e-9:
+        return updated
     for role in ("main", "fast"):
         item = find_candidate(updated.get(role, ""), catalog)
-        too_big = item is None or item.params_b > cap + 1e-9
-        wrong_role = role == "main" and (item is None or "main" not in item.roles)
-        if (too_big or wrong_role) and small is not None:
-            updated[role] = small.id
+        if item is None:
+            continue
+        too_big = item.params_b > cap + 1e-9
+        not_main_role = "main" not in item.roles
+        if not (too_big or not_main_role):
+            continue
+        if not us_company(item):
+            if us_company(planned):
+                continue
+            updated[role] = planned.id
+            continue
+        if not us_company(planned):
+            continue
+        updated[role] = planned.id
     return updated
 
 
@@ -1456,6 +1469,10 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
         chosen = next((row for row in report["choices"] if row["id"] == requested or row["ollama_tag"] == requested), None)
         if chosen is None:
             found = find_candidate(requested, catalog)
+            if us_only and found is not None and not us_company(found):
+                raise ValueError(
+                    f"{requested} is from a maker outside the United States, and US-only is on. Pick a US-maker model."
+                )
             if found is not None and not found.tools:
                 raise ValueError(f"{requested} cannot be installed: it does not support tool calling.")
             if found is not None and found.context < MIN_CONTEXT:
@@ -1476,25 +1493,25 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
                     f"{requested} is not in the capability catalog, so tool calling cannot be confirmed. "
                     f"Run: sudo wingman models install {requested}"
                 )
-            foreign = us_only and found is not None and not us_company(found)
             speed_bound = (
                 not hardware.pool
                 and hardware.cpu_cores <= 2
                 and any("too slow" in reason for reason in reasons)
             )
-            if (foreign or speed_bound) and report.get("recommended"):
-                chosen = report["recommended"]
+            recommended = report.get("recommended")
+            rec_item = find_candidate(recommended["id"], catalog) if recommended else None
+            us_to_foreign = found is not None and us_company(found) and (rec_item is None or not us_company(rec_item))
+            if speed_bound and not allow_unfit and recommended and not us_to_foreign:
+                chosen = recommended
                 warning = (
                     f"{requested} does not fit this CPU. "
                     + " ".join(dict.fromkeys(reasons))
                     + f" Using {chosen['id']}."
                 ).strip()
+            elif speed_bound and not allow_unfit and us_to_foreign:
+                raise ValueError(f"{requested} does not fit. " + "; ".join(dict.fromkeys(reasons)))
             elif reasons and not allow_unfit:
                 raise ValueError(f"{requested} does not fit. " + "; ".join(dict.fromkeys(reasons)))
-            elif foreign and not allow_unfit:
-                raise ValueError(
-                    f"{requested} is not a US-maker model. Pick a smaller model, or allow more cores."
-                )
             elif found is None:
                 warning = (
                     f"{requested} is not in the capability catalog. "
@@ -1572,12 +1589,14 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
     if answers.get("role_map"):
         roles.update({str(key): str(value) for key, value in answers["role_map"].items() if value})
     roles.setdefault("task", "qwen2.5:0.5b")
-    if us_only and not hardware.pool and hardware.cpu_cores <= 2:
-        roles = _fit_small_us_cpu_roles(roles, hardware, catalog)
-        if roles.get("main"):
-            plan["model"] = roles["main"]
-            plan["default_model"] = roles["main"]
-            plan["ollama_model"] = roles["main"]
+    if not hardware.pool and hardware.cpu_cores <= 2:
+        roles = _fit_small_cpu_roles(
+            roles,
+            hardware,
+            catalog,
+            allow_unfit=allow_unfit,
+            planned_id=str(chosen.get("id") or friendly),
+        )
     residents = [("main", float(chosen.get("weight_gb") or resident_memory(str(plan["model"]))))]
     for role in ("embed", "rerank", "task"):
         chosen_id = embed if role == "embed" else reranker if role == "rerank" else roles["task"]
