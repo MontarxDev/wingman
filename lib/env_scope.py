@@ -61,12 +61,23 @@ _CHAT_GATE_KEYS = (
 )
 
 
+_PROXY_ROLES = ("MAIN", "FAST", "TASK", "EMBED", "RERANK", "VISION", "GUARD", "CODE", "SPEECH", "HELP")
+
+
 def scoped_env(env: dict, service: str) -> dict:
     if service == "chat-gate":
         return {key: env[key] for key in _CHAT_GATE_KEYS if key in env}
     if service == "ingest":
         keys = ("WEBUI_ADMIN_EMAIL", "WINGMAN_PUBLIC_GROUPS", "WINGMAN_INGEST_INTERVAL")
         return {key: env[key] for key in keys if key in env}
+    if service == "ollama-proxy":
+        kept = {}
+        for role in _PROXY_ROLES:
+            for prefix in ("WINGMAN_ALIAS_", "WINGMAN_ROLE_"):
+                key = prefix + role
+                if key in env:
+                    kept[key] = env[key]
+        return kept
     if service == "open-webui":
         kept = {}
         for key, value in env.items():
@@ -80,7 +91,7 @@ def scoped_env(env: dict, service: str) -> dict:
 
 def write_service_envs(env: dict, directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    for service in ("open-webui", "chat-gate", "ingest"):
+    for service in ("open-webui", "chat-gate", "ingest", "ollama-proxy"):
         lines = [f"{key}={value}" for key, value in scoped_env(env, service).items()]
         path = directory / service
         path.write_text("\n".join(lines) + ("\n" if lines else ""))

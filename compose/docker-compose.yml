@@ -186,6 +186,7 @@ services:
     image: ${PYTHON_IMAGE}
     restart: unless-stopped
     env_file:
+      - ${WINGMAN_STATE_DIR}/env.d/ollama-proxy
       - ./telemetry.env
     environment:
       PYTHONDONTWRITEBYTECODE: "1"

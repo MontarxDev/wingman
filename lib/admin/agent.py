@@ -1800,9 +1800,20 @@ class AdminAgent:
         path.write_text(json.dumps(saved, indent=2) + "\n")
         os.chmod(path, 0o600)
         self._write_alias_preset(alias_for(role), updated[role])
-        result = {"role": role, "model": updated[role], "alias": alias_for(role)}
+        self._refresh_runtime_env()
+        result = {
+            "role": role,
+            "model": updated[role],
+            "alias": alias_for(role),
+            "aliases": self._sync_aliases(),
+        }
         if role == "main":
             result.update(self._swap_main_model(updated[role], env))
+        else:
+            recreate = self._compose_argv("up", "-d", "--force-recreate", "--no-deps", "ollama-proxy")
+            result["commands"] = [recreate]
+            if self.execute:
+                self._checked(recreate)
         return result
 
     def _write_alias_preset(self, alias: str, base_model: str) -> None:
@@ -1848,7 +1859,9 @@ class AdminAgent:
             )
         except SwapError as exc:
             raise AgentError(str(exc)) from exc
-        restart = self._compose_argv("up", "-d", "--force-recreate", "--no-deps", "open-webui")
+        from lib.models import containers_for_role_change
+
+        restart = self._compose_argv("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change("main"))
         commands.append(restart)
         if self.execute and status.get("phase") == "steady":
             self._checked(restart)
@@ -1879,6 +1892,13 @@ class AdminAgent:
             role_changes["WINGMAN_ENGINE"] = engine
         self._update_env(role_changes)
         self._write_alias_preset(alias_for("main"), name)
+        self._refresh_runtime_env()
+        aliases = self._sync_aliases()
+        from lib.models import containers_for_role_change
+
+        recreate = self._compose_argv("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change("main"))
+        if self.execute and status["phase"] == "steady":
+            self._checked(recreate)
         path = self.state / "answers.json"
         try:
             saved = json.loads(path.read_text() or "{}") if path.is_file() else {}
@@ -1889,7 +1909,7 @@ class AdminAgent:
         saved = save_role_assignment(saved, "main", name, us_only=parse_flag(self._env().get("WINGMAN_US_ONLY")))
         path.write_text(json.dumps(saved, indent=2) + "\n")
         os.chmod(path, 0o600)
-        return {"model": name, "engine": engine, "swap": status}
+        return {"model": name, "engine": engine, "swap": status, "aliases": aliases, "commands": [recreate]}
 
     def _swap_status(self) -> dict:
         from lib.engine_swap import SwapBoard
@@ -2659,6 +2679,34 @@ class AdminAgent:
             key, value = line.split("=", 1)
             found[key] = value.strip().strip('"')
         return found
+
+    def _refresh_runtime_env(self) -> None:
+        from lib.env_scope import write_service_envs
+
+        write_service_envs(self._env(), self.state / "env.d")
+
+    def _sync_aliases(self) -> list:
+        """Push wingman-* presets when a chat client is available.
+
+        Install and `wingman models set` call the same helper with a live client.
+        The admin agent uses one when it is executing, or when a test installed a fake.
+        """
+        from lib.models import ROLES, alias_for, group_ids_for_models, sync_role_aliases
+
+        client = getattr(self, "webui", None)
+        if client is None and self.execute:
+            from lib.webui import WebUI
+
+            env = self._env()
+            client = WebUI("http://127.0.0.1", env.get("WEBUI_ADMIN_EMAIL", ""), env.get("WEBUI_ADMIN_PASSWORD", ""))
+        if client is None:
+            return []
+        env = self._env()
+        role_map = {role: env.get(f"WINGMAN_ROLE_{role.upper()}", "") for role in ROLES}
+        engine = str(env.get("WINGMAN_ENGINE") or "ollama").lower()
+        served = env.get("VLLM_SERVED_NAME") or alias_for("main") if engine in {"vllm", "both"} else ""
+        group_ids = list(getattr(self, "model_group_ids", None) or []) or group_ids_for_models(client, env)
+        return sync_role_aliases(client, role_map, group_ids, served_by_engine=served)
 
     def _update_env(self, updates: dict) -> None:
         from lib.render_env import quote_env

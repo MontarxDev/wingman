@@ -588,6 +588,95 @@ def repoint_preset(preset: dict, base_model: str) -> dict:
     return updated
 
 
+def containers_for_role_change(role: str) -> tuple[str, ...]:
+    """Containers that read the alias. The proxy always does. Chat reads the main alias."""
+    if role == "main":
+        return ("open-webui", "ollama-proxy")
+    return ("ollama-proxy",)
+
+
+def _preset_base(model_id: str) -> str:
+    """Skip a weight file that is not a chat model Open WebUI can point at."""
+    item = find_candidate(model_id)
+    if item is None:
+        return model_id
+    if item.ollama_tag or item.vllm_repo:
+        return model_id
+    return ""
+
+
+def group_ids_for_models(client, env: dict) -> list[str]:
+    """Directory group ids that should be allowed to use the role presets."""
+    raw = (env or {}).get("WINGMAN_MODEL_GROUPS") or (env or {}).get("WINGMAN_GROUPS") or ""
+    names = [part.strip() for part in str(raw).split(",") if part.strip()]
+    if not names:
+        return []
+    try:
+        payload = client.request("GET", "/api/v1/groups/")
+    except Exception as exc:
+        if getattr(exc, "status", None) in (404, 400):
+            return []
+        raise
+    rows = payload if isinstance(payload, list) else []
+    if isinstance(payload, dict):
+        for key in ("items", "groups", "data"):
+            if isinstance(payload.get(key), list):
+                rows = payload[key]
+                break
+    by_name = {str(row.get("name") or ""): str(row.get("id") or "") for row in rows if isinstance(row, dict)}
+    return [by_name[name] for name in names if by_name.get(name)]
+
+
+def sync_role_aliases(client, role_map: dict, group_ids: list[str] | None = None, *, served_by_engine: str = "") -> list[dict]:
+    """Create or update Open WebUI presets named wingman-<role>.
+
+    `client.request(method, path, payload)` is the chat API. A missing preset is
+    created. An existing preset is updated in place, so chats keep the id.
+    `served_by_engine` is an id vLLM already publishes (wingman-main). That id
+    is not created again.
+    """
+    from lib.access import grants_for_groups
+
+    grants = grants_for_groups([str(item) for item in (group_ids or []) if str(item).strip()])
+    served = (served_by_engine or "").strip()
+    actions: list[dict] = []
+    for role in ROLES:
+        base = _preset_base(str((role_map or {}).get(role) or "").strip())
+        if not base:
+            continue
+        alias = alias_for(role)
+        if alias == served:
+            continue
+        body = alias_preset(alias, base)
+        body["params"] = {}
+        body["is_active"] = True
+        existing = _lookup_alias(client, alias)
+        if grants:
+            body["access_grants"] = grants
+        elif isinstance(existing, dict) and existing.get("access_grants"):
+            body["access_grants"] = existing["access_grants"]
+        if existing:
+            client.request("POST", "/api/v1/models/model/update", body)
+            action = "update"
+        else:
+            client.request("POST", "/api/v1/models/create", body)
+            action = "create"
+        actions.append({"action": action, "id": alias, "base_model_id": base})
+    return actions
+
+
+def _lookup_alias(client, alias: str):
+    try:
+        found = client.request("GET", f"/api/v1/models/model?id={alias}")
+    except Exception as exc:
+        if getattr(exc, "status", None) in (404, 400):
+            return None
+        raise
+    if not isinstance(found, dict) or not found.get("id"):
+        return None
+    return found
+
+
 def save_role_assignment(answers: dict, role: str, model_id: str, *, us_only: bool) -> dict:
     """Write a role into answers so the next install applies the same choice."""
     saved = dict(answers or {})
@@ -767,19 +856,19 @@ def snapshot_revision(candidate: Candidate, environ: dict | None = None) -> str:
 def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = None) -> str:
     """Download one Hugging Face snapshot and refuse it when a pin does not match.
 
-    `fetch(candidate, folder, revision)` writes the files. A mismatch deletes the folder.
+    `fetch(candidate, folder, revision)` writes the files. A failure removes the
+    folder only when this call created it, so a good snapshot already on disk stays.
     """
     folder = Path(dest)
+    created = not folder.exists()
     revision = snapshot_revision(candidate, environ)
     folder.mkdir(parents=True, exist_ok=True)
     try:
         fetch(candidate, folder, revision)
         verify_vllm_directory(candidate, folder)
-    except DigestError:
-        shutil.rmtree(folder, ignore_errors=True)
-        raise
     except Exception:
-        shutil.rmtree(folder, ignore_errors=True)
+        if created:
+            shutil.rmtree(folder, ignore_errors=True)
         raise
     return revision
 
@@ -1368,9 +1457,17 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
         ollama_id = plan["ollama_model"] or plan["model"]
         if ollama_id:
             residents.append(("ollama-main", resident_memory(str(ollama_id))))
-    # One card, not the sum. Two 24 GB GPUs share a model; the slice is 24 GB.
+    # One card, not the sum. A main model split across N cards counts weight/N on each card.
+    # The ranker already allowed the whole file against the summed cards (43.2 GB on 2x24).
+    cards = len(hardware.pool) if hardware.pool else 1
+    counted: list[tuple[str, float]] = []
+    for role, size in residents:
+        share = float(size)
+        if role == "main" and cards > 1:
+            share = share / cards
+        counted.append((role, share))
     total = min(gpu.vram_gb for gpu in hardware.pool) if hardware.pool else hardware.ram_gb
-    budget = memory_budget(total, residents)
+    budget = memory_budget(total, counted)
     if not budget["fits"] and not allow_unfit:
         raise ValueError(
             f"The resident models need {budget['used_gb']} GB and this computer allows "
@@ -1799,8 +1896,8 @@ def engine_status_lines(env: dict) -> list[str]:
 
 CURATED = {
     "small-laptop": ("qwen2.5:0.5b", "qwen2.5:1.5b"),
-    "cpu": ("qwen2.5:3b", "qwen2.5:7b"),
-    "amd": ("qwen2.5:3b", "qwen2.5:7b"),
+    "cpu": ("llama3.2:3b", "qwen2.5:7b"),
+    "amd": ("llama3.2:3b", "qwen2.5:7b"),
     "nvidia-small": ("qwen2.5:7b", "qwen2.5:14b"),
     "nvidia": ("qwen2.5:14b", "qwen2.5:32b"),
 }
@@ -1861,7 +1958,16 @@ def suggest_defaults(hardware: Hardware, profile: dict | None = None) -> dict:
     engine = "vllm" if tier == "nvidia" else "ollama"
     report = rank(hardware, users=1 if tier == "small-laptop" else 4, engine=engine)
     recommended = report.get("recommended") or {}
-    model = recommended.get("id") or CURATED.get(tier, CURATED["cpu"])[0]
+    model = recommended.get("id") or ""
+    picked = find_candidate(model) if model else None
+    if picked is None or picked.non_commercial:
+        model = ""
+        for model_id in CURATED.get(tier, CURATED["cpu"]):
+            item = find_candidate(model_id)
+            if item is not None and not item.non_commercial:
+                model = model_id
+                break
+        model = model or "qwen2.5:1.5b"
     if report.get("engine") in {"ollama", "vllm", "both"}:
         engine = report["engine"]
     if tier in {"cpu", "amd", "small-laptop"}:

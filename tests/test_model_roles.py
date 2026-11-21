@@ -141,6 +141,14 @@ class AliasTests(unittest.TestCase):
             self.assertEqual(again["WINGMAN_ROLE_MAIN"], "llama3.1:8b")
             self.assertEqual(again["DEFAULT_MODELS"], "wingman-main")
             self.assertEqual(again["WINGMAN_ALIAS_MAIN"], "wingman-main")
+            restart = " ".join(" ".join(command) for command in result["commands"])
+            self.assertIn("open-webui", restart)
+            self.assertIn("ollama-proxy", restart)
+            self.assertIn("--force-recreate", restart)
+            proxy_env = (state / "env.d" / "ollama-proxy").read_text()
+            self.assertIn("WINGMAN_ALIAS_MAIN=wingman-main", proxy_env)
+            self.assertIn("WINGMAN_ROLE_MAIN=llama3.1:8b", proxy_env)
+            self.assertNotIn("WINGMAN_ROLE_MAIN=qwen2.5:7b", proxy_env)
 
 
 class DigestTests(unittest.TestCase):
@@ -300,6 +308,58 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(answers["role_map"]["main"], FINANCE_ROLES["main"])
         self.assertEqual(answers["role_map"]["vision"], "llama3.2-vision:11b")
         self.assertEqual(answers["model"], "llama3.1:8b")
+        versions = load_versions(ROOT / "VERSIONS")
+        for flag in (True, "true"):
+            schools = normalize(
+                {
+                    "preset": "schools",
+                    "us_only": flag,
+                    "admin_email": "a@example.edu",
+                    "groups": ["staff"],
+                }
+            )
+            self.assertIs(schools["us_only"], True)
+            for model_id in schools["role_map"].values():
+                self.assertTrue(us_company(find_candidate(model_id)), model_id)
+            built = build_env(schools, versions, {})
+            self.assertEqual(built["WINGMAN_US_ONLY"], "1")
+        kept = normalize(
+            {
+                "preset": "schools",
+                "admin_email": "a@example.edu",
+                "groups": ["staff"],
+                "role_map": {"task": "gemma2:2b", "code": "granite-code:3b"},
+            }
+        )
+        self.assertEqual(kept["role_map"]["task"], "gemma2:2b")
+        self.assertEqual(kept["role_map"]["code"], "granite-code:3b")
+        self.assertEqual(kept["role_map"]["main"], OPEN_ROLES["main"])
+        self.assertIs(kept["us_only"], False)
+        granite = normalize(
+            {
+                "preset": "finance",
+                "admin_email": "cfo@example.edu",
+                "groups": ["staff"],
+                "model": "granite3.3:8b",
+            }
+        )
+        self.assertEqual(granite["model"], "granite3.3:8b")
+        self.assertEqual(granite["role_map"]["main"], "granite3.3:8b")
+        granite_env = build_env(granite, versions, {})
+        self.assertEqual(granite_env["WINGMAN_MODEL"], "granite3.3:8b")
+        self.assertEqual(granite_env["WINGMAN_ROLE_MAIN"], granite_env["WINGMAN_MODEL"])
+        refused = normalize(
+            {
+                "preset": "schools",
+                "us_only": True,
+                "admin_email": "a@example.edu",
+                "groups": ["staff"],
+                "role_map": {"vision": "qwen2.5vl:7b"},
+            }
+        )
+        self.assertEqual(refused["role_map"]["vision"], "qwen2.5vl:7b")
+        with self.assertRaises(OriginError):
+            build_env(refused, versions, {})
         off = normalize(
             {
                 "preset": "schools",
@@ -526,3 +586,195 @@ class ReviewFixTests(unittest.TestCase):
             self.assertNotIn("nomic-embed-text:latest", armed["argv"])
             small = agent.models_install({"name": "all-minilm", "confirm": "all-minilm"}, "admin@example.edu")
             self.assertIn("all-minilm:22m", small["argv"])
+
+    def test_open_webui_alias_presets_are_created_and_updated(self):
+        from lib.models import sync_role_aliases
+        from lib.webui import WebUIError
+
+        class FakeAPI:
+            def __init__(self):
+                self.rows = {}
+                self.calls = []
+
+            def request(self, method, path, payload=None, **kwargs):
+                del kwargs
+                self.calls.append((method, path, payload))
+                if path == "/api/v1/groups/":
+                    return [{"name": "staff", "id": "g-staff"}]
+                if method == "GET":
+                    alias = path.split("id=", 1)[-1]
+                    if alias not in self.rows:
+                        raise WebUIError(404, "missing", path)
+                    return dict(self.rows[alias])
+                if path.endswith("/create"):
+                    self.rows[payload["id"]] = dict(payload)
+                    return payload
+                if path.endswith("/update"):
+                    self.rows[payload["id"]] = dict(payload)
+                    return payload
+                raise AssertionError(path)
+
+        from lib.models import group_ids_for_models
+
+        client = FakeAPI()
+        self.assertEqual(group_ids_for_models(client, {"WINGMAN_MODEL_GROUPS": "staff"}), ["g-staff"])
+        mapping = {"main": "qwen2.5:7b", "task": "gemma2:2b"}
+        first = sync_role_aliases(client, mapping, ["g-staff"])
+        created = {row["id"]: row for row in first}
+        self.assertEqual(created["wingman-main"]["action"], "create")
+        self.assertEqual(created["wingman-main"]["base_model_id"], "qwen2.5:7b")
+        self.assertEqual(created["wingman-task"]["action"], "create")
+        self.assertEqual(client.rows["wingman-main"]["access_grants"][0]["principal_id"], "g-staff")
+        mapping["main"] = "llama3.1:8b"
+        second = sync_role_aliases(client, mapping, ["g-staff"])
+        moved = next(row for row in second if row["id"] == "wingman-main")
+        self.assertEqual(moved["action"], "update")
+        self.assertEqual(moved["base_model_id"], "llama3.1:8b")
+        self.assertEqual(client.rows["wingman-main"]["id"], "wingman-main")
+        skipped = sync_role_aliases(client, mapping, served_by_engine="wingman-main")
+        self.assertFalse(any(row["id"] == "wingman-main" for row in skipped))
+        self.assertTrue(any(row["id"] == "wingman-task" for row in skipped))
+
+    def test_vllm_access_grants_the_served_alias(self):
+        from lib.access import access_model_ids
+
+        live = ["wingman-main", "llama3.1:8b"]
+        granted = access_model_ids(live, "llama3.1:8b", served="wingman-main")
+        self.assertIn("wingman-main", granted)
+        self.assertIn("llama3.1:8b", granted)
+        ollama = access_model_ids(live, "llama3.1:8b")
+        self.assertNotIn("wingman-main", ollama)
+        self.assertEqual(ollama, ["llama3.1:8b"])
+        hidden = access_model_ids(["wingman-main"], "llama3.1:8b", served="wingman-main")
+        self.assertIn("wingman-main", hidden)
+
+    def test_known_aliases_skip_the_us_only_check(self):
+        versions = load_versions(ROOT / "VERSIONS")
+        env = build_env(self._base(model="wingman-main"), versions, {})
+        self.assertEqual(env["WINGMAN_MODEL"], "wingman-main")
+        with self.assertRaises(ValueError):
+            build_env(self._base(model="wingman-qwen"), versions, {})
+
+    def test_cat_and_sha256sum_failures_still_remove_the_model(self):
+        import json
+        from unittest.mock import patch
+
+        from lib.setup import _verify_ollama_model
+
+        calls = []
+
+        def cat_fails(env, log, *args, return_output=False, check=True):
+            del env, log, return_output, check
+            calls.append(args)
+            if "cat" in args:
+                raise RuntimeError("cat failed")
+            return ""
+
+        with patch("lib.setup._compose", cat_fails):
+            with self.assertRaises(RuntimeError):
+                _verify_ollama_model({}, None, "qwen2.5:0.5b")
+        self.assertTrue(any("rm" in args for args in calls))
+
+        calls.clear()
+        pin = dict(find_candidate("qwen2.5:0.5b").files)["ollama-model"]
+
+        def sum_fails(env, log, *args, return_output=False, check=True):
+            del env, log, return_output, check
+            calls.append(args)
+            if "cat" in args:
+                return json.dumps({"layers": [{"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + pin}]})
+            if "sha256sum" in args:
+                raise RuntimeError("sha256sum failed")
+            return ""
+
+        with patch("lib.setup._compose", sum_fails):
+            with self.assertRaises(RuntimeError):
+                _verify_ollama_model({}, None, "qwen2.5:0.5b")
+        self.assertTrue(any("rm" in args and "sha256sum" not in args for args in calls))
+        self.assertTrue(any("sha256sum" in args for args in calls))
+
+    def test_main_weights_are_split_across_two_cards(self):
+        from dataclasses import replace
+
+        from lib.models import Gpu, plan_install
+
+        base = find_candidate("llama3.1:70b")
+        wide_model = replace(base, layers=1, kv_heads=1, head_dim=1, vllm_gb=40.0, ollama_gb=40.0)
+        cards = Hardware(128, 16, 400, (Gpu("a", 24, 8.9), Gpu("b", 24, 8.9)))
+        plan = plan_install(
+            cards,
+            {"engine": "vllm", "concurrent_users": 1, "model": "llama3.1:70b", "hybrid_search": False},
+            catalog=(wide_model,),
+        )
+        self.assertEqual(plan["tensor_parallel"], 2)
+        self.assertTrue(plan["memory_budget"]["fits"])
+        self.assertLess(plan["memory_budget"]["total_gb"], 30)
+        self.assertLess(plan["memory_budget"]["used_gb"], 21.6)
+        self.assertGreater(plan["memory_budget"]["used_gb"], 19)
+        one = Hardware(64, 8, 400, (Gpu("a", 24, 8.9),))
+        with self.assertRaises(ValueError):
+            plan_install(
+                one,
+                {"engine": "vllm", "concurrent_users": 1, "model": "llama3.1:70b", "hybrid_search": False},
+                catalog=(wide_model,),
+            )
+
+    def test_a_failed_reinstall_keeps_the_existing_snapshot(self):
+        from lib.models import install_snapshot
+
+        item = find_candidate("openai/whisper-base")
+
+        def fetch(candidate, folder, revision):
+            del candidate, folder, revision
+            raise DigestError("mismatch")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "whisper"
+            dest.mkdir()
+            (dest / "model.safetensors").write_bytes(b"good")
+            with self.assertRaises(DigestError):
+                install_snapshot(item, dest, fetch)
+            self.assertEqual((dest / "model.safetensors").read_bytes(), b"good")
+
+    def test_retire_does_not_claim_a_stop_that_failed(self):
+        from lib.setup import _retire_laya
+
+        class Result:
+            def __init__(self, code, stdout=""):
+                self.returncode = code
+                self.stdout = stdout
+
+        notes = []
+
+        def runner(argv, log):
+            del log
+            if argv[:4] == ["docker", "compose", "ls", "-a"]:
+                return Result(0, '[{"Name": "wingman-laya"}]')
+            return Result(1, "")
+
+        done = _retire_laya(notes.append, runner)
+        self.assertNotIn("stopped", done)
+        self.assertFalse(any(str(line).startswith("Stopped") for line in notes))
+
+    def test_curated_defaults_and_notes_are_permissive_and_readable(self):
+        from lib.guide import MODEL_OPTIONS
+        from lib.models import CURATED
+
+        for tier in ("cpu", "amd"):
+            first = find_candidate(CURATED[tier][0])
+            self.assertFalse(first.non_commercial, first.id)
+            self.assertNotEqual(first.id, "qwen2.5:3b")
+        ids = [option.id for option in MODEL_OPTIONS]
+        self.assertIn("llama3.2:3b", ids)
+        self.assertIn("qwen2.5:3b", ids)
+        self.assertGreater(ids.index("qwen2.5:3b"), ids.index("qwen2.5:7b"))
+        research = next(option for option in MODEL_OPTIONS if option.id == "qwen2.5:3b")
+        self.assertTrue(any("non-commercial" in line for line in research.cons))
+        fallback = (ROOT / "lib" / "tui.py").read_text()
+        self.assertNotIn('suggested or "qwen2.5:3b"', fallback)
+        self.assertIn('suggested or "qwen2.5:1.5b"', fallback)
+        css = (ROOT / "share" / "admin" / "app.css").read_text()
+        self.assertIn("#page-models .note {\n  color: var(--ink);", css)
+        note = (ROOT / "docs" / "ADMIN.md").read_text()
+        self.assertIn("removes only file copies of the Laya Router", note)
+        self.assertIn("Admin > Functions", note)

@@ -100,17 +100,25 @@ def normalize(raw: dict) -> dict:
         if engine not in {"ollama", "vllm", "both"}:
             raise ValueError("engine must be ollama, vllm, or both")
         answers["engine"] = engine
-    from lib.models import ROLE_PRESETS, parse_flag, role_preset
+    from lib.models import ROLE_PRESETS, default_role_map, parse_flag, role_preset
 
-    if "us_only" in answers:
-        answers["us_only"] = parse_flag(answers.get("us_only"))
+    # A preset fills in gaps. An explicit US-only switch and a supplied role
+    # map stay. Finance does not replace a model the admin already chose.
+    explicit = parse_flag(answers.get("us_only")) if "us_only" in answers else False
     preset_name = str(answers.get("preset") or "")
     if preset_name in ROLE_PRESETS:
         chosen = role_preset(preset_name)
-        answers["us_only"] = chosen["us_only"]
-        answers["role_map"] = dict(chosen["roles"])
-        if chosen["us_only"]:
-            answers["model"] = chosen["roles"]["main"]
+        us_only = chosen["us_only"] or explicit
+        base = default_role_map(us_only=True) if us_only else dict(chosen["roles"])
+        given = {key: value for key, value in (answers.get("role_map") or {}).items() if value}
+        answers["role_map"] = {**base, **given}
+        answers["us_only"] = us_only
+        if answers.get("model") and "main" not in given:
+            answers["role_map"]["main"] = answers["model"]
+        elif not answers.get("model"):
+            answers["model"] = answers["role_map"]["main"]
+    elif "us_only" in answers:
+        answers["us_only"] = explicit
     from lib.branding import BrandingError, accept_answers
 
     try:
@@ -1534,6 +1542,16 @@ def _compose_project_rows(text: str) -> list:
     return list(parsed)
 
 
+def _command_ok(result) -> bool:
+    """A string or a zero exit is success. A failed compose down is not."""
+    if result is None or isinstance(result, str):
+        return True
+    code = getattr(result, "returncode", None)
+    if code is None and isinstance(result, (tuple, list)) and result:
+        code = result[-1]
+    return code in (0, None)
+
+
 def _retire_laya(log, runner=None, *, env_path=None, src=None, functions_dir=None) -> list[str]:
     """Remove the old optional router from an existing install.
 
@@ -1558,9 +1576,12 @@ def _retire_laya(log, runner=None, *, env_path=None, src=None, functions_dir=Non
         projects = []
         log("Could not list compose projects. The old router project is left until a later run.")
     if any(str(row.get("Name") or row.get("name") or "") == "wingman-laya" for row in projects):
-        run(["docker", "compose", "-p", "wingman-laya", "down", "--remove-orphans", "--volumes"])
-        done.append("stopped")
-        log("Stopped the old wingman-laya project and removed its volumes.")
+        stopped = run(["docker", "compose", "-p", "wingman-laya", "down", "--remove-orphans", "--volumes"])
+        if _command_ok(stopped):
+            done.append("stopped")
+            log("Stopped the old wingman-laya project and removed its volumes.")
+        else:
+            log("The old wingman-laya project is still listed. The stop command did not succeed.")
     source = Path(src) if src is not None else Path("/var/lib/wingman/src/laya")
     if source.exists():
         shutil.rmtree(source)
@@ -1608,7 +1629,7 @@ def _verify_ollama_model(env: dict, log, model: str) -> None:
     try:
         manifest_text = _compose(env, log, "exec", "-T", "ollama", "cat", _ollama_manifest_path(model), return_output=True)
         manifest = json.loads(str(manifest_text))
-    except (SystemExit, json.JSONDecodeError, OSError) as exc:
+    except (SystemExit, RuntimeError, json.JSONDecodeError, OSError) as exc:
         remove()
         raise RuntimeError(f"{model} was removed because its manifest could not be read.") from exc
     try:
@@ -1619,7 +1640,7 @@ def _verify_ollama_model(env: dict, log, model: str) -> None:
     blob = "/root/.ollama/models/blobs/sha256-" + digest.removeprefix("sha256:")
     try:
         summed = str(_compose(env, log, "exec", "-T", "ollama", "sha256sum", blob, return_output=True))
-    except SystemExit as exc:
+    except (SystemExit, RuntimeError) as exc:
         remove()
         raise RuntimeError(f"{model} was removed because its weight hash could not be computed.") from exc
     blob_sha = summed.split()[0] if summed.split() else ""

@@ -291,7 +291,18 @@ def main() -> None:
         )
         by_name[name] = created["id"]
     grants = grants_for_groups([by_name[name] for name in wanted])
-    targets = access_model_ids(model_ids(base, client.token), env.get("WINGMAN_MODEL", ""))
+    from lib.models import ROLES, alias_for, sync_role_aliases
+
+    role_map = {role: env.get(f"WINGMAN_ROLE_{role.upper()}", "") for role in ROLES}
+    engine = str(env.get("WINGMAN_ENGINE") or "ollama").lower()
+    served = ""
+    if engine in {"vllm", "both"}:
+        served = env.get("VLLM_SERVED_NAME") or alias_for("main")
+    group_ids = [by_name[name] for name in wanted if name in by_name]
+    synced = sync_role_aliases(client, role_map, group_ids, served_by_engine=served)
+    for row in synced:
+        print(f"alias {row['id']}: {row['action']} -> {row['base_model_id']}")
+    targets = access_model_ids(model_ids(base, client.token), env.get("WINGMAN_MODEL", ""), served=served)
     for model_id in targets:
         client.request(
             "POST",

@@ -348,6 +348,12 @@ html[data-theme="dark"] #page-models {
 #page-models p:not(.note):not(.banner) {
   color: inherit;
 }
+#page-models .note {
+  color: var(--ink);
+}
+#page-models .note.ok { color: var(--ok); }
+#page-models .note.bad { color: var(--bad); }
+#page-models .note.warn { color: var(--warn); }
 #page-models input,
 #page-models select,
 #page-models button {

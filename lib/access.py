@@ -62,13 +62,17 @@ def default_chat_group(env: dict) -> str:
     return ""
 
 
-def access_model_ids(live_ids: list[str], preferred: str) -> list[str]:
+def access_model_ids(live_ids: list[str], preferred: str, served: str = "") -> list[str]:
     """Model ids that should receive the group grant.
 
     Ollama often lists ``name:latest`` while the installer stores ``name``.
     Granting only the stored name creates a database row that is not the
     running model, and Open WebUI then hides the real model from every
     non-admin. Permitted users see an empty ``/api/models`` and chat returns 400.
+
+    vLLM and the both-engine path publish the chat model as ``wingman-main``.
+    ``served`` is that id. The grant has to land on it, or chat returns 400
+    for everyone who is not an admin.
     """
     preferred = (preferred or "").strip()
     base = preferred[: -len(":latest")] if preferred.endswith(":latest") else preferred
@@ -90,6 +94,18 @@ def access_model_ids(live_ids: list[str], preferred: str) -> list[str]:
         add(twin)
     if not chosen and preferred:
         add(preferred)
+    served_name = (served or "").strip()
+    served_base = served_name[: -len(":latest")] if served_name.endswith(":latest") else served_name
+    matched_served = False
+    if served_base:
+        for item in live_ids:
+            text = str(item or "").strip()
+            bare = text[: -len(":latest")] if text.endswith(":latest") else text
+            if text and bare == served_base:
+                add(text)
+                matched_served = True
+        if not matched_served:
+            add(served_name)
     return chosen
 
 

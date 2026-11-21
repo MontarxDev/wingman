@@ -1823,20 +1823,6 @@ MODEL_OPTIONS: tuple[Option, ...] = (
         ),
     ),
     _opt(
-        "qwen2.5:3b",
-        "Qwen 2.5 3B",
-        (
-            "A usable pilot model on CPU or a small graphics card.",
-            "Noticeably better instruction following than the tiny sizes.",
-            "A modest download, fast enough for one or two people.",
-        ),
-        (
-            "Behind the 7B on tools, tables, and careful writing.",
-            "Slower than the tiny models once the prompt is long.",
-            "Easy to overload if several people chat. It is a compromise, not the office default.",
-        ),
-    ),
-    _opt(
         "qwen2.5:7b",
         "Qwen 2.5 7B",
         (
@@ -2073,6 +2059,20 @@ MODEL_OPTIONS: tuple[Option, ...] = (
             "US-only refuses it because the company is not based in the United States.",
             "No AWQ build is pinned here, so chat stays on Ollama.",
             "It is not a vision model.",
+        ),
+    ),
+    _opt(
+        "qwen2.5:3b",
+        "Qwen 2.5 3B",
+        (
+            "A small file that can run on CPU when a larger model does not fit.",
+            "Instruction following is a step up from the 1.5B file.",
+            "It stays on this server, the same as every other model here.",
+        ),
+        (
+            "The weights use the Qwen Research License, which is non-commercial.",
+            "It is not a suggested default. llama3.2:3b and qwen2.5:1.5b are the permissive small choices.",
+            "Behind the 7B on tools, tables, and careful writing.",
         ),
     ),
 )

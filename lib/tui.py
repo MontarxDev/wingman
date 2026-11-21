@@ -654,8 +654,8 @@ def _model_choices(profile: dict) -> list[Choice]:
     if not rows:
         rows.append(
             Choice(
-                suggested or "qwen2.5:3b",
-                suggested or "qwen2.5:3b",
+                suggested or "qwen2.5:1.5b",
+                suggested or "qwen2.5:1.5b",
                 "This is the model new chats use.",
                 "You would pick a different size.",
                 ("It is in the tested catalog.",),

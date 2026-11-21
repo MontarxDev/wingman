@@ -178,12 +178,14 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     embed = pin_embed(answers.get("embed_model") or ("nomic-embed-text" if not answers.get("e2e") else "all-minilm"))
     small_model = _small_model(model) or _small_model(str(answers.get("model") or ""))
     reranker = "" if answers.get("e2e") else (answers.get("reranker") or "")
+    known_aliases = {alias_for(role) for role in ROLES}
     if us_only:
         seen: list[str] = []
 
         def consider(value) -> None:
             text = str(value or "").strip()
-            if not text or text.startswith("wingman-"):
+            # Only the stable role names are aliases. Any other wingman-* string is a model id.
+            if not text or text in known_aliases:
                 return
             if text.startswith("vllm-"):
                 text = text[len("vllm-") :]

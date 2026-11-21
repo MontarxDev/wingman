@@ -709,6 +709,33 @@ def cmd_models_set(args) -> None:
     saved = save_role_assignment(saved, role, args.model, us_only=parse_flag(env.get("WINGMAN_US_ONLY")))
     answers_path.write_text(json.dumps(saved, indent=2) + "\n")
     answers_path.chmod(0o600)
+    from lib.env_scope import write_service_envs
+    from lib.models import containers_for_role_change, group_ids_for_models, sync_role_aliases
+
+    merged = parse_env(env_path.read_text())
+    write_service_envs(merged, setup.STATE / "env.d")
+    from lib.webui import WebUI
+
+    client = WebUI(
+        env_get("WINGMAN_WEBUI", "http://127.0.0.1"),
+        merged.get("WEBUI_ADMIN_EMAIL", ""),
+        merged.get("WEBUI_ADMIN_PASSWORD", ""),
+    )
+    role_map = {item: merged.get(f"WINGMAN_ROLE_{item.upper()}", "") for item in ROLES}
+    engine = str(merged.get("WINGMAN_ENGINE") or "ollama").lower()
+    served = merged.get("VLLM_SERVED_NAME") or alias_for("main") if engine in {"vllm", "both"} else ""
+    try:
+        synced = sync_role_aliases(
+            client,
+            role_map,
+            group_ids_for_models(client, merged),
+            served_by_engine=served,
+        )
+    except Exception as exc:
+        raise SystemExit(f"The role was saved, but Open WebUI did not accept the alias: {exc}") from exc
+    for row in synced:
+        print(f"{row['id']} {row['action']} -> {row['base_model_id']}")
+    _compose("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change(role))
     print(f"{alias_for(role)} now points at {updated[role]}. The alias name did not change.")
 
 
