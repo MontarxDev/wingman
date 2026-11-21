@@ -17,6 +17,10 @@ import sys
 import threading
 from pathlib import Path
 
+# The unit runs this file by path. sys.path[0] is then the scripts directory,
+# and the mode check below imports lib from the install root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 SO_ORIGINAL_DST = 80
 WEB_PORTS = {80, 443}
 PREFACE_LIMIT = 16384
