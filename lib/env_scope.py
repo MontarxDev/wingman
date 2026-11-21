@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 _DENY = {
@@ -58,6 +59,12 @@ _CHAT_GATE_KEYS = (
     "MICROSOFT_CLIENT_TENANT_ID",
     "MICROSOFT_CLIENT_ID",
     "MICROSOFT_CLIENT_SECRET",
+    "WINGMAN_ROLE_MAIN",
+    "WINGMAN_ROLE_FAST",
+    "WINGMAN_ROLE_TASK",
+    "WINGMAN_ALIAS_MAIN",
+    "WINGMAN_ALIAS_FAST",
+    "WINGMAN_ALIAS_TASK",
 )
 
 
@@ -89,16 +96,23 @@ def scoped_env(env: dict, service: str) -> dict:
     return {}
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Create the file as mode 0600. A later chmod would leave a 0644 window."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, text.encode())
+    finally:
+        os.close(fd)
+
+
 def write_service_envs(env: dict, directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     for service in ("open-webui", "chat-gate", "ingest", "ollama-proxy"):
         lines = [f"{key}={value}" for key, value in scoped_env(env, service).items()]
-        path = directory / service
-        path.write_text("\n".join(lines) + ("\n" if lines else ""))
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass
+        text = "\n".join(lines) + ("\n" if lines else "")
+        _write_private(directory / service, text)
 
 
 def ensure_service_env_dir(env_path: Path) -> Path | None:

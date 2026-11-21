@@ -100,25 +100,11 @@ def normalize(raw: dict) -> dict:
         if engine not in {"ollama", "vllm", "both"}:
             raise ValueError("engine must be ollama, vllm, or both")
         answers["engine"] = engine
-    from lib.models import ROLE_PRESETS, default_role_map, parse_flag, role_preset
+    from lib.models import apply_preset_roles
 
     # A preset fills in gaps. An explicit US-only switch and a supplied role
     # map stay. Finance does not replace a model the admin already chose.
-    explicit = parse_flag(answers.get("us_only")) if "us_only" in answers else False
-    preset_name = str(answers.get("preset") or "")
-    if preset_name in ROLE_PRESETS:
-        chosen = role_preset(preset_name)
-        us_only = chosen["us_only"] or explicit
-        base = default_role_map(us_only=True) if us_only else dict(chosen["roles"])
-        given = {key: value for key, value in (answers.get("role_map") or {}).items() if value}
-        answers["role_map"] = {**base, **given}
-        answers["us_only"] = us_only
-        if answers.get("model") and "main" not in given:
-            answers["role_map"]["main"] = answers["model"]
-        elif not answers.get("model"):
-            answers["model"] = answers["role_map"]["main"]
-    elif "us_only" in answers:
-        answers["us_only"] = explicit
+    answers.update(apply_preset_roles(answers))
     from lib.branding import BrandingError, accept_answers
 
     try:
@@ -1706,9 +1692,10 @@ def _verify_ollama_model(env: dict, log, model: str, *, remove_on_failure: bool 
     def fail(message: str, exc: BaseException | None = None) -> None:
         remove()
         if not remove_on_failure:
-            message = message.replace("The download was removed.", "The existing copy was kept.")
-            message = message.replace("was removed because", "was kept because")
-            message = message.replace("The file was refused.", "The existing copy was kept.")
+            message = (
+                f"{model} did not match the recorded file hash. "
+                "The copy already in use was left on disk, and this role was not changed."
+            )
         raise RuntimeError(message) from exc
 
     item = find_candidate(model)

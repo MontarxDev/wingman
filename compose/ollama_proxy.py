@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -44,7 +45,23 @@ BLOCK_MESSAGE = (
     "Model pull, copy, create, push, and delete are closed. "
     "The installer is the only way to download a model."
 )
-BLOCKED = ("/api/pull", "/api/push", "/api/create", "/api/copy", "/api/delete", "/api/blobs")
+# Chat and read-only model info. Not on the allowlist: /api/pull /api/push
+# /api/create /api/copy /api/delete /api/blobs. Ollama decodes percent-encoding,
+# so a raw blocklist match is not enough. Encoded paths and backslashes are refused.
+ALLOWED = (
+    "/api/chat",
+    "/api/generate",
+    "/api/embed",
+    "/api/embeddings",
+    "/api/tags",
+    "/api/show",
+    "/api/ps",
+    "/api/version",
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/embeddings",
+    "/v1/models",
+)
 HOP = {
     "connection",
     "keep-alive",
@@ -60,16 +77,43 @@ HOP = {
 
 
 def blocked(path: str) -> bool:
-    base = path.split("?", 1)[0].rstrip("/") or "/"
-    return any(base == prefix or base.startswith(prefix + "/") for prefix in BLOCKED)
+    raw = path.split("?", 1)[0]
+    if "%" in raw or "\\" in raw:
+        return True
+    normalized = posixpath.normpath(raw).lower().rstrip("/") or "/"
+    return normalized not in ALLOWED
+
+
+def _file_env() -> dict:
+    """Role lines written for this process. Read on each request so a swap applies without a restart."""
+    path = os.environ.get("WINGMAN_PROXY_ENV", "/opt/wingman/ollama-proxy.env")
+    found = {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return {}
+    for line in text.splitlines():
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        found[key.strip()] = value.strip().strip('"').strip("'")
+    return found
 
 
 def alias_map() -> dict:
-    """Stable role names from the environment. This file cannot import the product package."""
+    """Stable role names. The env file wins over the process environment when it has a role."""
     table = {}
+    file_env = _file_env()
     for role in ("MAIN", "FAST", "TASK", "EMBED", "RERANK", "VISION", "GUARD", "CODE", "SPEECH", "HELP"):
-        alias = os.environ.get(f"WINGMAN_ALIAS_{role}", "").strip()
-        base = os.environ.get(f"WINGMAN_ROLE_{role}", "").strip()
+        alias_key = f"WINGMAN_ALIAS_{role}"
+        base_key = f"WINGMAN_ROLE_{role}"
+        if alias_key in file_env or base_key in file_env:
+            alias = file_env.get(alias_key, "").strip()
+            base = file_env.get(base_key, "").strip()
+        else:
+            alias = os.environ.get(alias_key, "").strip()
+            base = os.environ.get(base_key, "").strip()
         if alias and base:
             table[alias] = base
     return table

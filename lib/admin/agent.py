@@ -1676,18 +1676,50 @@ class AdminAgent:
 
         from lib.models import MODEL_CATALOG, ROLES, alias_for, us_company
 
-        us_only = env.get("WINGMAN_US_ONLY") == "1"
+        from lib.models import detect_hardware, parse_flag
+
+        try:
+            us_only = parse_flag(env.get("WINGMAN_US_ONLY"))
+        except ValueError as exc:
+            raise AgentError(str(exc)) from exc
         roles = {}
         for role in ROLES:
             roles[role] = {
                 "alias": env.get(f"WINGMAN_ALIAS_{role.upper()}") or alias_for(role),
                 "model": env.get(f"WINGMAN_ROLE_{role.upper()}") or "",
             }
-        catalog = [item.id for item in MODEL_CATALOG if not us_only or us_company(item)]
+        try:
+            hardware = detect_hardware()
+        except Exception:
+            hardware = None
+        installed = self._installed_models()
+        options = []
+        for item in MODEL_CATALOG:
+            if us_only and not us_company(item):
+                continue
+            if hardware is None:
+                fits = True
+            else:
+                from lib.models import _model_fits_machine
+
+                fits = _model_fits_machine(item, hardware)
+            present = item.id in installed or bool(item.ollama_tag and item.ollama_tag in installed)
+            options.append(
+                {
+                    "id": item.id,
+                    "roles": list(item.roles),
+                    "fits": fits,
+                    "downloaded": present,
+                    "maker": item.maker,
+                    "country": item.hq_country,
+                }
+            )
+        catalog = [row["id"] for row in options]
         return {
             "engine": env.get("WINGMAN_ENGINE", "ollama"),
             "model": env.get("WINGMAN_MODEL", ""),
             "catalog": catalog,
+            "options": options,
             "quant": env.get("VLLM_QUANTIZATION", "awq"),
             "swap": self._swap_status(),
             "default_group": default_chat_group(env),
@@ -1721,11 +1753,16 @@ class AdminAgent:
         del actor
         from lib.models import library_rows
 
+        from lib.models import parse_flag
+
         downloaded = args.get("downloaded") or []
         if isinstance(downloaded, str):
             downloaded = [part.strip() for part in downloaded.split(",") if part.strip()]
         present = set(str(item) for item in downloaded) | self._installed_models()
-        us_only = self._env().get("WINGMAN_US_ONLY") == "1" or bool(args.get("us_only"))
+        try:
+            us_only = parse_flag(self._env().get("WINGMAN_US_ONLY")) or bool(args.get("us_only"))
+        except ValueError as exc:
+            raise AgentError(str(exc)) from exc
         rows = library_rows(
             downloaded=present,
             engine=str(args.get("engine") or ""),
@@ -1746,7 +1783,9 @@ class AdminAgent:
         from lib.models import OriginError, ensure_allowed
 
         try:
-            ensure_allowed(name, us_only=self._env().get("WINGMAN_US_ONLY") == "1")
+            from lib.models import parse_flag
+
+            ensure_allowed(name, us_only=parse_flag(self._env().get("WINGMAN_US_ONLY")))
         except (OriginError, ValueError) as exc:
             raise AgentError(str(exc)) from exc
 
@@ -1769,7 +1808,6 @@ class AdminAgent:
         if role not in ROLES:
             raise AgentError("Unknown role.")
         name = self._catalog(str(args.get("name") or ""))
-        self._confirm(args, name)
         self._require_origin(name)
         env = self._env()
         us_only = parse_flag(env.get("WINGMAN_US_ONLY"))
@@ -1778,6 +1816,23 @@ class AdminAgent:
             updated = assign_role(current, role, name, us_only=us_only)
         except ValueError as exc:
             raise AgentError(str(exc)) from exc
+        self._confirm(args, updated[role])
+        if self.execute:
+            import subprocess
+
+            from lib.cli import fetch_role_model
+
+            print(f"Downloading {updated[role]} before saving the {role} role.")
+            try:
+                fetch_role_model(env, updated[role], self.state / "env")
+            except SystemExit as exc:
+                raise AgentError(f"{updated[role]} was not saved. {exc}") from exc
+            except subprocess.CalledProcessError as exc:
+                raise AgentError(f"{updated[role]} was not saved. The download failed: {exc}") from exc
+            except OSError as exc:
+                raise AgentError(f"{updated[role]} was not saved. The download could not be started: {exc}") from exc
+            except RuntimeError as exc:
+                raise AgentError(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
         changes = {
             f"WINGMAN_ROLE_{role.upper()}": updated[role],
             f"WINGMAN_ALIAS_{role.upper()}": alias_for(role),
@@ -1840,18 +1895,8 @@ class AdminAgent:
     def _swap_main_model(self, name: str, env: dict) -> dict:
         """Pull, check, and restart so chats that already use wingman-main follow the new base model."""
         from lib.engine_swap import SwapBoard, SwapError
-        from lib.models import find_candidate
 
         commands = []
-        item = find_candidate(name)
-        if item and item.ollama_tag:
-            pull = self._compose_argv("exec", "-T", "ollama", "ollama", "pull", item.ollama_tag)
-            commands.append(pull)
-            if self.execute:
-                text, code = self._checked(pull)
-                if code not in (0, None):
-                    raise AgentError(f"The model download failed ({code}). {text[-400:] or 'The pull did not finish.'}")
-                self._verify_pulled_model(item.ollama_tag)
         try:
             status = SwapBoard(self.state / "runtime" / "engine-swap.json").request(
                 model=name,

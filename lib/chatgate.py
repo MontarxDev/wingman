@@ -45,8 +45,9 @@ from lib.sessions import SessionBook, SessionError, client_ip, device_label
 
 DENIED_KNOWLEDGE = "You are not allowed to open this knowledge base."
 DENIED_FILE = "You are not allowed to open this file."
-NEED_CODE = "That sign-in was not accepted."
-BAD_CODE = "That sign-in was not accepted."
+NEED_CODE = "That sign-in was not accepted. An authenticator code is required."
+BAD_CODE = "That sign-in was not accepted. The authenticator code was rejected."
+PASSWORD_REJECTED = "That sign-in was not accepted. The email or password was rejected."
 NEED_MFA = "Microsoft sign-in needs multi-factor authentication."
 NEED_SESSION = "Sign-in needs a second factor."
 PAUSED = "The directory could not be reached. Chat is paused until it answers. You stay signed in."
@@ -54,6 +55,11 @@ DIRECTORY_END = "The directory rejected this account. Sign in again if it is sti
 DISABLED_ACCOUNT = "An administrator has disabled this account. Sign-in stays off until they enable it."
 REVOKED_SESSION = "An administrator signed this session out."
 IDLE_SESSION = "This session was idle too long. Sign in again."
+
+
+def _model_catalog_path(target: str) -> bool:
+    bare = target.split("?", 1)[0].rstrip("/")
+    return bare in {"/api/models", "/api/v1/models"}
 
 
 def counts_as_activity(method: str, target: str) -> bool:
@@ -295,6 +301,7 @@ class Gate:
         self.upstream_attempts = 0
         self.signin_rates = RateWindow(limit=10, window_seconds=900)
         self._used_totp: set[str] = set()
+        self._chat_roles: dict[str, str] = {}
         self.book = SessionBook(self.sessions_path)
         self.sessions: dict[str, str] = {}
 
@@ -557,6 +564,8 @@ class Gate:
         self._end_model_turn(ticket)
         if status >= 400 or not raw:
             return status, response_headers, raw
+        if method == "GET" and _model_catalog_path(target):
+            return status, response_headers, self._filter_model_list(raw, email, headers)
         if not self._content_path(target):
             return status, response_headers, raw
         try:
@@ -567,6 +576,35 @@ class Gate:
         cleaned = annotate_citations(cleaned, self._catalog())
         encoded = json.dumps(cleaned).encode()
         return self._with_dlp(email, status, [("Content-Type", "application/json")], encoded)
+
+    def _chat_admin(self, email: str, headers: dict) -> bool:
+        if self._break_glass(email):
+            return True
+        cached = self._chat_roles.get(email)
+        if cached is None:
+            status, _headers, raw = self._proxy("GET", "/api/v1/auths/", headers, b"")
+            role = ""
+            if status == 200:
+                try:
+                    payload = json.loads(raw.decode() or "{}")
+                except json.JSONDecodeError:
+                    payload = {}
+                if isinstance(payload, dict):
+                    role = str(payload.get("role") or "")
+            self._chat_roles[email] = role
+            cached = role
+        return cached == "admin"
+
+    def _filter_model_list(self, raw: bytes, email: str, headers: dict) -> bytes:
+        from lib.models import filter_picker, published_chat_aliases
+
+        try:
+            payload = json.loads(raw.decode() or "{}")
+        except json.JSONDecodeError:
+            return raw
+        published = published_chat_aliases(dict(os.environ))
+        filtered = filter_picker(payload, admin=self._chat_admin(email, headers), published=published)
+        return json.dumps(filtered).encode()
 
     def _content_path(self, target: str) -> bool:
         return (
@@ -813,9 +851,12 @@ class Gate:
             return self._json(403, {"detail": LOCKDOWN})
         if not email or not code:
             self._note("refused sign-in: authenticator code missing")
-            return self._json(401, {"detail": BAD_CODE})
+            return self._json(401, {"detail": NEED_CODE})
         secret = totp_secret(self.secrets_dir, email, self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", ""))
-        if not secret or not self._code_ok(secret, email, code):
+        # A break-glass sign-in from this host may reuse the current step. The
+        # installer calls add-user immediately after its own sign-in.
+        allow_reuse = setup_retry and self._break_glass(email)
+        if not secret or not self._code_ok(secret, email, code, allow_reuse=allow_reuse):
             if email and not setup_retry:
                 note_failure(self.lockouts, lock, self.clock())
             self._note("refused sign-in: authenticator code rejected")
@@ -829,7 +870,15 @@ class Gate:
             if not setup_retry:
                 note_failure(self.lockouts, lock, self.clock())
             self._note("refused sign-in: directory rejected the password")
-            return self._json(401, {"detail": BAD_CODE})
+            detail = PASSWORD_REJECTED
+            try:
+                upstream = json.loads(raw.decode() or "{}")
+                reason = str(upstream.get("detail") or "") if isinstance(upstream, dict) else ""
+            except json.JSONDecodeError:
+                reason = ""
+            if reason:
+                detail = f"{PASSWORD_REJECTED} {reason}"
+            return self._json(401, {"detail": detail})
         try:
             parsed = json.loads(raw.decode() or "{}")
         except json.JSONDecodeError:
@@ -858,7 +907,7 @@ class Gate:
                 response_headers.append((key, value))
         return 200, response_headers, raw
 
-    def _code_ok(self, secret: str, email: str, code: str) -> bool:
+    def _code_ok(self, secret: str, email: str, code: str, *, allow_reuse: bool = False) -> bool:
         import hmac
 
         moment = int(self.clock().timestamp())
@@ -867,7 +916,7 @@ class Gate:
                 continue
             step = (moment + offset) // 30
             mark = f"{email.strip().lower()}:{step}"
-            if mark in self._used_totp:
+            if mark in self._used_totp and not allow_reuse:
                 return False
             self._used_totp.add(mark)
             if len(self._used_totp) > 256:

@@ -180,9 +180,16 @@ class AdminTests(unittest.TestCase):
             self.agent.dispatch("logs.tail", {"service": "bash"}, session)
         from lib.models import find_candidate
 
-        pin = dict(find_candidate("qwen2.5:0.5b").files)["ollama-model"]
+        pins = dict(find_candidate("qwen2.5:0.5b").files)
+        pin = pins["ollama-model"]
         manifest = json.dumps(
-            {"layers": [{"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + pin}]}
+            {
+                "layers": [
+                    {"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + pins["ollama-model"]},
+                    {"mediaType": "application/vnd.ollama.image.template", "digest": "sha256:" + pins["ollama-template"]},
+                    {"mediaType": "application/vnd.ollama.image.system", "digest": "sha256:" + pins["ollama-system"]},
+                ]
+            }
         )
 
         class Honest(Recorder):

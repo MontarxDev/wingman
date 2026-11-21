@@ -17,6 +17,7 @@ from lib.models import (
     CATALOG,
     Gpu,
     Hardware,
+    us_company,
     engine_status_lines,
     find_candidate,
     grade,
@@ -252,8 +253,9 @@ class RankTests(unittest.TestCase):
         self.assertNotIn("qwen", str(open_caught.exception))
 
         open_plan = plan_install(machine, {"engine": "ollama", "concurrent_users": 1, "us_only": False})
-        self.assertEqual(open_plan["model"], "qwen2.5:1.5b")
+        self.assertEqual(open_plan["model"], "granite3.1-moe:1b")
         self.assertEqual(open_plan["role_map"]["main"], open_plan["model"])
+        self.assertTrue(us_company(find_candidate(open_plan["model"])))
         env = build_env(
             {
                 "admin_email": "a@example.edu",
@@ -269,7 +271,7 @@ class RankTests(unittest.TestCase):
             {},
         )
         self.assertEqual(env["WINGMAN_ROLE_MAIN"], env["WINGMAN_MODEL"])
-        self.assertEqual(env["WINGMAN_ROLE_MAIN"], "qwen2.5:1.5b")
+        self.assertEqual(env["WINGMAN_ROLE_MAIN"], "granite3.1-moe:1b")
 
         llama = find_candidate("llama3.2:1b")
         self.assertEqual(llama.params_b, 1.2)
@@ -281,7 +283,10 @@ class RankTests(unittest.TestCase):
         self.assertEqual(llama.roles, ("main", "fast"))
         self.assertEqual(
             llama.files,
-            (("ollama-model", "74701a8c35f6c8d9a4b91f3f3497643001d63e0c7a84e085bed452548fa88d45"),),
+            (
+                ("ollama-model", "74701a8c35f6c8d9a4b91f3f3497643001d63e0c7a84e085bed452548fa88d45"),
+                ("ollama-template", "966de95ca8a62200913e3f8bfbf84c8494536f1b94b49166851e76644e966396"),
+            ),
         )
         report = rank(machine, users=1, engine="ollama", us_only=True)
         self.assertEqual(report["recommended"]["id"], "granite3.1-moe:1b")
@@ -379,7 +384,7 @@ class RankTests(unittest.TestCase):
 
 class InstallPlanTests(unittest.TestCase):
     def test_plan_wires_vllm_without_turning_off_embeddings(self):
-        plan = plan_install(PROFILE_24, {"concurrent_users": 4})
+        plan = plan_install(PROFILE_24, {"concurrent_users": 4, "engine": "vllm", "model": "qwen2.5:7b"})
         self.assertEqual(plan["engine"], "vllm")
         self.assertEqual(plan["model"], "qwen2.5:7b")
         self.assertEqual(plan["vllm_quant"], "awq")
@@ -550,11 +555,11 @@ class InstallRoleTests(unittest.TestCase):
 
         eight = plan_install(hw(32, 8, 200, ()), {"engine": "ollama", "us_only": False})
         sixteen = plan_install(hw(64, 16, 400, ()), {"engine": "ollama", "us_only": False})
-        self.assertEqual(eight["model"], "qwen3:8b")
-        self.assertEqual(eight["role_map"]["main"], "qwen3:8b")
-        self.assertEqual(sixteen["model"], "qwen2.5:14b")
-        self.assertEqual(sixteen["role_map"]["main"], "qwen2.5:14b")
-        for plan, expected in ((eight, "qwen3:8b"), (sixteen, "qwen2.5:14b")):
+        self.assertEqual(eight["model"], "llama3.1:8b")
+        self.assertEqual(eight["role_map"]["main"], "llama3.1:8b")
+        self.assertEqual(sixteen["model"], "llama3.1:8b")
+        self.assertEqual(sixteen["role_map"]["main"], "llama3.1:8b")
+        for plan, expected in ((eight, "llama3.1:8b"), (sixteen, "llama3.1:8b")):
             pulls = install_ollama_pulls(self._env(plan))
             self.assertEqual(len(pulls), len(set(pulls)))
             self.assertIn(expected, pulls)

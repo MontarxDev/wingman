@@ -406,18 +406,41 @@ def _toggle(addon: str, enabled: bool) -> None:
 
 
 def cmd_add_user(args) -> None:
+    from lib.retrieval import enroll_totp
+
     env = parse_env((setup.STATE / "env").read_text())
-    client = WebUI("http://127.0.0.1", env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    # The installer signs in from this host. The setup header lets that
+    # authenticator step be reused so add-user works right after another sign-in.
+    client = WebUI(
+        "http://127.0.0.1",
+        env["WEBUI_ADMIN_EMAIL"],
+        env["WEBUI_ADMIN_PASSWORD"],
+        headers={"X-Wingman-Setup": "1"},
+    )
     client.signin()
     password = os.urandom(9).hex()
-    client.request(
+    created = client.request(
         "POST",
         "/api/v1/auths/add",
         {"name": args.name or args.email.split("@")[0], "email": args.email, "password": password, "role": "user"},
     )
+    if isinstance(created, dict) and str(created.get("role") or "") not in {"", "user", "admin"} and created.get("id"):
+        client.request(
+            "POST",
+            f"/api/v1/users/{created['id']}/update",
+            {
+                "role": "user",
+                "name": created.get("name") or args.email.split("@")[0],
+                "email": created.get("email") or args.email,
+                "password": password,
+            },
+        )
     group = join_default_chat_group(client, env, args.email)
+    secret = enroll_totp(setup.STATE / "secrets", args.email)
     print(f"Created {args.email}")
     print(f"One-time password (shown once): {password}")
+    print(f"Authenticator secret (shown once): {secret}")
+    print("Put the secret in an authenticator app before the first sign-in. Password sign-in requires that code.")
     if group:
         print(f"Placed in {group}, which can use the default chat model. An admin can remove them from that group.")
     else:
@@ -616,10 +639,10 @@ def _models_env() -> dict:
 
 
 def _refuse_origin(name: str, env: dict) -> None:
-    from lib.models import OriginError, ensure_allowed
+    from lib.models import OriginError, ensure_allowed, parse_flag
 
     try:
-        ensure_allowed(name, us_only=env.get("WINGMAN_US_ONLY") == "1")
+        ensure_allowed(name, us_only=parse_flag(env.get("WINGMAN_US_ONLY")))
     except (OriginError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
 
@@ -696,6 +719,11 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
             raise SystemExit(str(exc)) from exc
         return item.id
     pull_name = pin_embed(item.ollama_tag)
+    if _ollama_pull_in_use(env, pull_name):
+        print(f"{pull_name} is already in use. Checking the copy on disk instead of downloading it again.")
+        setup._verify_ollama_model(env, print, pull_name, remove_on_failure=False)
+        return pull_name
+    print(f"Downloading {pull_name}.")
     subprocess.run(
         [
             "docker",
@@ -716,7 +744,7 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
         check=True,
         cwd=setup.ROOT / "compose",
     )
-    setup._verify_ollama_model(env, print, pull_name, remove_on_failure=not _ollama_pull_in_use(env, pull_name))
+    setup._verify_ollama_model(env, print, pull_name, remove_on_failure=True)
     return pull_name
 
 
@@ -808,6 +836,11 @@ def cmd_models_set(args) -> None:
         raise SystemExit(f"The role was saved, but Open WebUI did not accept the alias: {exc}") from exc
     for row in synced:
         print(f"{row['id']} {row['action']} -> {row['base_model_id']}")
+    try:
+        client.signin()
+        client.request("GET", "/api/models")
+    except Exception as exc:
+        print(f"The alias was saved. The chat model list will refresh when the chat service answers: {exc}")
     _compose("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change(role))
     print(f"{alias_for(role)} now points at {updated[role]}. The alias name did not change.")
 
@@ -871,8 +904,8 @@ def cmd_models_install(args) -> None:
         check=True,
         cwd=setup.ROOT / "compose",
     )
-    setup._verify_ollama_model(env, print, args.name)
-    print(f"Downloaded {args.name} into Ollama. Chats and the database were left as they are.")
+    setup._verify_ollama_model(env, print, pull_name)
+    print(f"Downloaded {pull_name} into Ollama. Chats and the database were left as they are.")
 
 
 def cmd_models_test(_args) -> None:
