@@ -114,6 +114,177 @@ class RankTests(unittest.TestCase):
         self.assertEqual(plan["engine"], "ollama")
         self.assertIn("vLLM", plan["model_warning"])
 
+    def test_two_core_us_only_cpu_picks_a_small_us_main_and_fast(self):
+        from lib.models import role_preset, us_company
+
+        machine = hw(16, 2, 80, ())
+        report = rank(machine, users=1, engine="ollama", us_only=True)
+        chosen = report["recommended"]
+        self.assertIsNotNone(chosen)
+        self.assertLessEqual(chosen["params_b"], 1.5)
+        picked = find_candidate(chosen["id"])
+        self.assertTrue(us_company(picked))
+        self.assertIn("main", picked.roles)
+        wider = rank(hw(32, 8, 200, ()), users=1, engine="ollama", us_only=True)
+        self.assertGreater(wider["recommended"]["params_b"], 1.5)
+
+        plan = plan_install(machine, {"engine": "ollama", "concurrent_users": 1, "us_only": True})
+        main = find_candidate(plan["role_map"]["main"])
+        fast = find_candidate(plan["role_map"]["fast"])
+        self.assertLessEqual(main.params_b, 1.5)
+        self.assertLessEqual(fast.params_b, 1.5)
+        self.assertIn("main", main.roles)
+        self.assertTrue({"fast", "main"} & set(fast.roles))
+        self.assertTrue(us_company(main))
+        self.assertTrue(us_company(fast))
+
+        for name in ("finance", "schools"):
+            preset = role_preset(name)
+            answers = {
+                "engine": "ollama",
+                "concurrent_users": 1,
+                "us_only": True,
+                "role_map": dict(preset["roles"]),
+                "model": preset["roles"]["main"],
+            }
+            if name == "schools":
+                with self.assertRaises(ValueError) as schools_caught:
+                    plan_install(machine, answers)
+                self.assertIn("outside the United States", str(schools_caught.exception))
+                continue
+            fitted = plan_install(machine, answers)
+            for role, model_id in fitted["role_map"].items():
+                item = find_candidate(model_id)
+                self.assertIsNotNone(item, (name, role, model_id))
+                self.assertTrue(us_company(item), (name, role, model_id))
+            self.assertLessEqual(find_candidate(fitted["role_map"]["main"]).params_b, 1.5)
+            self.assertLessEqual(find_candidate(fitted["role_map"]["fast"]).params_b, 1.5)
+
+        only = replace(
+            find_candidate("llama3.2:3b"),
+            id="example-wide:3b",
+            ollama_tag="example-wide:3b",
+            family="example-wide",
+        )
+        with self.assertRaises(ValueError) as caught:
+            plan_install(
+                machine,
+                {"model": "example-wide:3b", "engine": "ollama", "us_only": True, "concurrent_users": 1},
+                catalog=(only,),
+            )
+        self.assertIn("Pick a smaller model, or allow more cores.", str(caught.exception))
+
+    def test_explicit_requests_are_not_swapped_and_side_roles_stay(self):
+        from lib.models import FINANCE_ROLES, OriginError, assign_role
+
+        machine = hw(16, 2, 80, ())
+        wide = hw(32, 8, 200, ())
+        message = "is from a maker outside the United States, and US-only is on. Pick a US-maker model."
+        for box in (machine, wide):
+            with self.assertRaises(ValueError) as caught:
+                plan_install(
+                    box,
+                    {
+                        "model": "qwen2.5:0.5b",
+                        "engine": "ollama",
+                        "us_only": True,
+                        "concurrent_users": 1,
+                        "allow_unfit": True,
+                    },
+                )
+            self.assertIn(message, str(caught.exception))
+
+        kept = plan_install(
+            machine,
+            {
+                "engine": "ollama",
+                "concurrent_users": 1,
+                "us_only": True,
+                "role_map": {"vision": "qwen2.5vl:7b"},
+            },
+        )
+        self.assertEqual(kept["role_map"]["vision"], "qwen2.5vl:7b")
+        with self.assertRaises(OriginError):
+            build_env(
+                {
+                    "admin_email": "a@example.edu",
+                    "groups": ["staff"],
+                    "auth": "later",
+                    "engine": "ollama",
+                    "us_only": True,
+                    "model": kept["model"],
+                    "role_map": kept["role_map"],
+                },
+                load_versions(ROOT / "VERSIONS"),
+                {},
+            )
+
+        allowed = plan_install(
+            machine,
+            {
+                "model": "llama3.2:3b",
+                "engine": "ollama",
+                "us_only": True,
+                "allow_unfit": True,
+                "concurrent_users": 1,
+            },
+        )
+        self.assertEqual(allowed["model"], "llama3.2:3b")
+        self.assertEqual(allowed["ollama_model"], "llama3.2:3b")
+
+        finance = plan_install(machine, {"engine": "ollama", "concurrent_users": 1, "us_only": True})
+        for role in ("embed", "rerank", "vision", "guard", "speech"):
+            self.assertEqual(finance["role_map"][role], FINANCE_ROLES[role], role)
+        self.assertEqual(finance["model"], "granite3.1-moe:1b")
+        self.assertIn("Q8_0", finance["model_why"])
+        self.assertNotIn("4-bit", finance["model_why"])
+
+        with self.assertRaises(ValueError) as open_caught:
+            plan_install(
+                machine,
+                {"model": "llama3.2:3b", "engine": "ollama", "us_only": False, "concurrent_users": 1},
+            )
+        self.assertIn("Pick a smaller model, or allow more cores.", str(open_caught.exception))
+        self.assertNotIn("qwen", str(open_caught.exception))
+
+        open_plan = plan_install(machine, {"engine": "ollama", "concurrent_users": 1, "us_only": False})
+        self.assertEqual(open_plan["model"], "qwen2.5:1.5b")
+        self.assertEqual(open_plan["role_map"]["main"], open_plan["model"])
+        env = build_env(
+            {
+                "admin_email": "a@example.edu",
+                "groups": ["staff"],
+                "auth": "later",
+                "engine": "ollama",
+                "us_only": False,
+                "model": open_plan["model"],
+                "ollama_model": open_plan["ollama_model"],
+                "role_map": open_plan["role_map"],
+            },
+            load_versions(ROOT / "VERSIONS"),
+            {},
+        )
+        self.assertEqual(env["WINGMAN_ROLE_MAIN"], env["WINGMAN_MODEL"])
+        self.assertEqual(env["WINGMAN_ROLE_MAIN"], "qwen2.5:1.5b")
+
+        llama = find_candidate("llama3.2:1b")
+        self.assertEqual(llama.params_b, 1.2)
+        self.assertEqual(llama.ollama_gb, 1.23)
+        self.assertEqual(llama.ollama_quant, "Q8_0")
+        self.assertEqual(llama.maker, "Meta")
+        self.assertEqual(llama.hq_country, "US")
+        self.assertEqual(llama.licence, "Llama 3.2 Community License")
+        self.assertEqual(llama.roles, ("main", "fast"))
+        self.assertEqual(
+            llama.files,
+            (("ollama-model", "74701a8c35f6c8d9a4b91f3f3497643001d63e0c7a84e085bed452548fa88d45"),),
+        )
+        report = rank(machine, users=1, engine="ollama", us_only=True)
+        self.assertEqual(report["recommended"]["id"], "granite3.1-moe:1b")
+        self.assertIn("llama3.2:1b", {row["id"] for row in report["choices"]})
+        self.assertIn("Q8_0", next(row["why"] for row in report["choices"] if row["id"] == "llama3.2:1b"))
+        self.assertEqual(assign_role({}, "fast", "llama3.2:1b", us_only=True)["fast"], "llama3.2:1b")
+
     def test_old_compute_capability_cannot_use_vllm(self):
         report = rank(hw(64, 8, 400, (gpu(24, 6.1, "P100"),)), users=4)
         self.assertEqual(report["recommended"]["id"], "gpt-oss:20b")

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from lib.models import FINANCE_ROLES, OPEN_ROLES, machine_profile, suggest_defaults
+from lib.models import FINANCE_ROLES, OPEN_ROLES, find_candidate, machine_profile, suggest_defaults, us_company
 
 
 PRESETS = {
@@ -104,6 +104,7 @@ class Installer:
     sections: list[Section]
     values: dict
     profile: dict
+    hardware: object = None
     step: int = 0
     cursor: int = 0
     done: bool = False
@@ -243,6 +244,13 @@ class Installer:
         role_map = dict(preset.get("role_map") or {})
         if us_only and role_map.get("main"):
             model = role_map["main"]
+        if us_only and self.hardware is not None and not getattr(self.hardware, "gpus", ()):
+            current = find_candidate(model)
+            cores = int(getattr(self.hardware, "cpu_cores", 1) or 1)
+            if current is None or not us_company(current) or (cores <= 2 and current.params_b > 1.5):
+                fitted = suggest_defaults(self.hardware, self.profile, us_only=True)
+                if fitted.get("model"):
+                    model = fitted["model"]
         if self.values.get("web") == "on" and "searxng" not in addons:
             addons.append("searxng")
         if self.values.get("web") == "off":
@@ -601,7 +609,7 @@ def build_installer(hardware, *, existing: dict | None = None, lspci: str = "", 
         ),
         Section("install", "Install", "action", help_text="Writes the answers and runs the same setup the package already uses. Run it again later to change settings."),
     ]
-    installer = Installer(sections=sections, values=values, profile=profile)
+    installer = Installer(sections=sections, values=values, profile=profile, hardware=hardware)
     installer._land()
     return installer
 
