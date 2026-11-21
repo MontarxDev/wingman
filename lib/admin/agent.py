@@ -487,10 +487,24 @@ class AdminAgent:
             raise AgentError(str(exc)) from exc
 
     def _reauth(self, args: dict, actor: str) -> None:
-        code = str(args.get("totp") or "").strip()
-        secret = self._totp_secret(actor)
-        if not secret or not code or not hmac.compare_digest(code, totp_code(secret, int(time.time()))):
-            raise AgentError("This action needs a fresh authenticator code.")
+        from lib.security.controls import fresh_totp_failure
+
+        failure = fresh_totp_failure(
+            self._totp_secret(actor),
+            str(args.get("totp") or ""),
+            self.state / "secrets" / "totp-used.json",
+            actor,
+        )
+        if failure:
+            raise AgentError(failure)
+
+    def _require_downloads(self, actor: str) -> None:
+        from lib.network import download_refusal
+
+        reason = download_refusal(self.state)
+        if reason:
+            self._audit("model.download.refused", {"reason": reason}, actor or "wingman")
+            raise AgentError(reason)
 
     def _totp_secret(self, actor: str) -> str:
         folder = self.state / "secrets" / "totp"
@@ -1802,7 +1816,6 @@ class AdminAgent:
         return {"us_only": status["us_only"], "roles": status["roles"]}
 
     def models_set_role(self, args: dict, actor: str) -> dict:
-        del actor
         from lib.models import (
             ROLES,
             alias_for,
@@ -1836,11 +1849,11 @@ class AdminAgent:
             changes["TASK_MODEL"] = alias_for("task")
         from lib.models import RoleSyncError, containers_for_role_change, stage_role_change
 
+        self._require_downloads(actor)
         holder: dict = {}
 
         def pull() -> None:
-            if role == "main":
-                holder["pulled"] = self._pull_role_model(updated[role])
+            holder["pulled"] = self._pull_role_model(updated[role])
 
         def sync():
             return self._sync_aliases(updated)
@@ -1909,7 +1922,19 @@ class AdminAgent:
 
         commands = []
         item = find_candidate(name)
-        if not item or not item.ollama_tag:
+        if item is None:
+            raise AgentError(f"{name} is not in the Wingman catalog.")
+        if not item.ollama_tag:
+            if not self.execute:
+                return commands
+            from lib.catalog_feed import hash_downloaded
+            from lib.models import DigestError
+
+            folder = self.state / "models" / name.replace("/", "--")
+            try:
+                hash_downloaded(item, folder)
+            except DigestError as exc:
+                raise AgentError(str(exc)) from exc
             return commands
         pull = self._compose_argv("exec", "-T", "ollama", "ollama", "pull", item.ollama_tag)
         commands.append(pull)
@@ -1975,6 +2000,7 @@ class AdminAgent:
         previous = {item: self._env().get(f"WINGMAN_ROLE_{item.upper()}", "") for item in ROLES}
         proposed = dict(previous)
         proposed["main"] = name
+        self._require_downloads(actor)
         self._pull_role_model(name)
 
         def sync():
@@ -2043,9 +2069,9 @@ class AdminAgent:
             return {"text": f"The recommender could not read this computer: {exc}"}
 
     def models_install(self, args: dict, actor: str) -> dict:
-        del actor
         from lib.render_env import pin_embed
 
+        self._require_downloads(actor)
         name = self._catalog(str(args.get("name", "")))
         self._confirm(args, name)
         self._require_origin(name)
@@ -2126,7 +2152,7 @@ class AdminAgent:
                 mfa_ok=True,
                 hours=args.get("hours"),
                 audit_root=self.audit,
-                catalog=str(args.get("catalog") or self._env().get("WINGMAN_CATALOG_URL") or ""),
+                catalog=str(self._env().get("WINGMAN_CATALOG_URL") or ""),
             )
         except NetworkError as exc:
             raise AgentError(str(exc)) from exc
@@ -2145,7 +2171,7 @@ class AdminAgent:
                 reason=str(args.get("reason") or ""),
                 mfa_ok=True,
                 audit_root=self.audit,
-                catalog=str(args.get("catalog") or self._env().get("WINGMAN_CATALOG_URL") or ""),
+                catalog=str(self._env().get("WINGMAN_CATALOG_URL") or ""),
             )
         except NetworkError as exc:
             raise AgentError(str(exc)) from exc
@@ -2183,9 +2209,8 @@ class AdminAgent:
                 blob(args.get("catalog")),
                 blob(args.get("signature")),
                 blob(args.get("manifest")),
-                blob(args.get("public_key")),
-                str(args.get("fingerprint") or ""),
                 us_only=self._env().get("WINGMAN_US_ONLY") == "1",
+                allow_non_commercial=False,
                 actor=actor,
                 audit_root=self.audit,
                 mode=effective_mode(load_state(self.state)),
@@ -2204,32 +2229,62 @@ class AdminAgent:
                 actor=actor,
                 reason=str(args.get("reason") or ""),
                 audit_root=self.audit,
+                us_only=self._env().get("WINGMAN_US_ONLY") == "1",
+                allow_non_commercial=False,
             )
         except CatalogError as exc:
             raise AgentError(str(exc)) from exc
 
     def models_update(self, args: dict, actor: str) -> dict:
-        del actor
-        from lib.catalog_feed import apply_pinned_update, keep_aliases, raise_mismatch_alert
-        from lib.models import DigestError, ROLES, find_candidate
-        from lib.network import downloads_open, effective_mode, load_state
+        from lib.catalog_feed import (
+            CatalogError,
+            apply_pinned_update,
+            candidate_for_update,
+            keep_aliases,
+            load_catalog_state,
+            note_installed,
+            raise_mismatch_alert,
+        )
+        from lib.models import ROLES, find_candidate
+        from lib.models import DigestError, download_hf_snapshot
+        from lib.network import download_refusal
 
-        name = self._catalog(str(args.get("name") or ""))
-        self._confirm(args, name)
+        raw_name = str(args.get("name") or "")
+
+        def refuse(message: str) -> None:
+            self._audit("model.update.refused", {"model": raw_name, "reason": message}, actor)
+            raise AgentError(message)
+
+        builtin = find_candidate(raw_name)
+        approved = (load_catalog_state(self.state).get("approved") or {}).get(raw_name)
+        if builtin is None and not isinstance(approved, dict):
+            refuse("That model is not approved and is not in the built-in catalog.")
+        name = builtin.id if builtin is not None else str(approved.get("id") or raw_name)
+        if args.get("confirm") != name:
+            refuse(f"Type {name} to confirm.")
         reason = str(args.get("reason") or "").strip()
         if not reason:
-            raise AgentError("A reason is required.")
-        if not downloads_open(effective_mode(load_state(self.state))):
-            raise AgentError("Model downloads are off while the server is air-gapped.")
-        item = find_candidate(name)
-        if item is None:
-            raise AgentError("That model is not in the Wingman catalog.")
-        fetch = args.get("fetch")
-        if fetch is None:
-            from lib.models import download_hf_snapshot
+            refuse("A reason is required.")
+        blocked = download_refusal(self.state)
+        if blocked:
+            refuse(blocked)
+        if builtin is not None:
+            try:
+                self._require_origin(name)
+            except AgentError as exc:
+                refuse(str(exc))
+        try:
+            item = candidate_for_update(
+                self.state,
+                name,
+                us_only=self._env().get("WINGMAN_US_ONLY") == "1",
+                allow_non_commercial=False,
+            )
+        except CatalogError as exc:
+            refuse(str(exc))
 
-            def fetch(candidate, folder, revision):
-                download_hf_snapshot(candidate, folder, revision)
+        def fetch(candidate, folder, revision):
+            download_hf_snapshot(candidate, folder, revision)
 
         dest = self.state / "models" / name.replace("/", "--")
 
@@ -2240,7 +2295,10 @@ class AdminAgent:
         try:
             revision = apply_pinned_update(item, dest, fetch, alert=alert)
         except DigestError as exc:
-            raise AgentError(str(exc)) from exc
+            refuse(str(exc))
+        except Exception as exc:
+            refuse(str(exc))
+        note_installed(self.state, name, revision)
         env = self._env()
         role_map = {role: env.get(f"WINGMAN_ROLE_{role.upper()}", "") for role in ROLES}
         return {"model": name, "revision": revision, "aliases": keep_aliases(getattr(self, "webui", None), role_map) if getattr(self, "webui", None) else []}

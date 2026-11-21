@@ -556,6 +556,52 @@ def totp_code(secret_b32: str, when: int) -> str:
     return f"{code:06d}"
 
 
+def fresh_totp_failure(secret: str, code: str, store: Path, actor: str) -> str:
+    """Accept a current code once. An empty string means it was accepted."""
+    import hmac
+    import time
+
+    cleaned = (code or "").strip()
+    now = int(time.time())
+    matched = None
+    # The current 30 second code, plus one step either side for a slow entry.
+    for delta in (0, -30, 30, -60, 60):
+        if secret and cleaned and hmac.compare_digest(cleaned, totp_code(secret, now + delta)):
+            matched = (now + delta) // 30
+            break
+    if matched is None:
+        return "This action needs a fresh authenticator code."
+    used: dict = {}
+    if store.is_file():
+        try:
+            loaded = json.loads(store.read_text() or "{}")
+        except (OSError, json.JSONDecodeError):
+            loaded = {}
+        if isinstance(loaded, dict):
+            used = loaded
+    seen = used.get(actor)
+    if isinstance(seen, dict):
+        seen = [seen]
+    if not isinstance(seen, list):
+        seen = []
+    if any(isinstance(item, dict) and item.get("step") == matched and item.get("code") == cleaned for item in seen):
+        return "That authenticator code was already used."
+    seen.append({"step": matched, "code": cleaned})
+    if len(used) > 256:
+        for key in list(used)[:-128]:
+            used.pop(key, None)
+    used[actor] = seen[-8:]
+    store.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(store, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, (json.dumps(used) + "\n").encode())
+    finally:
+        os.close(fd)
+    return ""
+
+
 def write_lockdown(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("logins=break-glass\negress=deny-new\nlogs=keep\n")

@@ -89,6 +89,40 @@ def signed_feed(payload: dict):
     return checked["payload"], checked["proof"], raw, signature, public, fingerprint
 
 
+def attack_bundle(payload: bytes) -> tuple[bytes, bytes, str]:
+    """A signature from a second key, plus a key file that also holds the pinned key.
+
+    Returns the attacker signature, the combined public key, and the pinned fingerprint.
+    """
+    home, fingerprint, public = _key()
+    attacker = Path(tempfile.mkdtemp(prefix="wingman-catalog-attacker-"))
+    attacker.chmod(0o700)
+    generated = _gpg(
+        attacker,
+        "--gen-key",
+        text=(
+            "%no-protection\n"
+            "Key-Type: RSA\n"
+            "Key-Length: 2048\n"
+            "Name-Real: Other Key\n"
+            "Name-Email: other-key@example.invalid\n"
+            "Expire-Date: 0\n"
+            "%commit\n"
+        ),
+    )
+    if generated.returncode != 0:
+        raise AssertionError(generated.stderr)
+    exported = _gpg(attacker, "--armor", "--export", "other-key@example.invalid")
+    data = attacker / "payload"
+    data.write_bytes(payload)
+    signature = attacker / "payload.asc"
+    signed = _gpg(attacker, "--detach-sign", "--armor", "--output", str(signature), str(data))
+    if signed.returncode != 0 or exported.returncode != 0:
+        raise AssertionError(signed.stderr or exported.stderr)
+    combined = public + b"\n" + exported.stdout.encode()
+    return signature.read_bytes(), combined, fingerprint
+
+
 def prove(payload: dict):
     """Sign a catalog document and return the verified payload plus its proof."""
     payload, proof, _raw, _signature, _public, _fingerprint = signed_feed(payload)

@@ -658,25 +658,42 @@ def cmd_models_roles(args) -> None:
         print(f"{alias_for(role)}\t{role}\t{mapping.get(role, '')}")
 
 
-def _cli_totp(code: str) -> bool:
-    import hmac
-    import time
+def _read_totp(given: str) -> str:
+    """An explicit code, one line from stdin, or a prompt when a person is at the terminal."""
+    code = (given or "").strip()
+    if code:
+        return code
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().strip()
+    return getpass.getpass("Authenticator code: ").strip()
 
-    from lib.security.controls import totp_code
+
+def _cli_totp(code: str) -> None:
+    from lib.security.controls import fresh_totp_failure
 
     path = setup.STATE / "secrets" / "breakglass.totp"
-    if not path.is_file():
-        return False
-    secret = path.read_text().strip()
-    return bool(secret and code and hmac.compare_digest(code.strip(), totp_code(secret, int(time.time()))))
+    secret = path.read_text().strip() if path.is_file() else ""
+    failure = fresh_totp_failure(secret, _read_totp(code), setup.STATE / "secrets" / "totp-used.json", "root")
+    if failure:
+        raise SystemExit(failure)
+
+
+def _refuse_model_download() -> None:
+    from lib.network import download_refusal
+    from lib.security.auditlog import append_event
+
+    reason = download_refusal(setup.STATE)
+    if not reason:
+        return
+    append_event(setup.STATE / "audit", "model.download.refused", {"actor": "root", "reason": reason})
+    raise SystemExit(reason)
 
 
 def _network_switch(args, mode: str, hours=None) -> None:
     from lib.network import ADMIN_GROUP, NetworkError, switch_mode
 
     _require_root(f"network {mode}")
-    if not _cli_totp(getattr(args, "totp", "")):
-        raise SystemExit("This action needs a fresh authenticator code.")
+    _cli_totp(getattr(args, "totp", ""))
     try:
         viewed = switch_mode(
             setup.STATE,
@@ -715,6 +732,7 @@ def cmd_network_window(args) -> None:
 
 def cmd_models_set(args) -> None:
     _require_root("models set")
+    _refuse_model_download()
     from lib.models import ROLES, alias_for, assign_role, save_role_assignment
     from lib.render_env import quote_env
 
@@ -756,15 +774,24 @@ def cmd_models_set(args) -> None:
     grants = group_ids_for_models(client, env)
 
     def pull() -> None:
-        if role != "main":
-            return
         item = find_candidate(updated[role])
-        if item is None or not item.ollama_tag:
-            return
-        _compose("exec", "-T", "ollama", "ollama", "pull", item.ollama_tag)
-        from lib.setup import _verify_ollama_model
+        if item is None:
+            raise SystemExit(f"{updated[role]} is not in the Wingman catalog.")
+        if item.ollama_tag:
+            _compose("exec", "-T", "ollama", "ollama", "pull", item.ollama_tag)
+            from lib.setup import _verify_ollama_model
 
-        _verify_ollama_model(env, print, item.ollama_tag)
+            _verify_ollama_model(env, print, item.ollama_tag)
+            return
+        if item.files:
+            from lib.catalog_feed import hash_downloaded
+            from lib.models import DigestError
+
+            folder = setup.STATE / "models" / updated[role].replace("/", "--")
+            try:
+                hash_downloaded(item, folder)
+            except DigestError as exc:
+                raise SystemExit(str(exc)) from exc
 
     def sync():
         return sync_role_aliases(client, updated, grants, served_by_engine=served)
@@ -813,6 +840,7 @@ def cmd_models_set(args) -> None:
 
 def cmd_models_install(args) -> None:
     _require_root("models install")
+    _refuse_model_download()
     env_path = setup.STATE / "env"
     if not env_path.exists():
         raise SystemExit(
@@ -1333,18 +1361,18 @@ def main() -> None:
     network_online = network_sub.add_parser("online")
     network_online.add_argument("--reason", required=True)
     network_online.add_argument("--confirm", required=True)
-    network_online.add_argument("--totp", required=True)
+    network_online.add_argument("--totp", default="")
     network_online.set_defaults(func=cmd_network_online)
     network_airgap = network_sub.add_parser("airgap")
     network_airgap.add_argument("--reason", required=True)
     network_airgap.add_argument("--confirm", required=True)
-    network_airgap.add_argument("--totp", required=True)
+    network_airgap.add_argument("--totp", default="")
     network_airgap.set_defaults(func=cmd_network_airgap)
     network_window = network_sub.add_parser("window")
     network_window.add_argument("--hours", type=int, default=2)
     network_window.add_argument("--reason", required=True)
     network_window.add_argument("--confirm", required=True)
-    network_window.add_argument("--totp", required=True)
+    network_window.add_argument("--totp", default="")
     network_window.set_defaults(func=cmd_network_window)
     domain = sub.add_parser("domain")
     domain.add_argument("name")

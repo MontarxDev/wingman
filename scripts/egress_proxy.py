@@ -84,7 +84,22 @@ def load_allowlist(
     names = read_names(allow) | read_names(extra)
     if flag.is_file():
         names |= read_names(updates)
+    if _airgap_mode():
+        return set()
     return names
+
+
+def _airgap_mode() -> bool:
+    """An installed air-gap mode closes the proxy list. A missing mode file does not."""
+    root = Path(os.environ.get("WINGMAN_STATE_DIR") or os.environ.get("WINGMAN_NETWORK_STATE") or "/etc/wingman")
+    if not (root / "network-mode.json").is_file():
+        return False
+    try:
+        from lib.network import effective_mode, load_state
+
+        return effective_mode(load_state(root)) == "airgap"
+    except Exception:
+        return True
 
 
 def sni_from_client_hello(payload: bytes) -> str | None:
@@ -256,7 +271,11 @@ def read_preface(client: socket.socket, port: int) -> bytes:
 
 def _note_network(kind: str, host: str, nbytes: int = 0) -> None:
     """Record a host and a byte count when the admin asked for it. Otherwise do nothing."""
-    root = os.environ.get("WINGMAN_NETWORK_STATE")
+    root = os.environ.get("WINGMAN_NETWORK_STATE") or os.environ.get("WINGMAN_STATE_DIR")
+    if not root:
+        candidate = Path("/etc/wingman")
+        if (candidate / "network-mode.json").is_file():
+            root = str(candidate)
     if not root:
         return
     try:

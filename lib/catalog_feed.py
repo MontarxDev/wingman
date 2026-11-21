@@ -12,7 +12,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -42,6 +44,10 @@ class CatalogProof:
 
 
 _ISSUED: dict[str, str] = {}
+_ISSUED_LIMIT = 32
+_FILE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+_FILE_HASH = re.compile(r"^[0-9a-f]{64}$")
+_REVISION = re.compile(r"^[0-9a-f]{40}$")
 
 
 def _canonical(payload: dict) -> bytes:
@@ -55,6 +61,8 @@ def _digest(payload: dict) -> str:
 def _issue(payload: dict) -> CatalogProof:
     token = os.urandom(32).hex()
     _ISSUED[token] = _digest(payload)
+    while len(_ISSUED) > _ISSUED_LIMIT:
+        _ISSUED.pop(next(iter(_ISSUED)))
     return CatalogProof(token)
 
 
@@ -151,12 +159,35 @@ def _write_state(root: Path, state: dict) -> None:
     path = _state_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(state, indent=2) + "\n"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
     try:
-        os.write(fd, payload.encode())
         os.fchmod(fd, 0o600)
+        os.write(fd, payload.encode())
     finally:
         os.close(fd)
+
+
+def pinned_catalog_key(prefix: Path | None = None) -> tuple[bytes, str]:
+    """The key shipped in the install. A caller cannot hand in a different one."""
+    root = Path(prefix) if prefix is not None else Path(os.environ.get("WINGMAN_PREFIX") or "/opt/wingman")
+    key_path = root / "supply" / "catalog-pubkey.asc"
+    finger_path = root / "supply" / "catalog-fingerprint.txt"
+    if not key_path.is_file() or not finger_path.is_file():
+        raise CatalogError("The catalog public key is not installed. The catalog was refused.")
+    key = key_path.read_bytes()
+    text = key.decode("utf-8", "replace")
+    if "BEGIN PGP PUBLIC KEY BLOCK" not in text or text.lstrip().startswith("#"):
+        raise CatalogError("The catalog public key is a placeholder. The catalog was refused.")
+    fingerprint = ""
+    for line in finger_path.read_text().splitlines():
+        item = line.strip()
+        if item and not item.startswith("#"):
+            fingerprint = item.split()[0]
+            break
+    if not re.fullmatch(r"[0-9A-Fa-f]{40}", fingerprint or ""):
+        raise CatalogError("The catalog public key is a placeholder. The catalog was refused.")
+    return key, fingerprint.upper()
 
 
 def catalog_banner(revision: int, refreshed: str) -> str:
@@ -228,8 +259,6 @@ def ingest_feed(
     catalog_bytes: bytes,
     signature: bytes,
     manifest: bytes,
-    public_key: bytes,
-    fingerprint: str,
     *,
     us_only: bool = False,
     allow_non_commercial: bool = True,
@@ -237,9 +266,11 @@ def ingest_feed(
     audit_root: Path | None = None,
     actor: str = "",
     mode: str = "online",
+    prefix: Path | None = None,
 ) -> dict:
     if not downloads_open(mode):
         raise CatalogError("Catalog refresh is off while the server is air-gapped.")
+    public_key, fingerprint = pinned_catalog_key(prefix)
     checked = verify_feed_bytes(catalog_bytes, signature, manifest, public_key, fingerprint)
     payload = checked["payload"]
     proof = checked["proof"]
@@ -254,7 +285,9 @@ def ingest_feed(
     incoming = _revision(payload)
     state = load_catalog_state(root)
     current = int(state.get("revision") or 1)
-    if incoming <= current:
+    seen = int(state.get("seen_revision") or 0)
+    baseline = max(current, seen)
+    if incoming <= baseline:
         raise CatalogError("The catalog is older than the one already installed. The revision number must go up.")
     pending = []
     filtered = []
@@ -265,7 +298,9 @@ def ingest_feed(
             filtered.append(str(row["id"]))
             continue
         if _changed(row):
-            pending.append(row)
+            tagged = dict(row)
+            tagged["seen_revision"] = incoming
+            pending.append(tagged)
     state["pending"] = pending
     state["filtered"] = filtered
     state["refreshed"] = _stamp(now)
@@ -315,6 +350,8 @@ def approve_entry(
     actor: str,
     reason: str,
     audit_root: Path | None = None,
+    us_only: bool = False,
+    allow_non_commercial: bool = True,
 ) -> dict:
     why = (reason or "").strip()
     if not why:
@@ -324,6 +361,15 @@ def approve_entry(
     chosen = next((row for row in pending if str(row.get("id")) == model_id), None)
     if chosen is None:
         raise CatalogError(f"{model_id} is not waiting for approval.")
+    seen = int(state.get("seen_revision") or 0)
+    try:
+        row_seen = int(chosen.get("seen_revision") or 0)
+    except (TypeError, ValueError):
+        row_seen = 0
+    if not seen or row_seen != seen:
+        raise CatalogError("That row is from an older catalog.")
+    if not queue_eligible(chosen, us_only=us_only, allow_non_commercial=allow_non_commercial):
+        raise CatalogError("That model does not pass the US-only and license checks.")
     approved = dict(state.get("approved") or {})
     approved[model_id] = chosen
     state["approved"] = approved
@@ -361,16 +407,122 @@ def hash_downloaded(candidate, folder: Path) -> None:
             raise DigestError(f"{candidate.id} {name} SHA-256 mismatch. The file was refused.")
 
 
+def _validated_files(row: dict) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """One path segment, a 64-character hash, and a 40-character revision."""
+    revision = str(row.get("revision") or "").strip().lower()
+    if not _REVISION.fullmatch(revision):
+        raise CatalogError("The model revision is not a 40 character hash.")
+    files = []
+    for item in row.get("files") or []:
+        if not isinstance(item, dict):
+            raise CatalogError("A catalog file name was refused.")
+        name = str(item.get("name") or "")
+        digest = str(item.get("sha256") or "").strip().lower()
+        if digest.startswith("sha256:"):
+            digest = digest[7:]
+        if not _FILE_NAME.fullmatch(name) or name in {".", ".."}:
+            raise CatalogError("A catalog file name was refused.")
+        if not _FILE_HASH.fullmatch(digest):
+            raise CatalogError("A catalog file hash was refused.")
+        files.append((name, digest))
+    if not files:
+        raise CatalogError("That model has no pinned files.")
+    return revision, tuple(files)
+
+
+def candidate_for_update(root: Path, model_id: str, *, us_only: bool, allow_non_commercial: bool = False):
+    """The approved row when there is one, otherwise the built-in catalog entry.
+
+    US-only and the license check run before the candidate exists. File names,
+    hashes, and the revision are checked before an approved row can replace it.
+    """
+    from dataclasses import replace
+
+    from lib.models import Candidate
+
+    state = load_catalog_state(root)
+    approved = state.get("approved") if isinstance(state.get("approved"), dict) else {}
+    row = approved.get(model_id)
+    builtin = find_candidate(model_id)
+    if isinstance(row, dict):
+        if not queue_eligible(row, us_only=us_only, allow_non_commercial=allow_non_commercial):
+            raise CatalogError("That model does not pass the US-only and license checks.")
+        revision, files = _validated_files(row)
+        if builtin is None:
+            return Candidate(
+                id=str(row.get("id") or model_id),
+                family=str(row.get("family") or ""),
+                params_b=float(row.get("params_b") or 0),
+                layers=int(row.get("layers") or 0),
+                kv_heads=int(row.get("kv_heads") or 0),
+                head_dim=int(row.get("head_dim") or 0),
+                context=int(row.get("context") or 0),
+                tools=bool(row.get("tools")),
+                instruct=True,
+                code=False,
+                vision=False,
+                ollama_tag=str(row.get("ollama_tag") or ""),
+                ollama_gb=float(row.get("ollama_gb") or 0),
+                vllm_repo=str(row.get("vllm_repo") or ""),
+                vllm_quant=str(row.get("vllm_quant") or ""),
+                vllm_gb=float(row.get("vllm_gb") or 0),
+                quality=0,
+                maker=str(row.get("maker") or ""),
+                hq_country=str(row.get("hq_country") or ""),
+                licence=_license_text(row),
+                files=files,
+                revision=revision,
+                non_commercial=bool(row.get("non_commercial")),
+            )
+        return replace(
+            builtin,
+            revision=revision,
+            files=files,
+            hq_country=str(row.get("hq_country") or builtin.hq_country),
+            licence=_license_text(row) or builtin.licence,
+            non_commercial=bool(row.get("non_commercial")),
+        )
+    if builtin is None:
+        raise CatalogError("That model is not approved and is not in the built-in catalog.")
+    synthetic = {
+        "id": builtin.id,
+        "hq_country": builtin.hq_country,
+        "license": builtin.licence,
+        "non_commercial": builtin.non_commercial,
+    }
+    if not queue_eligible(synthetic, us_only=us_only, allow_non_commercial=True):
+        raise CatalogError("That model does not pass the US-only and license checks.")
+    return builtin
+
+
 def apply_pinned_update(candidate, dest, fetch, *, alert=None) -> str:
-    """Download the pinned revision only. A hash mismatch deletes the files."""
+    """Download beside the live folder, check the hash, then rename it into place.
+
+    A mismatch deletes the temporary folder and leaves the installed model.
+    """
     revision = snapshot_revision(candidate)
     folder = Path(dest)
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=folder.name + ".", dir=str(folder.parent)))
     try:
-        fetch(candidate, folder, revision)
-        hash_downloaded(candidate, folder)
+        fetch(candidate, staging, revision)
+        hash_downloaded(candidate, staging)
+        if folder.exists():
+            previous = folder.with_name(folder.name + ".previous")
+            if previous.exists():
+                shutil.rmtree(previous)
+            folder.rename(previous)
+            try:
+                staging.rename(folder)
+            except OSError:
+                if not folder.exists():
+                    previous.rename(folder)
+                raise
+            shutil.rmtree(previous, ignore_errors=True)
+        else:
+            staging.rename(folder)
     except Exception:
-        shutil.rmtree(folder, ignore_errors=True)
+        shutil.rmtree(staging, ignore_errors=True)
         if alert is not None:
             alert(candidate.id)
         raise

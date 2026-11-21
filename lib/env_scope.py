@@ -141,12 +141,13 @@ def require_env_text(text: str) -> None:
 
 
 def _write_private(path: Path, text: str) -> None:
-    """Create the file as mode 0600. umask cannot turn that into 0644."""
+    """Create the file as mode 0600. A symlink is refused, and the mode is set before the bytes."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
     try:
-        os.write(fd, text.encode())
         os.fchmod(fd, 0o600)
+        os.write(fd, text.encode())
     finally:
         os.close(fd)
 

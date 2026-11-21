@@ -403,6 +403,9 @@ wingman_apply_units() {
     fi
     # This boot, even if the admin agent never stays up.
     install -d -m 0750 -o root -g wingman /run/wingman
+    if ! id -u wingman-download >/dev/null 2>&1; then
+      useradd --system --no-create-home --shell /usr/sbin/nologin wingman-download || true
+    fi
     systemctl daemon-reload
     wingman_require_unit wingman-admin-agent.service
     wingman_require_oneshot wingman-sources.service

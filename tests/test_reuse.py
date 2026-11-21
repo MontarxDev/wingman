@@ -187,7 +187,7 @@ class ReuseGlueTests(unittest.TestCase):
                 "email": "ada@example.edu",
                 "confirm": "ada@example.edu",
                 "reason": "Left the department",
-                "totp": totp_code(secret, int(time.time())),
+                "totp": totp_code(secret, int(time.time()) - 30),
             },
             admin,
         )

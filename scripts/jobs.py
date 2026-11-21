@@ -218,14 +218,14 @@ def reboot() -> int:
 
 
 def _state_root() -> Path:
-    return Path(os.environ.get("WINGMAN_STATE") or "/etc/wingman")
+    return Path(os.environ.get("WINGMAN_STATE_DIR") or "/etc/wingman")
 
 
 def catalog() -> int:
     """Daily catalog refresh. Air-gap and a closed window do not fetch."""
     import urllib.request
 
-    from lib.catalog_feed import CatalogError, ingest_feed
+    from lib.catalog_feed import CatalogError, ingest_feed, pinned_catalog_key
     from lib.network import downloads_open, effective_mode, load_state
 
     root = _state_root()
@@ -239,18 +239,12 @@ def catalog() -> int:
         for line in env_path.read_text().splitlines():
             if line.startswith("WINGMAN_CATALOG_URL="):
                 url = line.split("=", 1)[1].strip().strip('"')
-    key_path = Path(os.environ.get("WINGMAN_CATALOG_PUBKEY") or "/opt/wingman/supply/catalog-pubkey.asc")
-    finger_path = Path(os.environ.get("WINGMAN_CATALOG_FINGERPRINT") or "/opt/wingman/supply/catalog-fingerprint.txt")
-    if not url or not key_path.is_file() or not finger_path.is_file():
+    try:
+        pinned_catalog_key()
+    except CatalogError:
         print("Catalog refresh is not configured. The public key is installed by the owner, not generated here.")
         return 0
-    fingerprint = ""
-    for line in finger_path.read_text().splitlines():
-        text = line.strip()
-        if text and not text.startswith("#"):
-            fingerprint = text.split()[0]
-            break
-    if not fingerprint:
+    if not url:
         print("Catalog refresh is not configured. The public key is installed by the owner, not generated here.")
         return 0
     try:
@@ -263,8 +257,6 @@ def catalog() -> int:
             catalog_bytes,
             signature,
             manifest,
-            key_path.read_bytes(),
-            fingerprint,
             us_only=(root / "env").read_text().find("WINGMAN_US_ONLY=1") >= 0 if env_path.is_file() else False,
             actor="wingman",
             audit_root=root / "audit",
@@ -297,10 +289,17 @@ def model_update() -> int:
 
 
 def network_boot() -> int:
-    from lib.network import fail_closed_on_boot, read_boot_id
+    from lib.network import NetworkError, apply_saved_rules, fail_closed_on_boot, read_boot_id
+    from lib.security.auditlog import append_event
 
     root = _state_root()
     fail_closed_on_boot(root, boot_id=read_boot_id(), audit_root=root / "audit")
+    try:
+        apply_saved_rules(root)
+    except NetworkError as exc:
+        append_event(root / "audit", "network.apply_failed", {"actor": "wingman", "reason": str(exc)})
+        print(str(exc))
+        return 0
     print("Network mode checked at boot.")
     return 0
 
