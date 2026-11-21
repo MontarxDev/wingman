@@ -38,6 +38,8 @@ units=(
   wingman-network-apply.service
   wingman-network-window.service
   wingman-network-window.timer
+  wingman-network-reconcile.service
+  wingman-network-reconcile.timer
   localdesk-job@.service
   wingman-setup.service
   localdesk-setup.service

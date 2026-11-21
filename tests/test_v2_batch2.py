@@ -812,7 +812,8 @@ class ReviewFixTests(unittest.TestCase):
             with self.assertRaises(CatalogError):
                 candidate_for_update(root, "qwen2.5:0.5b", us_only=False)
             agent = AdminAgent(root, root / "data", root / "install", execute=False)
-            (root / "env").write_text("WINGMAN_US_ONLY=1\n")
+            (root / "env").write_text("WINGMAN_US_ONLY=1\nWINGMAN_OLLAMA_PULL=1\n")
+            (root / "network-mode.json").write_text(json.dumps({"mode": "online", "applied": True}))
             with self.assertRaises(AgentError) as blocked:
                 agent.models_update(
                     {"name": "qwen2.5:0.5b", "confirm": "qwen2.5:0.5b", "reason": "Refresh it", "fetch": "not-callable"},
@@ -1007,27 +1008,32 @@ class LiveFirewallTests(unittest.TestCase):
 
     def test_install_pulls_while_the_mode_is_unapplied_and_later_pulls_stop(self):
         from lib.cli import fetch_role_model
-        from lib.setup import _download_pieces, download_installed_models
+        from lib.network import read_boot_id
+        from lib.setup import download_installed_models
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            later = datetime.now(timezone.utc) + timedelta(hours=6)
             with patch("lib.setup.STATE", root):
-                (root / "network-mode.json").write_text(json.dumps({"mode": "airgap", "applied": False}))
+                (root / "network-mode.json").write_text(
+                    json.dumps(
+                        {
+                            "mode": "airgap",
+                            "applied": False,
+                            "install_boot_id": read_boot_id(),
+                            "install_until": later.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        }
+                    )
+                )
                 names = download_installed_models({}, lambda _line: None, compose=lambda _name: None, verify=lambda _name: None)
                 self.assertEqual(names, [])
-                _download_pieces({}, gpu=False)
                 (root / "network-mode.json").write_text(json.dumps({"mode": "airgap", "applied": True}))
-                with self.assertRaises(RuntimeError) as blocked:
-                    download_installed_models({}, lambda _line: None, compose=lambda _name: None, verify=lambda _name: None)
-                self.assertIn("air-gapped", str(blocked.exception))
-                with self.assertRaises(RuntimeError):
-                    _download_pieces({}, gpu=False)
                 with patch("subprocess.run", side_effect=AssertionError("pull")):
                     with self.assertRaises(SystemExit) as refused:
                         fetch_role_model({}, "qwen3:8b", root / "env")
                 self.assertIn("air-gapped", str(refused.exception))
             events = [row["event"] for row in _audit_events(root / "audit")]
-            self.assertGreaterEqual(events.count("model.download.refused"), 2)
+            self.assertIn("model.download.refused", events)
 
     def test_boot_and_proxy_units_match_the_live_fixes(self):
         boot = (ROOT / "supply" / "host" / "wingman-network-boot.service").read_text()
@@ -1042,7 +1048,231 @@ class LiveFirewallTests(unittest.TestCase):
         self.assertIn("useradd --system --no-create-home --shell /usr/sbin/nologin wingman-download\n", host)
         self.assertNotIn("wingman-download || true", host)
         self.assertIn("User=wingman-download", proxy)
+        self.assertIn("SupplementaryGroups=wingman", proxy)
         self.assertIn("ReadWritePaths=/var/lib/wingman/network-traffic.json", proxy)
+        self.assertIn("systemctl enable wingman-network-reconcile.timer", host)
+        timer = (ROOT / "supply" / "host" / "wingman-network-reconcile.timer").read_text()
+        self.assertIn("OnUnitActiveSec=1h", timer)
+
+
+class Round3Tests(unittest.TestCase):
+    def _open_window(self, root: Path, mode: str = "airgap", boot: str = "boot-a") -> None:
+        later = datetime.now(timezone.utc) + timedelta(hours=6)
+        (root / "network-mode.json").write_text(
+            json.dumps(
+                {
+                    "mode": mode,
+                    "applied": False,
+                    "install_boot_id": boot,
+                    "install_until": later.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+            )
+        )
+
+    def test_a_setup_rerun_keeps_airgap_and_downloads_nothing(self):
+        from lib.setup import NEED_WINDOW, _airgap_reuses_images, download_installed_models, up_arguments
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "answers.json").write_text("{}\n")
+            (root / "network-mode.json").write_text(json.dumps({"mode": "airgap", "applied": True}))
+            view = seed_installed_mode(root, "online")
+            self.assertEqual(view["mode"], "airgap")
+            saved = json.loads((root / "network-mode.json").read_text())
+            self.assertEqual(saved["mode"], "airgap")
+            self.assertIs(saved["applied"], True)
+            self.assertTrue(any(row["event"] == "network.seed_kept" for row in _audit_events(root / "audit")))
+            self.assertIn("--pull", up_arguments(True, "--build"))
+            self.assertNotIn("--pull", up_arguments(False, "--build"))
+            env = {"WINGMAN_ENGINE": "ollama", "WINGMAN_MODEL": "qwen2.5:0.5b", "WINGMAN_US_ONLY": "0"}
+            with patch("lib.setup.STATE", root), patch("lib.setup._verify_ollama_model"):
+                self.assertTrue(_airgap_reuses_images())
+                pulled = []
+                download_installed_models(env, lambda _line: None, compose=pulled.append)
+                self.assertEqual(pulled, [])
+            with patch("lib.setup.STATE", root), patch(
+                "lib.setup._verify_ollama_model", side_effect=RuntimeError("missing")
+            ):
+                with self.assertRaises(RuntimeError) as blocked:
+                    download_installed_models(env, lambda _line: None, compose=pulled.append)
+                self.assertEqual(str(blocked.exception), NEED_WINDOW)
+            self.assertEqual(pulled, [])
+
+    def test_a_rerun_closes_an_open_window(self):
+        from lib.network import _write_state, read_boot_id
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "answers.json").write_text("{}\n")
+            later = datetime.now(timezone.utc) + timedelta(hours=2)
+            boot = read_boot_id()
+            (root / "network-mode.json").write_text(
+                json.dumps(
+                    {
+                        "mode": "window",
+                        "applied": True,
+                        "boot_id": boot,
+                        "until": later.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "window_opened": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    }
+                )
+            )
+            seed_installed_mode(root, "airgap")
+            self.assertEqual(json.loads((root / "network-mode.json").read_text())["mode"], "window")
+
+            def runner(argv, text):
+                del argv, text
+                return 0
+
+            with patch("lib.network.resolve_host_addresses", return_value=["10.9.9.9"]):
+                enforce_installed_mode(root, runner=runner)
+            self.assertEqual(json.loads((root / "network-mode.json").read_text())["mode"], "airgap")
+            self.assertTrue(any(row["event"] == "network.window.revert" for row in _audit_events(root / "audit")))
+            _write_state(root, {"mode": "airgap", "applied": True})
+            self.assertEqual(stat.S_IMODE((root / "network-mode.json").stat().st_mode), 0o640)
+
+    def test_an_install_window_closes_on_a_new_boot_and_after_six_hours(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._open_window(root, boot="boot-a")
+            self.assertEqual(download_refusal(root, boot_id="boot-a"), "")
+            self.assertIn("air-gapped", download_refusal(root, boot_id="boot-b"))
+            past = datetime.now(timezone.utc) - timedelta(hours=1)
+            state = json.loads((root / "network-mode.json").read_text())
+            state["install_until"] = past.strftime("%Y-%m-%dT%H:%M:%SZ")
+            (root / "network-mode.json").write_text(json.dumps(state))
+            self.assertIn("air-gapped", download_refusal(root, boot_id="boot-a", now=datetime.now(timezone.utc)))
+
+    def test_a_missing_mode_file_after_install_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "answers.json").write_text("{}\n")
+            self.assertIn("air-gapped", download_refusal(root))
+            (root / "answers.json").unlink()
+            (root / "env").write_text("WINGMAN_OLLAMA_PULL=1\n")
+            self.assertIn("air-gapped", download_refusal(root))
+
+    def test_a_crash_then_apply_saved_rules_is_airgap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            past = datetime.now(timezone.utc) - timedelta(hours=1)
+            (root / "network-mode.json").write_text(
+                json.dumps(
+                    {
+                        "mode": "window",
+                        "applied": False,
+                        "install_boot_id": "old",
+                        "install_until": past.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    }
+                )
+            )
+
+            def runner(argv, text):
+                del argv, text
+                return 0
+
+            with patch("lib.network.resolve_host_addresses", return_value=["10.9.9.9"]):
+                apply_saved_rules(root, runner=runner)
+            saved = json.loads((root / "network-mode.json").read_text())
+            self.assertIs(saved["applied"], True)
+            self.assertEqual(saved["mode"], "airgap")
+            rules = (root / "network-rules.v4").read_text()
+            self.assertNotIn("wingman-allow", rules)
+            self.assertIn("-A WINGMAN-OUT -j DROP", rules)
+            self.assertTrue(any(row["event"] == "network.install_interrupted" for row in _audit_events(root / "audit")))
+
+    def test_sets_fill_after_the_rules_open_dns(self):
+        phase = {"open": False}
+
+        def resolve(names, lookup=None):
+            del names, lookup
+            if not phase["open"]:
+                return []
+            return ["10.9.9.9"]
+
+        def runner(argv, text):
+            del text
+            if argv and argv[0] == "iptables-restore":
+                phase["open"] = True
+            if argv and argv[0] == "systemd-run":
+                return 0
+            if "-C" in argv:
+                return 1
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch("lib.network.resolve_host_addresses", side_effect=resolve):
+                switch_mode(
+                    root,
+                    actor="ada@example.edu",
+                    groups=["Wingman-Admins"],
+                    mode="window",
+                    confirm="ONLINE",
+                    reason="Resolve after the rules load",
+                    hours=1,
+                    mfa_ok=True,
+                    runner=runner,
+                )
+            text = (root / "network-ipset.txt").read_text()
+            self.assertIn("add wingman-allow 10.9.9.9 -exist", text)
+            self.assertIn("add wingman-hub 10.9.9.9 -exist", text)
+
+    def test_mixed_resolvers_split_across_iptables_and_ip6tables(self):
+        mixed = ["10.1.0.53", "2001:db8::53"]
+        internal = {"dns": ["2001:db8::10"], "time": [], "directory": [], "siem": [], "backup": []}
+        v4 = "\n".join(render_rules("online", internal=internal, resolvers=mixed))
+        from lib.network import render_ip6_rules
+
+        v6 = "\n".join(render_ip6_rules(internal=internal, resolvers=mixed, opening=True))
+        self.assertIn("-d 10.1.0.53 -p udp --dport 53 -j ACCEPT", v4)
+        self.assertNotIn("2001:db8::53", v4)
+        self.assertNotIn("2001:db8::10", v4)
+        self.assertIn("-d 2001:db8::53 -p udp --dport 53 -j ACCEPT", v6)
+        self.assertIn("-d 2001:db8::10 -p udp --dport 53 -j ACCEPT", v6)
+        self.assertIn("-j REJECT --reject-with icmp6-adm-prohibited", v6)
+        self.assertNotIn("-d 10.1.0.53", v6)
+        seen = []
+
+        def runner(argv, text):
+            seen.append((argv[0], text))
+            if "-C" in argv:
+                return 1
+            return 0
+
+        apply_network_rules(
+            render_rules("online", resolvers=mixed),
+            runner=runner,
+            ipset_text=render_ipset("airgap"),
+            ip6_rules=render_ip6_rules(resolvers=mixed, opening=True),
+        )
+        restored = {name: body for name, body in seen if name.endswith("tables-restore")}
+        self.assertIn("10.1.0.53", restored["iptables-restore"])
+        self.assertNotIn("2001:db8::53", restored["iptables-restore"])
+        self.assertIn("2001:db8::53", restored["ip6tables-restore"])
+        self.assertNotIn("10.1.0.53", restored["ip6tables-restore"])
+
+    def test_the_proxy_reads_group_state_and_an_unreadable_file_is_airgap(self):
+        from scripts.egress_proxy import load_allowlist
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            allow = root / "allow.txt"
+            allow.write_text("example.com\n")
+            updates = root / "updates.txt"
+            updates.write_text("archive.ubuntu.com\n")
+            flag = root / "flag"
+            extra = root / "extra.txt"
+            extra.write_text("")
+            (root / "network-mode.json").write_text(json.dumps({"mode": "online", "applied": True}))
+            os.chmod(root / "network-mode.json", 0o640)
+            (root / "env").write_text("WINGMAN_OLLAMA_PULL=1\n")
+            with patch.dict(os.environ, {"WINGMAN_STATE_DIR": str(root)}):
+                names = load_allowlist(allow, updates, flag, extra)
+            self.assertIn("example.com", names)
+            os.chmod(root / "network-mode.json", 0)
+            with patch.dict(os.environ, {"WINGMAN_STATE_DIR": str(root)}):
+                self.assertEqual(load_allowlist(allow, updates, flag, extra), set())
 
 
 if __name__ == "__main__":

@@ -650,7 +650,6 @@ def _download_pieces(env: dict, *, gpu: bool) -> tuple[list[tuple[str, float | N
     """
     from lib.models import find_candidate, install_ollama_pulls
 
-    _refuse_install_download()
     parts: list[tuple[str, float | None]] = [("base container images", float(_IMAGE_GB["base"]))]
     e2e = env.get("WINGMAN_E2E") == "1"
     if env.get("CONTENT_EXTRACTION_ENGINE") == "docling" and not e2e:
@@ -1074,7 +1073,10 @@ def _apply(raw: dict, log=log_print) -> dict:
         if "secret" not in key and "password" not in key and key not in {"allow_unfit", "model_warning"}
     }
     from lib.branding import commit as commit_brand
+    from lib.network import seed_installed_mode
 
+    # Before answers.json exists, so a first install is not mistaken for a re-run.
+    seed_installed_mode(STATE, str(answers.get("network_mode") or "airgap"))
     if answers.get("branding") or brand_assets:
         commit_brand(STATE / "runtime", dict(answers.get("branding") or {}), brand_assets)
     (STATE / "answers.json").write_text(json.dumps(saved, indent=2) + "\n")
@@ -1087,9 +1089,6 @@ def _apply(raw: dict, log=log_print) -> dict:
     from lib.env_scope import write_service_envs
 
     write_service_envs(env, env_path.parent / "env.d")
-    from lib.network import seed_installed_mode
-
-    seed_installed_mode(STATE, str(answers.get("network_mode") or "airgap"))
     from lib.security.mail import write_alert_config
 
     write_alert_config(STATE, answers)
@@ -1129,7 +1128,8 @@ def _apply(raw: dict, log=log_print) -> dict:
     if hold_updates:
         online.write_text('services:\n  vllm:\n    environment:\n      HF_HUB_OFFLINE: "0"\n')
         updates.write_text("open\n")
-        updates.chmod(0o600)
+        _group_readable(updates)
+        _group_readable(STATE / "egress-extra.txt")
         if hasattr(log, "begin"):
             log.begin("egress-open")
         log("Opening registry and model-host egress for this install.")
@@ -1144,9 +1144,12 @@ def _apply(raw: dict, log=log_print) -> dict:
         if hasattr(log, "begin"):
             log.begin("images")
         ensure_scanner_wheelhouse(ROOT, answers, log)
-        log("Downloading container images. The log keeps errors only. The status line shows the download.")
         services = pull_services(env)
-        _compose(env, log, "pull", *services, progress="json")
+        if _airgap_reuses_images():
+            log("Air-gap is on. Container images already on this server are reused.")
+        else:
+            log("Downloading container images. The log keeps errors only. The status line shows the download.")
+            _compose(env, log, "pull", *services, progress="json")
         built = ["skillspector"]
         if "code" in profiles_for(env):
             built.insert(0, "code-runner")
@@ -1165,16 +1168,17 @@ def _apply(raw: dict, log=log_print) -> dict:
         _compose(env, log, "build", *built, progress="plain")
 
     def _start_stack() -> None:
+        reuse = _airgap_reuses_images()
         if pull_only:
-            _compose(env, log, "up", "-d", "--build", "--force-recreate", "ollama")
+            _compose(env, log, *up_arguments(reuse, "--build", "--force-recreate", "ollama"))
             return
         if hasattr(log, "begin"):
             log.begin("assistant")
         log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
         if hold_updates:
-            _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans", extra_files=(str(online),))
+            _compose(env, log, *up_arguments(reuse, "--build", "--force-recreate", "--remove-orphans"), extra_files=(str(online),))
         else:
-            _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans")
+            _compose(env, log, *up_arguments(reuse, "--build", "--force-recreate", "--remove-orphans"))
 
     if pull_only:
         _download_images()
@@ -1199,9 +1203,7 @@ def _apply(raw: dict, log=log_print) -> dict:
     download_installed_models(env, log)
     if hasattr(log, "begin"):
         log.begin("embed")
-    log(f"Downloading the embedding model ({embed_pull}).")
-    _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", embed_pull)
-    _verify_ollama_model(env, log, embed_pull, remove_on_failure=True)
+    _pull_or_keep_model(env, log, embed_pull)
     if env.get("WINGMAN_RERANKER") == "ibm-granite/granite-embedding-reranker-english-r2" and not answers.get("e2e"):
         _preseed_reranker(env, log)
     if not pull_only:
@@ -1254,7 +1256,7 @@ def _apply(raw: dict, log=log_print) -> dict:
         _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
         if hasattr(log, "begin"):
             log.begin("restart")
-        _compose(env, log, "up", "-d", "--build", "--force-recreate")
+        _compose(env, log, *up_arguments(_airgap_reuses_images(), "--build", "--force-recreate"))
     if not answers.get("e2e"):
         if hasattr(log, "begin"):
             log.begin("check")
@@ -1677,33 +1679,82 @@ def _retire_laya(log, runner=None, *, env_path=None, src=None, functions_dir=Non
 def _preseed_reranker(env: dict, log) -> None:
     """Download the pinned Granite reranker into the Hugging Face cache.
 
-    Search can keep using it after the server returns to air-gap.
+    Search can keep using it after the server returns to air-gap. A later
+    air-gapped run keeps a snapshot that is already there.
     """
     from lib.models import download_hf_snapshot, preseed_granite_cache
+    from lib.network import download_refusal
 
     cache = Path(env.get("WINGMAN_HF_CACHE") or "/var/lib/wingman/hf-cache")
     log(f"Pre-seeding the Granite reranker into {cache} so search works while the network is closed.")
+    reason = download_refusal(STATE)
 
     def fetch(candidate, folder, revision):
+        if reason and not any(Path(folder).glob("*")):
+            raise RuntimeError(NEED_WINDOW)
+        if reason:
+            return
         download_hf_snapshot(candidate, folder, revision)
 
-    preseed_granite_cache(cache, fetch, env)
+    try:
+        preseed_granite_cache(cache, fetch, env)
+    except RuntimeError as exc:
+        if str(exc) == NEED_WINDOW:
+            _refuse_new_download(reason)
+        raise
 
 
-def _refuse_install_download() -> None:
-    """Stop an install pull while air-gap is already enforced, and audit it.
+NEED_WINDOW = "This change needs a download. Open an online window first."
 
-    Setup records the mode with applied set to false before these pulls, so
-    the first install is allowed. A later pull, after the mode is on, is not.
-    """
-    from lib.network import download_refusal
+
+def _group_readable(path: Path) -> None:
+    """0640 root:wingman so the egress proxy can read the file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_text("")
+    os.chmod(path, 0o640)
+    try:
+        import grp
+
+        os.chown(path, 0, grp.getgrnam("wingman").gr_gid)
+    except (OSError, KeyError):
+        pass
+
+
+def _airgap_reuses_images() -> bool:
+    from lib.network import enforced_airgap
+
+    return enforced_airgap(STATE)
+
+
+def up_arguments(reuse: bool, *tail: str) -> tuple[str, ...]:
+    """docker compose up. An air-gapped re-run does not pull images."""
+    pull = ("--pull", "never") if reuse else ()
+    return ("up", "-d", *pull, *tail)
+
+
+def _refuse_new_download(reason: str) -> None:
     from lib.security.auditlog import append_event
 
-    reason = download_refusal(STATE)
-    if not reason:
-        return
     append_event(STATE / "audit", "model.download.refused", {"actor": "installer", "reason": reason})
-    raise RuntimeError(reason)
+    raise RuntimeError(NEED_WINDOW)
+
+
+def _pull_or_keep_model(env: dict, log, model: str) -> None:
+    """Pull a tag, or keep one that already verifies while air-gap is enforced."""
+    from lib.network import download_refusal
+
+    reason = download_refusal(STATE)
+    if reason:
+        try:
+            _verify_ollama_model(env, log, model, remove_on_failure=False)
+        except (RuntimeError, SystemExit, OSError):
+            _refuse_new_download(reason)
+        log(f"{model} is already on this server.")
+        return
+    log(f"Downloading the Ollama model ({model}).")
+    _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
+    _verify_ollama_model(env, log, model, remove_on_failure=True)
 
 
 def download_installed_models(env: dict, log, *, compose=None, verify=None) -> list[str]:
@@ -1713,8 +1764,7 @@ def download_installed_models(env: dict, log, *, compose=None, verify=None) -> l
     afterwards. A reranker with no Ollama tag is left for its own snapshot.
     """
     from lib.models import OriginError, find_candidate, install_ollama_pulls
-
-    _refuse_install_download()
+    from lib.network import download_refusal
 
     embed_pull = str(env.get("WINGMAN_EMBED_MODEL") or "")
     embed_item = find_candidate(embed_pull)
@@ -1732,7 +1782,15 @@ def download_installed_models(env: dict, log, *, compose=None, verify=None) -> l
 
     pull = compose or default_compose
     check = verify or default_verify
+    reason = download_refusal(STATE)
     for name in names:
+        if reason:
+            try:
+                _verify_ollama_model(env, log, name, remove_on_failure=False)
+            except (RuntimeError, SystemExit, OSError):
+                _refuse_new_download(reason)
+            log(f"{name} is already on this server.")
+            continue
         log(f"Downloading the Ollama model ({name}).")
         pull(name)
         check(name)

@@ -7,6 +7,7 @@ Before=wingman-egress.service
 Type=simple
 User=wingman-download
 Group=wingman-download
+SupplementaryGroups=wingman
 EnvironmentFile=-/etc/wingman/egress-proxy.env
 Environment=WINGMAN_TRAFFIC_PATH=/var/lib/wingman/network-traffic.json
 ExecStart=/usr/bin/python3 /opt/wingman/scripts/egress_proxy.py

@@ -322,6 +322,16 @@ def network_apply() -> int:
     return 0
 
 
+def network_reconcile() -> int:
+    """Resolve allowlist addresses again. CDN addresses change."""
+    from lib.network import reconcile
+
+    root = _state_root()
+    reconcile(root, audit_root=root / "audit")
+    print("Network allowlist reconciled.")
+    return 0
+
+
 def network_revert() -> int:
     from lib.network import revert_window
 
@@ -344,6 +354,7 @@ JOBS = {
     "network-boot": network_boot,
     "network-apply": network_apply,
     "network-revert": network_revert,
+    "network-reconcile": network_reconcile,
 }
 
 

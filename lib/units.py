@@ -33,6 +33,8 @@ UNITS = (
     "wingman-network-apply.service",
     "wingman-network-window.service",
     "wingman-network-window.timer",
+    "wingman-network-reconcile.service",
+    "wingman-network-reconcile.timer",
     "localdesk-setup.service",
     "localdesk-admin-agent.service",
 )
@@ -86,6 +88,8 @@ PURGE_UNIT_FILES = (
     "wingman-network-apply.service",
     "wingman-network-window.service",
     "wingman-network-window.timer",
+    "wingman-network-reconcile.service",
+    "wingman-network-reconcile.timer",
     "localdesk-job@.service",
 )
 

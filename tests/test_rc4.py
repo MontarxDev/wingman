@@ -85,7 +85,7 @@ class UpgradeFrom024Tests(unittest.TestCase):
 
 class PurgeReinstallTests(unittest.TestCase):
     def test_purge_then_reinstall_reuses_credentials_or_requires_reset(self):
-        self.assertEqual(len(PURGE_UNIT_FILES), 23)
+        self.assertEqual(len(PURGE_UNIT_FILES), 25)
         postrm = (ROOT / "packaging" / "postrm").read_text()
         cli = (ROOT / "lib" / "cli.py").read_text()
         setup_source = (ROOT / "lib" / "setup.py").read_text()

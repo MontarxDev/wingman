@@ -64,6 +64,7 @@ ALLOW_SET = "wingman-allow"
 HUB_SET = "wingman-hub"
 PENDING_LIMIT = timedelta(hours=24)
 WINDOW_LIMIT = timedelta(hours=24)
+INSTALL_WINDOW = timedelta(hours=6)
 _HOST_RE = re.compile(
     r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
@@ -159,20 +160,28 @@ def load_state(root: Path) -> dict:
     return state
 
 
-def _write_text(path: Path, text: str) -> None:
-    """Mode 0600, set before the write, and a symlink is refused."""
+def _write_text(path: Path, text: str, *, mode: int = 0o600, group: str = "") -> None:
+    """Mode is set before the write, and a symlink is refused."""
     path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o600)
+    fd = os.open(path, flags, mode)
     try:
-        os.fchmod(fd, 0o600)
+        os.fchmod(fd, mode)
+        if group:
+            try:
+                import grp
+
+                os.fchown(fd, 0, grp.getgrnam(group).gr_gid)
+            except (OSError, KeyError):
+                pass
         os.write(fd, text.encode())
     finally:
         os.close(fd)
 
 
 def _write_state(root: Path, state: dict) -> None:
-    _write_text(_state_path(root), json.dumps(state, indent=2) + "\n")
+    """The proxy runs as wingman-download and reads this file through group wingman."""
+    _write_text(_state_path(root), json.dumps(state, indent=2) + "\n", mode=0o640, group="wingman")
 
 
 def _audit(audit_root: Path | None, event: str, fields: dict) -> None:
@@ -327,6 +336,8 @@ def render_rules(
     for kind, ports in _INTERNAL_PORTS.items():
         for address in targets.get(kind) or []:
             shown = _one_host(address)
+            if not _is_ipv4(shown):
+                continue
             for proto, port in ports:
                 rules.append(
                     f"-A WINGMAN-NETMODE -i docker0 -s {CONTAINER_SUBNET} -d {shown} -p {proto} --dport {port} -j RETURN"
@@ -336,8 +347,11 @@ def render_rules(
                 )
                 rules.append(f"-A WINGMAN-OUT -d {shown} -p {proto} --dport {port} -j ACCEPT")
     if opening:
-        for address in resolver_addresses() if resolvers is None else resolvers:
+        chosen_resolvers = resolver_addresses() if resolvers is None else resolvers
+        for address in chosen_resolvers:
             shown = _one_host(address)
+            if not _is_ipv4(shown):
+                continue
             rules.append(f"-A WINGMAN-OUT -d {shown} -p udp --dport 53 -j ACCEPT")
             rules.append(f"-A WINGMAN-OUT -d {shown} -p tcp --dport 53 -j ACCEPT")
         rules.append(f"-A WINGMAN-OUT -m set --match-set {ALLOW_SET} dst -j ACCEPT")
@@ -359,9 +373,18 @@ def render_rules(
     return rules
 
 
-def render_ip6_rules() -> list[str]:
-    """Drop IPv6. There is no IPv6 allowlist. Same-bridge and host-to-container stay open."""
-    return [
+def render_ip6_rules(
+    internal: dict[str, list[str]] | None = None,
+    resolvers: list[str] | None = None,
+    *,
+    opening: bool = False,
+) -> list[str]:
+    """Drop IPv6 except named internal hosts and, while open, the resolvers.
+
+    Host traffic is rejected, so apt and curl fall back to IPv4 at once.
+    Same-bridge and host-to-container stay open. There is no IPv6 allowlist.
+    """
+    rules = [
         ":WINGMAN-NETMODE - [0:0]",
         ":WINGMAN-OUT - [0:0]",
         "-F WINGMAN-NETMODE",
@@ -375,31 +398,73 @@ def render_ip6_rules() -> list[str]:
         "-A WINGMAN-OUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
         "-A WINGMAN-OUT -o docker0 -j ACCEPT",
         "-A WINGMAN-OUT -o br-+ -j ACCEPT",
-        "-A WINGMAN-OUT -j DROP",
     ]
+    targets = internal or {key: [] for key in _INTERNAL_PORTS}
+    for kind, ports in _INTERNAL_PORTS.items():
+        for address in targets.get(kind) or []:
+            shown = _one_host(address)
+            if _is_ipv4(shown):
+                continue
+            for proto, port in ports:
+                rules.append(f"-A WINGMAN-OUT -d {shown} -p {proto} --dport {port} -j ACCEPT")
+    if opening:
+        chosen = resolver_addresses() if resolvers is None else resolvers
+        for address in chosen:
+            shown = _one_host(address)
+            if _is_ipv4(shown):
+                continue
+            rules.append(f"-A WINGMAN-OUT -d {shown} -p udp --dport 53 -j ACCEPT")
+            rules.append(f"-A WINGMAN-OUT -d {shown} -p tcp --dport 53 -j ACCEPT")
+    rules.append("-A WINGMAN-OUT -j REJECT --reject-with icmp6-adm-prohibited")
+    return rules
 
 
-def resolver_addresses(path: Path | None = None) -> list[str]:
-    """Nameserver addresses from systemd-resolved, one host each."""
-    source = Path("/run/systemd/resolve/resolv.conf") if path is None else Path(path)
+def _is_ipv4(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address).version == 4
+    except ValueError:
+        return False
+
+
+def _read_resolvers(source: Path) -> list[str]:
     found: list[str] = []
-    if not source.is_file():
-        return found
     try:
         lines = source.read_text().splitlines()
     except OSError:
         return found
+    loopback4 = ipaddress.ip_network("127.0.0.0/8")
     for line in lines:
         parts = line.split()
         if len(parts) < 2 or parts[0] != "nameserver":
             continue
         try:
-            shown = str(ipaddress.ip_address(parts[1]))
+            address = ipaddress.ip_address(parts[1])
         except ValueError:
             continue
+        if address.version == 4 and address in loopback4:
+            continue
+        if address == ipaddress.ip_address("::1"):
+            continue
+        shown = str(address)
         if shown not in found:
             found.append(shown)
     return found
+
+
+def resolver_addresses(path: Path | None = None) -> list[str]:
+    """Nameserver addresses, one host each. Loopback resolvers are skipped.
+
+    systemd-resolved is preferred. When that file is missing, /etc/resolv.conf
+    is used instead.
+    """
+    if path is not None:
+        return _read_resolvers(Path(path))
+    primary = Path("/run/systemd/resolve/resolv.conf")
+    if primary.is_file():
+        found = _read_resolvers(primary)
+        if found:
+            return found
+    return _read_resolvers(Path("/etc/resolv.conf"))
 
 
 def render_restore(rules: list[str]) -> str:
@@ -418,18 +483,53 @@ def allow_names(mode: str, catalog: str = "") -> list[str]:
 
 
 def resolve_host_addresses(names: list[str], *, lookup=None) -> list[str]:
-    """IPv4 addresses for the ipsets. IPv6 is dropped by ip6tables, not listed here."""
+    """IPv4 addresses for the ipsets. IPv6 is dropped by ip6tables, not listed here.
+
+    A caller-supplied lookup runs in this thread. The system resolver runs in
+    daemon threads and stops after 10 seconds, because a socket timeout does
+    not bound getaddrinfo.
+    """
     import socket
 
     resolve = lookup or socket.getaddrinfo
     found: list[str] = []
     seen: set[str] = set()
-    previous = socket.getdefaulttimeout()
-    socket.setdefaulttimeout(0.4)
-    try:
+    if lookup is not None:
         return _collect_addresses(names, resolve, found, seen)
-    finally:
-        socket.setdefaulttimeout(previous)
+    return _resolve_with_deadline(names, resolve, found, seen)
+
+
+def _resolve_with_deadline(names: list[str], resolve, found: list[str], seen: set[str]) -> list[str]:
+    import threading
+    import time
+
+    pending = [name for name in names if name]
+    if not pending:
+        return found
+    results: dict[str, list] = {}
+
+    def worker(name: str) -> None:
+        try:
+            results[name] = list(resolve(name, None))
+        except OSError:
+            results[name] = []
+
+    threads = []
+    for name in pending:
+        thread = threading.Thread(target=worker, args=(name,), daemon=True)
+        thread.start()
+        threads.append(thread)
+    deadline = time.monotonic() + 10
+    for thread in threads:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        thread.join(remaining)
+
+    def finished(name: str, _port):
+        return results.get(name, [])
+
+    return _collect_addresses(pending, finished, found, seen)
 
 
 def _collect_addresses(names: list[str], resolve, found: list[str], seen: set[str]) -> list[str]:
@@ -539,14 +639,18 @@ def _ensure_jump(tool: str, chain: str, target: str, runner) -> None:
         raise NetworkError("The network rules could not be applied.")
 
 
-def apply_network_rules(rules: list[str], *, runner=None, ipset_text: str = "") -> None:
-    """Load ipsets first, then the chains. The OUTPUT jump is installed before DOCKER-USER."""
+def apply_network_rules(rules: list[str], *, runner=None, ipset_text: str = "", ip6_rules: list[str] | None = None) -> str:
+    """Load ipsets first, then the chains. The OUTPUT jump is installed before DOCKER-USER.
+
+    Returns "ipv6-missing" when ip6tables is not installed. The IPv4 rules are
+    already loaded in that case.
+    """
     if runner is None and not _privileged():
         print(
             "Network rules were not applied: this process is not root and no runner was given.",
             file=sys.stderr,
         )
-        return
+        return ""
     if not ipset_text:
         raise NetworkError("The network rules could not be applied.")
     if _invoke(["ipset", "restore"], ipset_text, runner) != 0:
@@ -556,42 +660,99 @@ def apply_network_rules(rules: list[str], *, runner=None, ipset_text: str = "") 
     _ensure_jump("iptables", "OUTPUT", "WINGMAN-OUT", runner)
     _ensure_chain("iptables", "DOCKER-USER", runner)
     _ensure_jump("iptables", "DOCKER-USER", "WINGMAN-NETMODE", runner)
-    ip6 = _invoke(["ip6tables-restore", "--noflush"], render_restore(render_ip6_rules()), runner)
+    ip6_body = ip6_rules if ip6_rules is not None else render_ip6_rules()
+    ip6 = _invoke(["ip6tables-restore", "--noflush"], render_restore(ip6_body), runner)
     if ip6 == 127:
         print("ip6tables is not installed, so IPv6 was not dropped.", file=sys.stderr)
-        return
+        return "ipv6-missing"
     if ip6 != 0:
         raise NetworkError("The network rules could not be applied.")
     _ensure_jump("ip6tables", "OUTPUT", "WINGMAN-OUT", runner)
     _ensure_chain("ip6tables", "DOCKER-USER", runner)
     _ensure_jump("ip6tables", "DOCKER-USER", "WINGMAN-NETMODE", runner)
+    return ""
 
 
-def download_refusal(root: Path) -> str:
+def _server_installed(root: Path) -> bool:
+    """True once setup has written answers or the env file."""
+    root = Path(root)
+    return (root / "answers.json").is_file() or (root / "env").is_file()
+
+
+def _mode_readable(root: Path) -> bool | None:
+    """True when the mode file can be read, False when it is absent, None when it cannot be read."""
+    path = Path(root) / "network-mode.json"
+    try:
+        if not path.is_file():
+            return False
+        path.read_bytes()
+    except OSError:
+        return None
+    return True
+
+
+def install_window_open(state: dict, *, now: datetime | None = None, boot_id: str = "") -> bool:
+    """A fresh install may download only on this boot, and only for six hours."""
+    if state.get("applied") is not False:
+        return False
+    moment = _now(now)
+    current = boot_id or read_boot_id()
+    stored = str(state.get("install_boot_id") or "")
+    if not stored or not current or stored != current:
+        return False
+    until = _parse_stamp(str(state.get("install_until") or ""))
+    if until is None or moment >= until:
+        return False
+    return True
+
+
+def enforced_airgap(root: Path, *, now: datetime | None = None, boot_id: str = "") -> bool:
+    """True when pulls must stay on disk. A fresh install window is not enforced yet."""
+    root = Path(root)
+    readable = _mode_readable(root)
+    if readable is None:
+        return True
+    if readable is False:
+        return _server_installed(root)
+    state = load_state(root)
+    if install_window_open(state, now=now, boot_id=boot_id):
+        return False
+    return effective_mode(state, now=now, boot_id=boot_id) == "airgap"
+
+
+def download_refusal(root: Path, *, now: datetime | None = None, boot_id: str = "") -> str:
     """Why a model pull is closed, or an empty string when it may proceed.
 
-    A server with no mode file is not enforcing a mode yet, so a pull is
-    allowed. Setup writes the mode before it can download images and sets
-    applied to false. The rules are loaded only after the models are verified,
-    and until then a pull is still allowed. Once the mode is applied, the pull
-    also has to see WINGMAN_OLLAMA_PULL=1.
+    A server with no mode file and no install yet is not enforcing a mode, so
+    a pull is allowed. Setup writes applied false with a six-hour boot-local
+    window before it downloads. That window is the only time applied false
+    allows a pull. Once the server is installed, a missing or unreadable mode
+    file is air-gap. After the mode is applied, a pull also has to see
+    WINGMAN_OLLAMA_PULL=1.
     """
     root = Path(root)
     flag = None
     env_path = root / "env"
-    if env_path.is_file():
-        for line in env_path.read_text().splitlines():
-            if line.startswith("WINGMAN_OLLAMA_PULL="):
-                flag = line.split("=", 1)[1].strip().strip('"')
-    if (root / "network-mode.json").is_file():
+    try:
+        if env_path.is_file():
+            for line in env_path.read_text().splitlines():
+                if line.startswith("WINGMAN_OLLAMA_PULL="):
+                    flag = line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        flag = None
+    readable = _mode_readable(root)
+    if readable is None or (readable is False and _server_installed(root)):
+        return "Model downloads are off while the server is air-gapped."
+    if readable:
         state = load_state(root)
-        if state.get("applied") is False:
+        if install_window_open(state, now=now, boot_id=boot_id):
             return ""
-        if not downloads_open(effective_mode(state)):
+        if not downloads_open(effective_mode(state, now=now, boot_id=boot_id)):
             return "Model downloads are off while the server is air-gapped."
         if flag != "1":
             return "Model downloads are off. WINGMAN_OLLAMA_PULL is not 1."
-    elif flag is not None and flag != "1":
+        return ""
+    if flag is not None and flag != "1":
         return "Model downloads are off. WINGMAN_OLLAMA_PULL is not 1."
     return ""
 
@@ -750,6 +911,61 @@ def _sync_runtime_env(root: Path, mode: str) -> None:
         return
 
 
+def _ipset_filled(text: str) -> bool:
+    return any(line.startswith("add ") for line in text.splitlines())
+
+
+def _note_ipv6(result: str, state: dict, audit_root: Path | None, mode: str) -> None:
+    if result != "ipv6-missing":
+        return
+    if state.get("alert") != "network-resolve-empty":
+        state["alert"] = "network-ipv6-unenforced"
+    _audit(
+        audit_root,
+        "network.ipv6_unenforced",
+        {"actor": state.get("actor") or "wingman", "mode": mode, "reason": "ip6tables is not installed."},
+    )
+
+
+def _load_mode_rules(
+    mode: str,
+    internal: dict,
+    catalog: str,
+    *,
+    runner,
+    audit_root: Path | None,
+    state: dict,
+) -> tuple[list[str], str]:
+    """Load rules, then resolve. DNS is accepted only after the first restore.
+
+    Online and a window load an empty ipset first so the resolver ACCEPT is
+    live, then fill the sets. An empty result is audited and does not raise.
+    """
+    opening = mode in {"online", "window"}
+    resolvers = resolver_addresses() if opening else []
+    rules = render_rules(mode, internal=internal, catalog=catalog, resolvers=resolvers)
+    ip6_rules = render_ip6_rules(internal=internal, resolvers=resolvers, opening=opening)
+    if runner is None and not _privileged():
+        return rules, render_ipset(mode, catalog)
+    if opening:
+        result = apply_network_rules(rules, runner=runner, ipset_text=render_ipset("airgap"), ip6_rules=ip6_rules)
+        filled = render_ipset(mode, catalog)
+        if _invoke(["ipset", "restore"], filled, runner) != 0:
+            raise NetworkError("The network rules could not be applied.")
+        if not _ipset_filled(filled):
+            state["alert"] = "network-resolve-empty"
+            _audit(
+                audit_root,
+                "network.resolve_empty",
+                {"actor": state.get("actor") or "wingman", "mode": mode, "reason": "No allowlist address resolved."},
+            )
+        _note_ipv6(result, state, audit_root, mode)
+        return rules, filled
+    result = apply_network_rules(rules, runner=runner, ipset_text=render_ipset("airgap"), ip6_rules=ip6_rules)
+    _note_ipv6(result, state, audit_root, mode)
+    return rules, render_ipset("airgap")
+
+
 def window_arm_argv(hours: int) -> list[str]:
     """A transient timer. It is not enabled at install and it does not survive a reboot."""
     span = _hours(hours)
@@ -813,12 +1029,18 @@ def _apply(
         "kind": kind,
     }
     targets = internal if internal is not None else load_internal(root)
-    rules = render_rules(mode, internal=targets, catalog=catalog)
-    ipset_text = render_ipset(mode, catalog)
-    state["rules"] = rules
+    rules: list[str] = []
+    ipset_text = ""
     try:
-        if runner is not None or _privileged():
-            apply_network_rules(rules, runner=runner, ipset_text=ipset_text)
+        rules, ipset_text = _load_mode_rules(
+            mode,
+            targets,
+            catalog,
+            runner=runner,
+            audit_root=audit_root,
+            state=state,
+        )
+        state["rules"] = rules
         if mode == "window":
             _arm_window(root, int(state["hours"]), runner)
         elif runner is not None or _privileged():
@@ -878,7 +1100,7 @@ def _apply(
         },
     )
     viewed = _view(state, now=now, boot_id=state.get("boot_id") or "", root=root)
-    viewed["alert"] = "network-mode"
+    viewed["alert"] = str(state.get("alert") or "network-mode")
     return viewed
 
 
@@ -1049,13 +1271,19 @@ def fail_closed_on_boot(root: Path, *, boot_id: str, now: datetime | None = None
 
 def reconcile(root: Path, *, now: datetime | None = None, boot_id: str = "", audit_root: Path | None = None) -> dict:
     state = load_state(root)
+    if state.get("applied") is False and not install_window_open(state, now=now, boot_id=boot_id):
+        try:
+            _finish_interrupted_install(root, state, runner=None, audit_root=audit_root, now=now, boot_id=boot_id)
+        except NetworkError:
+            pass
+        state = load_state(root)
     if state.get("mode") == "window" and effective_mode(state, now=now, boot_id=boot_id) == "airgap":
         return revert_window(root, now=now, boot_id=boot_id, audit_root=audit_root)
     # CDN addresses change. Resolve them again while the mode is still open.
     mode = effective_mode(state, now=now, boot_id=boot_id)
     if mode in {"online", "window"} and state.get("applied") is not False:
         try:
-            apply_saved_rules(root)
+            apply_saved_rules(root, now=now, boot_id=boot_id)
         except NetworkError:
             pass
     return _view(load_state(root), now=now, boot_id=boot_id, root=root)
@@ -1071,20 +1299,87 @@ def _catalog_from_env(root: Path) -> str:
     return catalog
 
 
-def apply_saved_rules(root: Path, *, runner=None) -> None:
+def _recorded_mode(state: dict) -> str:
+    """The mode to load after an interrupted install. A window is air-gap."""
+    mode = state.get("mode") if state.get("mode") in MODES else "airgap"
+    if mode == "window":
+        return "airgap"
+    return mode
+
+
+def _finish_interrupted_install(
+    root: Path,
+    state: dict,
+    *,
+    runner,
+    audit_root: Path | None,
+    now: datetime | None,
+    boot_id: str,
+) -> None:
+    """An install that died before the mode was applied must not come up online by accident.
+
+    The recorded mode is loaded. A window is air-gap, because rendering a window
+    is the online ruleset.
+    """
+    moment = _now(now)
+    chosen = _recorded_mode(state)
+    _audit(
+        audit_root if audit_root is not None else Path(root) / "audit",
+        "network.install_interrupted",
+        {
+            "actor": "wingman",
+            "at": _stamp(moment),
+            "mode": chosen,
+            "reason": "Setup did not finish, so the recorded mode was applied.",
+        },
+    )
+    _apply(
+        root,
+        state,
+        mode=chosen,
+        actor="wingman",
+        reason="Setup did not finish, so the recorded mode was applied.",
+        kind="switch",
+        now=moment,
+        boot_id=boot_id or read_boot_id(),
+        hours=None,
+        audit_root=audit_root if audit_root is not None else Path(root) / "audit",
+        catalog=_catalog_from_env(root),
+        internal=load_internal(root),
+        runner=runner,
+    )
+
+
+def apply_saved_rules(root: Path, *, runner=None, now: datetime | None = None, boot_id: str = "") -> None:
     """Apply the mode that is in effect now. A failed online apply loads the air-gap rules."""
     state = load_state(root)
-    mode = effective_mode(state)
+    if state.get("applied") is False and install_window_open(state, now=now, boot_id=boot_id):
+        return
+    if state.get("applied") is False and not install_window_open(state, now=now, boot_id=boot_id):
+        _finish_interrupted_install(
+            root,
+            state,
+            runner=runner,
+            audit_root=Path(root) / "audit",
+            now=now,
+            boot_id=boot_id,
+        )
+        return
+    mode = effective_mode(state, now=now, boot_id=boot_id)
     catalog = _catalog_from_env(root)
     internal = load_internal(root)
-    rules = render_rules(mode, internal=internal, catalog=catalog)
     try:
-        apply_network_rules(rules, runner=runner, ipset_text=render_ipset(mode, catalog))
+        _load_mode_rules(mode, internal, catalog, runner=runner, audit_root=Path(root) / "audit", state=state)
     except NetworkError:
         if mode == "airgap":
             raise
         airgap_rules = render_rules("airgap", internal=internal, catalog=catalog)
-        apply_network_rules(airgap_rules, runner=runner, ipset_text=render_ipset("airgap", catalog))
+        apply_network_rules(
+            airgap_rules,
+            runner=runner,
+            ipset_text=render_ipset("airgap", catalog),
+            ip6_rules=render_ip6_rules(internal=internal, opening=False),
+        )
         failed = dict(state)
         failed["mode"] = "airgap"
         failed["alert"] = "network-apply-failed"
@@ -1097,20 +1392,58 @@ def apply_saved_rules(root: Path, *, runner=None) -> None:
         raise NetworkError("The network rules could not be applied, so the server stayed air-gapped.")
 
 
-def seed_installed_mode(root: Path, mode: str, *, actor: str = "installer") -> dict:
-    """Record the mode. Setup loads the rules after the model pulls, not here."""
+def seed_installed_mode(
+    root: Path,
+    mode: str,
+    *,
+    actor: str = "installer",
+    now: datetime | None = None,
+    boot_id: str = "",
+    audit_root: Path | None = None,
+) -> dict:
+    """Record a fresh install. A later setup run leaves an enforced mode alone.
+
+    applied false is only for a server that has no mode file and no saved
+    answers yet. Legacy files with no applied key count as enforced. A re-run
+    audits network.seed_kept and does not open another download window.
+    """
+    root = Path(root)
+    moment = _now(now)
+    current_boot = boot_id or read_boot_id()
+    state = dict(load_state(root))
+    prior = (root / "answers.json").is_file() or (root / "env").is_file()
+    readable = _mode_readable(root)
+    if readable is None:
+        prior = True
+    elif readable:
+        prior = True
+    if prior and not install_window_open(state, now=moment, boot_id=current_boot):
+        folder = audit_root if audit_root is not None else root / "audit"
+        _audit(
+            folder,
+            "network.seed_kept",
+            {
+                "actor": actor,
+                "at": _stamp(moment),
+                "mode": state.get("mode") or "airgap",
+                "reason": "Setup ran again. The network mode was left as it is.",
+            },
+        )
+        return _view(state, now=moment, boot_id=current_boot, root=root)
+    if prior and install_window_open(state, now=moment, boot_id=current_boot):
+        return _view(state, now=moment, boot_id=current_boot, root=root)
     chosen = mode_for_preset(mode)
     if chosen == "window":
         chosen = "airgap"
-    moment = _now()
-    state = dict(load_state(root))
     state["mode"] = chosen
     state["actor"] = actor
     state["reason"] = "Preset default from setup."
     state["at"] = _stamp(moment)
     state["kind"] = "switch"
-    state["boot_id"] = read_boot_id()
+    state["boot_id"] = current_boot
     state["applied"] = False
+    state["install_boot_id"] = current_boot
+    state["install_until"] = _stamp(moment + INSTALL_WINDOW)
     state["pending"] = None
     state["hours"] = 0
     state["until"] = ""
@@ -1128,8 +1461,25 @@ def seed_installed_mode(root: Path, mode: str, *, actor: str = "installer") -> d
 
 
 def enforce_installed_mode(root: Path, *, runner=None) -> dict:
-    """Load the mode recorded by setup. This is the last setup step."""
+    """Load the mode recorded by setup. This is the last setup step.
+
+    A setup re-run that finds an open window closes it and audits that close.
+    """
     state = load_state(root)
+    moment = _now()
+    boot = read_boot_id()
+    if effective_mode(state, now=moment, boot_id=boot) == "window":
+        _audit(
+            Path(root) / "audit",
+            "network.window.revert",
+            {
+                "actor": "installer",
+                "at": _stamp(moment),
+                "reason": "Setup ran again, so the online window closed.",
+                "from": "window",
+                "to": "airgap",
+            },
+        )
     chosen = state.get("mode") if state.get("mode") in MODES else "airgap"
     if chosen == "window":
         chosen = "airgap"

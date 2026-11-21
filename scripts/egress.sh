@@ -261,6 +261,16 @@ install -d -m 0750 /etc/wingman
   } > /etc/wingman/egress-proxy.env
 )
 chmod 0600 /etc/wingman/egress-proxy.env
+if [[ ! -e "${extra}" ]]; then
+  install -m 0640 -o root -g wingman /dev/null "${extra}" 2>/dev/null || install -m 0640 /dev/null "${extra}"
+else
+  chgrp wingman "${extra}" 2>/dev/null || true
+  chmod 0640 "${extra}" || true
+fi
+if [[ -e "${flag}" ]]; then
+  chgrp wingman "${flag}" 2>/dev/null || true
+  chmod 0640 "${flag}" || true
+fi
 
 start_proxy() {
   local proxy="${ROOT}/scripts/egress_proxy.py"

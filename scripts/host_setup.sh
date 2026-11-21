@@ -398,6 +398,8 @@ wingman_apply_units() {
     done
     wingman_install_unit wingman-network-boot.service "${root}"
     wingman_install_unit wingman-network-apply.service "${root}"
+    wingman_install_unit wingman-network-reconcile.service "${root}"
+    wingman_install_unit wingman-network-reconcile.timer "${root}"
     install -D -m 0644 "${root}/supply/host/tmpfiles.d/wingman.conf" /etc/tmpfiles.d/wingman.conf
     if command -v systemd-tmpfiles >/dev/null 2>&1; then
       systemd-tmpfiles --create /etc/tmpfiles.d/wingman.conf || true
@@ -428,6 +430,7 @@ wingman_apply_units() {
     wingman_require_unit wingman-model-update.timer
     wingman_require_unit wingman-network-boot.service
     systemctl enable wingman-network-apply.service
+    systemctl enable wingman-network-reconcile.timer
     # The proxy binds the egress gateway. That address does not exist until
     # egress.sh creates the bridge, which retries this service.
     systemctl enable --now wingman-egress-proxy.service || true

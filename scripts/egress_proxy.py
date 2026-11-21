@@ -81,25 +81,43 @@ def load_allowlist(
     """Standing names, the extra file, and the update list while its flag exists."""
     if allow is None or updates is None or flag is None or extra is None:
         allow, updates, flag, extra = configured_paths()
-    names = read_names(allow) | read_names(extra)
-    if flag.is_file():
-        names |= read_names(updates)
-    if _airgap_mode():
+    try:
+        names = read_names(allow) | read_names(extra)
+        try:
+            updates_open = flag.is_file()
+        except OSError:
+            return set()
+        if updates_open:
+            names |= read_names(updates)
+        if _airgap_mode():
+            return set()
+    except OSError:
         return set()
     return names
 
 
 def _airgap_mode() -> bool:
-    """An installed air-gap mode closes the proxy list. A missing mode file does not."""
-    root = Path(os.environ.get("WINGMAN_STATE_DIR") or os.environ.get("WINGMAN_NETWORK_STATE") or "/etc/wingman")
-    if not (root / "network-mode.json").is_file():
-        return False
-    try:
-        from lib.network import effective_mode, load_state
+    """An installed air-gap mode closes the proxy list.
 
+    A missing mode file allows traffic only before setup has written answers
+    or the env file. After that, a missing or unreadable mode file is air-gap.
+    applied false allows traffic only during the install window.
+    """
+    root = Path(os.environ.get("WINGMAN_STATE_DIR") or os.environ.get("WINGMAN_NETWORK_STATE") or "/etc/wingman")
+    try:
+        from lib.network import effective_mode, install_window_open, load_state
+
+        path = root / "network-mode.json"
+        try:
+            present = path.is_file()
+        except OSError:
+            return True
+        if not present:
+            from lib.network import _server_installed
+
+            return _server_installed(root)
         state = load_state(root)
-        # Setup records the mode before the image pull and sets applied to false.
-        if state.get("applied") is False:
+        if install_window_open(state):
             return False
         return effective_mode(state) == "airgap"
     except Exception:
