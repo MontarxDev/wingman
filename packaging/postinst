@@ -6,6 +6,19 @@ if [[ "${1:-}" != "configure" ]]; then
   exit 0
 fi
 
+# dpkg-deb --root-owner-group leaves /opt/wingman root:root 0750. The egress
+# proxy runs as wingman-download and reads that tree through group wingman.
+if ! getent group wingman >/dev/null 2>&1; then
+  groupadd --system wingman
+fi
+if ! id -u wingman-download >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /usr/sbin/nologin wingman-download
+fi
+usermod -aG wingman wingman-download
+if [[ -d /opt/wingman ]]; then
+  chgrp -R wingman /opt/wingman
+fi
+
 if [[ -f /opt/wingman/scripts/promote-env.sh ]]; then
   # shellcheck disable=SC1091
   . /opt/wingman/scripts/promote-env.sh

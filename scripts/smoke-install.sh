@@ -50,6 +50,56 @@ if [[ "${missing}" -ne 0 ]]; then
   exit 1
 fi
 wingman version
+# No systemd here, so this does not start units. It does check that each
+# non-root User can read the script that unit executes.
+python3 - <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+
+units = list(Path("/opt/wingman/supply/host").glob("*.service"))
+units += list(Path("/lib/systemd/system").glob("wingman-*.service"))
+failed = False
+for unit in units:
+    user = ""
+    scripts = []
+    for line in unit.read_text().splitlines():
+        if line.startswith("User="):
+            user = line.split("=", 1)[1].strip()
+        elif line.startswith("ExecStart="):
+            scripts.extend(
+                token
+                for token in line.split("=", 1)[1].split()
+                if token.startswith("/") and token.endswith((".py", ".sh"))
+            )
+    if not user or user == "root":
+        continue
+    for script in scripts:
+        read = subprocess.run(["runuser", "-u", user, "--", "test", "-r", script], check=False)
+        if read.returncode != 0:
+            print(f"{user} cannot read {script}", file=sys.stderr)
+            failed = True
+            continue
+        if script.endswith(".py"):
+            parsed = subprocess.run(
+                [
+                    "runuser",
+                    "-u",
+                    user,
+                    "--",
+                    "python3",
+                    "-c",
+                    "import ast,sys; ast.parse(open(sys.argv[1]).read())",
+                    script,
+                ],
+                check=False,
+            )
+            if parsed.returncode != 0:
+                print(f"{user} cannot parse {script}", file=sys.stderr)
+                failed = True
+if failed:
+    sys.exit(1)
+PY
 # No systemd in this container, so nothing enables the boot unit or the
 # reconcile timer. This does not cover that install order. It does check the
 # boot job's first run: no mode file must not write one or load air-gap.

@@ -260,7 +260,8 @@ install -d -m 0750 /etc/wingman
     printf 'WINGMAN_EGRESS_GATEWAY=%s\n' "${gateway}"
   } > /etc/wingman/egress-proxy.env
 )
-chmod 0600 /etc/wingman/egress-proxy.env
+chgrp wingman /etc/wingman/egress-proxy.env
+chmod 0640 /etc/wingman/egress-proxy.env
 if [[ ! -e "${extra}" ]]; then
   install -m 0640 -o root -g wingman /dev/null "${extra}" 2>/dev/null || install -m 0640 /dev/null "${extra}"
 else

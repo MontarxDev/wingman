@@ -256,6 +256,11 @@ wingman_apply_accounts() {
     useradd --system --gid wingman --home-dir /var/lib/wingman --shell /usr/sbin/nologin --comment "Wingman service" wingman
   fi
   install -d -m 0750 -o wingman -g wingman /var/lib/wingman
+  # install.sh resets the tree to root:root. The deb's postinst sets the group;
+  # this covers a checkout install and a second run.
+  if [[ -d /opt/wingman ]]; then
+    chgrp -R wingman /opt/wingman
+  fi
   install -d -m 2770 -o root -g wingman /srv/wingman/shared /srv/wingman/backups /etc/wingman /etc/wingman/ingest
   chmod 750 /etc/wingman
   install -d -m 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/secrets/totp /etc/wingman/runtime
@@ -417,6 +422,7 @@ wingman_apply_units() {
     if ! id -u wingman-download >/dev/null 2>&1; then
       useradd --system --no-create-home --shell /usr/sbin/nologin wingman-download
     fi
+    usermod -aG wingman wingman-download
     install -d -m 0755 /var/lib/wingman
     if [[ ! -e /var/lib/wingman/network-traffic.json ]]; then
       install -m 0640 -o wingman-download -g wingman-download /dev/null /var/lib/wingman/network-traffic.json
