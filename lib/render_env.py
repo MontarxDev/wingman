@@ -216,6 +216,8 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "Lower the resident models or pick a larger GPU."
         )
     hybrid = bool(answers.get("hybrid_search")) and not answers.get("e2e") and not small_model and bool(reranker)
+    raw_roles = answers.get("role_map") or {}
+    task_model = str(raw_roles.get("task") or "") if "task" in raw_roles else ("" if us_only else "qwen2.5:0.5b")
     chat_vllm = engine in {"vllm", "both"}
     chat_ollama = engine in {"ollama", "both"}
     docling = "docling" not in set(_csv(answers.get("skip_profiles"))) and not answers.get("skip_docling")
@@ -302,8 +304,8 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "ENABLE_TAGS_GENERATION": "false",
             "ENABLE_FOLLOW_UP_GENERATION": "false",
             # Titles, tags, follow-ups, and search queries use this alias when those switches are turned on.
-            "TASK_MODEL": alias_for("task"),
-            "WINGMAN_TASK_MODEL": role_map.get("task") or "qwen2.5:0.5b",
+            "TASK_MODEL": alias_for("task") if task_model else "",
+            "WINGMAN_TASK_MODEL": task_model,
             **meeting_notes_env(),
             "ENABLE_OLLAMA_API": _flag(chat_ollama),
             "OLLAMA_BASE_URL": "http://ollama-proxy:11434",
@@ -373,8 +375,10 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
         }
     )
     for role in ROLES:
-        env[f"WINGMAN_ALIAS_{role.upper()}"] = alias_for(role)
-        env[f"WINGMAN_ROLE_{role.upper()}"] = str(role_map.get(role) or "")
+        chosen = str(role_map.get(role) or "")
+        env[f"WINGMAN_ROLE_{role.upper()}"] = chosen
+        if chosen:
+            env[f"WINGMAN_ALIAS_{role.upper()}"] = alias_for(role)
     if answers.get("e2e"):
         # Open WebUI keeps its own default on a normal install. E2E turns on
         # DEBUG so a knowledge create that never returns still leaves a trace.
