@@ -730,6 +730,68 @@ def cmd_network_window(args) -> None:
     _network_switch(args, "window", args.hours)
 
 
+def _ollama_pull_in_use(env: dict, pull_name: str) -> bool:
+    """True when a saved role or the chat model already points at this tag."""
+    from lib.models import ROLES, find_candidate
+    from lib.render_env import pin_embed
+
+    wanted = pin_embed(pull_name)
+    raw_names = [env.get("WINGMAN_MODEL"), env.get("WINGMAN_OLLAMA_MODEL")]
+    raw_names.extend(env.get(f"WINGMAN_ROLE_{role.upper()}") for role in ROLES)
+    for raw in raw_names:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        if text == pull_name or pin_embed(text) == wanted:
+            return True
+        item = find_candidate(text)
+        if item is not None and item.ollama_tag and pin_embed(item.ollama_tag) == wanted:
+            return True
+    return False
+
+
+def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
+    """Download and hash-check a role model before its alias is saved."""
+    from lib.models import DigestError, HF_DIR, download_hf_snapshot, ensure_allowed, find_candidate, install_snapshot, parse_flag
+    from lib.render_env import pin_embed
+
+    item = find_candidate(model_id)
+    if item is None:
+        raise SystemExit(f"{model_id} is not in the Wingman catalog.")
+    if parse_flag(env.get("WINGMAN_US_ONLY")):
+        ensure_allowed(model_id, us_only=True)
+    if not item.ollama_tag:
+        dest = HF_DIR() / model_id.replace("/", "--")
+        try:
+            install_snapshot(item, dest, download_hf_snapshot, environ=env)
+        except DigestError as exc:
+            raise SystemExit(str(exc)) from exc
+        return item.id
+    pull_name = pin_embed(item.ollama_tag)
+    subprocess.run(
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_path),
+            "--project-directory",
+            str(setup.ROOT / "compose"),
+            "-f",
+            str(setup.COMPOSE),
+            "exec",
+            "-T",
+            "ollama",
+            "ollama",
+            "pull",
+            pull_name,
+        ],
+        check=True,
+        cwd=setup.ROOT / "compose",
+    )
+    setup._verify_ollama_model(env, print, pull_name, remove_on_failure=not _ollama_pull_in_use(env, pull_name))
+    return pull_name
+
+
 def cmd_models_set(args) -> None:
     _require_root("models set")
     _refuse_model_download()
@@ -746,9 +808,17 @@ def cmd_models_set(args) -> None:
     _refuse_origin(args.model, env)
     current = {item: env.get(f"WINGMAN_ROLE_{item.upper()}", "") for item in ROLES}
     try:
-        updated = assign_role(current, role, args.model, us_only=env.get("WINGMAN_US_ONLY") == "1")
+        updated = assign_role(current, role, args.model, us_only=parse_flag(env.get("WINGMAN_US_ONLY")))
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+    try:
+        fetch_role_model(env, updated[role], env_path)
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"{updated[role]} was not saved. The download failed: {exc}") from exc
+    except OSError as exc:
+        raise SystemExit(f"{updated[role]} was not saved. The download could not be started: {exc}") from exc
+    except RuntimeError as exc:
+        raise SystemExit(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
     updates = {
         f"WINGMAN_ROLE_{role.upper()}": updated[role],
         f"WINGMAN_ALIAS_{role.upper()}": alias_for(role),
@@ -861,7 +931,9 @@ def cmd_models_install(args) -> None:
         raise SystemExit(str(exc)) from exc
     snapshot = getattr(args, "snapshot", "") or ""
     if engine == "vllm" or not item.ollama_tag:
-        dest = Path(snapshot) if snapshot else Path("/var/lib/wingman/hf") / args.name.replace("/", "--")
+        from lib.models import HF_DIR
+
+        dest = Path(snapshot) if snapshot else HF_DIR() / args.name.replace("/", "--")
 
         def fetch(candidate, folder, revision):
             if snapshot:

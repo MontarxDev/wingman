@@ -908,7 +908,7 @@ class ReviewFixTests(unittest.TestCase):
         kept = FakeAPI()
         kept.rows["wingman-main"] = {"id": "wingman-main", "base_model_id": "llama3.1:8b", "is_active": True}
         cleared = sync_role_aliases(kept, {"main": ""})
-        self.assertTrue(any(row["action"] == "deactivate" for row in cleared))
+        self.assertEqual(cleared[0]["action"], "deactivate")
         self.assertFalse(kept.rows["wingman-main"]["is_active"])
 
     def test_ollama_ignores_a_set_vllm_served_name(self):
