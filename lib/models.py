@@ -541,19 +541,27 @@ def find_candidate(model_id: str, catalog: tuple[Candidate, ...] | list[Candidat
     return None
 
 
+def HF_DIR() -> Path:
+    """Hugging Face snapshot directory. WINGMAN_HF_DIR overrides the default."""
+    return Path(env_get("WINGMAN_HF_DIR") or "/var/lib/wingman/hf")
+
+
 def install_ollama_pulls(env: dict) -> list[str]:
     """Distinct Ollama tags to pull and hash-check during install.
 
-    Chat-capable roles are main, fast, task, vision, code, and help. The
-    embedding model is included. A reranker is included only when it has an
-    Ollama tag; the pinned Hugging Face reranker is not an Ollama pull.
-    US-only refuses a maker outside the United States before the tag is returned.
+    Chat-capable roles are main, fast, task, vision, code, and help. vLLM
+    serves main, so that engine skips the chat model and the main role.
+    The embedding model is included. A reranker is included only when it has
+    an Ollama tag. An id with no catalog Ollama tag is refused instead of
+    being passed to `ollama pull`. US-only refuses a maker outside the
+    United States before the tag is returned.
     """
     us_only = parse_flag(env.get("WINGMAN_US_ONLY"))
+    engine = str(env.get("WINGMAN_ENGINE") or "ollama").strip().lower()
     ordered: list[str] = []
     seen: set[str] = set()
 
-    def add(raw: str) -> None:
+    def add(raw: str, *, optional_tag: bool = False) -> None:
         text = str(raw or "").strip()
         if not text:
             return
@@ -562,9 +570,11 @@ def install_ollama_pulls(env: dict) -> list[str]:
         if us_only:
             ensure_allowed(text, us_only=True)
         item = find_candidate(text)
-        if item is not None and not item.ollama_tag:
-            return
-        tag = item.ollama_tag if item is not None else text
+        if item is None or not item.ollama_tag:
+            if optional_tag and item is not None:
+                return
+            raise RuntimeError(f"{text} is not in the catalog, so it has no Ollama tag and cannot be pulled.")
+        tag = item.ollama_tag
         if ":latest" in tag:
             raise RuntimeError(f"Refusing to download a floating tag ({tag}).")
         if tag in seen:
@@ -572,11 +582,14 @@ def install_ollama_pulls(env: dict) -> list[str]:
         seen.add(tag)
         ordered.append(tag)
 
-    add(env.get("WINGMAN_OLLAMA_MODEL") or env.get("WINGMAN_MODEL") or "")
-    for role in ("main", "fast", "task", "vision", "code", "help"):
+    if engine != "vllm":
+        add(env.get("WINGMAN_OLLAMA_MODEL") or "")
+        add(env.get("WINGMAN_MODEL") or "")
+        add(env.get("WINGMAN_ROLE_MAIN") or "")
+    for role in ("fast", "task", "vision", "code", "help"):
         add(env.get(f"WINGMAN_ROLE_{role.upper()}") or "")
     add(env.get("WINGMAN_EMBED_MODEL") or "")
-    add(env.get("WINGMAN_RERANKER") or "")
+    add(env.get("WINGMAN_RERANKER") or "", optional_tag=True)
     return ordered
 
 
@@ -1375,7 +1388,7 @@ def rank(
     fits.sort(key=sort_key, reverse=True)
     recommended = fits[0] if fits else None
     alternatives = fits[1:6]
-    embed, reranker, hybrid = auxiliaries(hardware)
+    embed, reranker, hybrid = auxiliaries(hardware, us_only=us_only)
     if recommended is None:
         empty = "No catalog model fits this computer with tool calling and a 32k context."
         if requested == "vllm":
@@ -1412,9 +1425,10 @@ def rank(
     }
 
 
-def auxiliaries(hardware: Hardware) -> tuple[str, str, bool]:
+def auxiliaries(hardware: Hardware, *, us_only: bool = False) -> tuple[str, str, bool]:
     tight_cpu = not hardware.pool and hardware.ram_gb < 12
-    embed = "all-minilm" if tight_cpu else "nomic-embed-text"
+    # all-minilm is UKP Lab in Germany. US-only stays on the pinned US embedder.
+    embed = "nomic-embed-text" if us_only or not tight_cpu else "all-minilm"
     if hardware.vram_gb >= 24 or hardware.ram_gb >= 32:
         hybrid = hardware.vram_gb >= 24 or hardware.ram_gb >= 64
         return embed, GRANITE_RERANKER, hybrid
@@ -1488,6 +1502,61 @@ def _cpu_default_ok(item: Candidate | None, hardware: Hardware, us_only: bool) -
     return True
 
 
+def _model_fits_machine(item: Candidate, hardware: Hardware) -> bool:
+    """CPU parameter cap, or the file size against GPU memory when a card is present."""
+    if not hardware.pool and item.params_b > _cpu_param_cap(hardware.cpu_cores) + 1e-9:
+        return False
+    engine = "vllm" if hardware.pool else "ollama"
+    return resident_memory(item.id) <= _budget(hardware, engine) + 1e-9
+
+
+def _fit_side_roles(roles: dict, hardware: Hardware, catalog, *, us_only: bool) -> tuple[dict, list[str]]:
+    """Drop chat side roles that are over this computer's CPU or memory cap.
+
+    A fitting catalog model for that role replaces one that is too big. When
+    none fits, the role is left empty so no alias is published. An explicit
+    model from outside the United States is left in place when US-only is on,
+    so the env builder can refuse it.
+    """
+    updated = {str(key): str(value) for key, value in roles.items()}
+    notes: list[str] = []
+    search = MODEL_CATALOG if catalog is CATALOG else catalog
+    for role in ("fast", "task", "vision", "code", "help"):
+        current_id = str(updated.get(role) or "").strip()
+        if not current_id:
+            continue
+        item = find_candidate(current_id, search) or find_candidate(current_id)
+        if item is None:
+            continue
+        if us_only and not us_company(item):
+            continue
+        if _model_fits_machine(item, hardware):
+            continue
+        fitting = [
+            candidate
+            for candidate in search
+            if role in candidate.roles and (not us_only or us_company(candidate)) and _model_fits_machine(candidate, hardware)
+        ]
+        if fitting:
+            best = max(fitting, key=lambda candidate: (candidate.quality, candidate.params_b))
+            updated[role] = best.id
+            continue
+        updated[role] = ""
+        notes.append(
+            f"{role} ({current_id}) is over this computer's limit, and no catalog model for that role fits. "
+            f"wingman-{role} is not published."
+        )
+    return updated, notes
+
+
+def _same_model(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    first = find_candidate(left)
+    second = find_candidate(right)
+    return first is not None and second is not None and first.id == second.id
+
+
 def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
     """Resolve the chat model, engine, and side models for one install."""
     users = max(1, int(answers.get("concurrent_users") or 4))
@@ -1497,7 +1566,11 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
         raise ValueError("engine must be ollama, vllm, or both")
     us_only = parse_flag(answers.get("us_only"))
     report = rank(hardware, users=users, vision=vision, engine=engine, catalog=catalog, us_only=us_only)
-    requested = (answers.get("model") or "").strip()
+    role_main = str((answers.get("role_map") or {}).get("main") or "").strip()
+    model_request = str(answers.get("model") or "").strip()
+    if model_request and role_main and not _same_model(model_request, role_main):
+        raise ValueError("The main role and the chat model must be the same model.")
+    requested = model_request or role_main
     allow_unfit = bool(answers.get("allow_unfit"))
     warning = ""
     if not requested:
@@ -1636,9 +1709,15 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
             allow_unfit=allow_unfit,
             planned_id=str(chosen.get("id") or friendly),
         )
-    # The alias wingman-main is the planned chat model, including allow_unfit
-    # and machines with more than two cores.
-    roles["main"] = plan["model"]
+    role_notes: list[str] = []
+    if not allow_unfit:
+        roles, role_notes = _fit_side_roles(roles, hardware, catalog, us_only=us_only)
+    # Fill wingman-main from the planned chat model only when the caller did
+    # not name a main. An explicit main already went through the request path.
+    if not role_main:
+        roles["main"] = plan["model"]
+    if role_notes:
+        plan["role_notes"] = role_notes
     residents = [("main", float(chosen.get("weight_gb") or resident_memory(str(plan["model"]))))]
     main_ids = {plan["model"], roles["main"]}
     for role in ("embed", "rerank", "task", "fast"):

@@ -599,64 +599,87 @@ _IMAGE_GB = {
 }
 
 
-def download_plan_lines(env: dict, *, gpu: bool) -> list[str]:
-    parts = [("base container images", _IMAGE_GB["base"])]
+def _download_pieces(env: dict, *, gpu: bool) -> tuple[list[tuple[str, float | None]], float, str]:
+    """Image rows, the known-size total, and a pull-list error.
+
+    Ollama sizes come from install_ollama_pulls so every tag that will be
+    pulled is listed. A missing catalog tag is reported and left out of the total.
+    """
+    from lib.models import find_candidate, install_ollama_pulls
+
+    parts: list[tuple[str, float | None]] = [("base container images", float(_IMAGE_GB["base"]))]
     e2e = env.get("WINGMAN_E2E") == "1"
     if env.get("CONTENT_EXTRACTION_ENGINE") == "docling" and not e2e:
         if gpu:
-            parts.append(("GPU Docling image, which is larger than the CPU image", _IMAGE_GB["docling-gpu"]))
+            parts.append(("GPU Docling image, which is larger than the CPU image", float(_IMAGE_GB["docling-gpu"])))
         else:
-            parts.append(("CPU Docling image", _IMAGE_GB["docling-cpu"]))
+            parts.append(("CPU Docling image", float(_IMAGE_GB["docling-cpu"])))
     engine = env.get("WINGMAN_ENGINE") or "ollama"
     if not e2e and engine in {"vllm", "both"}:
-        parts.append(("vLLM image", _IMAGE_GB["vllm"]))
+        parts.append(("vLLM image", float(_IMAGE_GB["vllm"])))
     addons = set(filter(None, (env.get("WINGMAN_ADDONS") or "").split(",")))
     for addon, label in (("searxng", "web search image"), ("n8n", "n8n image"), ("m365", "Microsoft 365 image")):
         if addon in addons:
-            parts.append((label, _IMAGE_GB[addon]))
-    image_total = sum(size for _, size in parts)
-    chat = env.get("WINGMAN_MODEL") or ""
-    entry = catalog_entry(chat)
-    chat_gb = None
-    vllm_gb = None
-    if entry is not None:
-        chat_gb = entry.ollama_gb
-        vllm_gb = entry.vllm_gb
-    embed = env.get("WINGMAN_EMBED_MODEL") or ""
-    if embed.startswith("all-minilm"):
-        embed_gb = 0.1
-    elif embed.startswith("nomic-embed-text"):
-        embed_gb = 0.3
-    else:
-        embed_gb = None
+            parts.append((label, float(_IMAGE_GB[addon])))
+    pull_error = ""
+    try:
+        pulls = install_ollama_pulls(env)
+    except (RuntimeError, ValueError) as exc:
+        pulls = []
+        pull_error = str(exc)
+    for name in pulls:
+        item = find_candidate(name)
+        size = float(item.ollama_gb) if item is not None and item.ollama_gb else None
+        parts.append((name, size))
+    if engine in {"vllm", "both"}:
+        chat = env.get("WINGMAN_MODEL") or ""
+        entry = catalog_entry(chat)
+        vllm_gb = float(entry.vllm_gb) if entry is not None and entry.vllm_gb else None
+        parts.append((f"vLLM weights for {chat}", vllm_gb))
+    known = sum(size for _, size in parts if size is not None)
+    return parts, known, pull_error
+
+
+def download_plan_lines(env: dict, *, gpu: bool) -> list[str]:
+    parts, known, pull_error = _download_pieces(env, gpu=gpu)
+    image_names = {label for label, _size in parts if "image" in label}
+    image_total = sum(size or 0 for label, size in parts if label in image_names)
     lines = ["Download plan (approximate; these are rounded planning figures, not measured registry sizes):"]
     for label, size in parts:
-        lines.append(f"- {label}: about {size:g} GB")
+        if label in image_names:
+            lines.append(f"- {label}: about {size:g} GB")
+            continue
+        if size is None:
+            lines.append(f"- {label}: size is not in the catalog, so it is left out of the time estimate")
+        else:
+            lines.append(f"- {label}: {size:g} GB from the model catalog")
     lines.append(f"- Container images together: about {image_total:g} GB")
-    known = image_total
-    if engine in {"ollama", "both"}:
-        if chat_gb is None:
-            lines.append(f"- Chat model {chat}: size is not in the catalog, so it is left out of the time estimate")
-        else:
-            lines.append(f"- Chat model {chat}: {chat_gb:g} GB from the model catalog")
-            known += chat_gb
-    if engine in {"vllm", "both"}:
-        if vllm_gb is None:
-            lines.append(f"- vLLM weights for {chat}: size is not in the catalog, so they are left out of the time estimate")
-        else:
-            lines.append(f"- vLLM weights for {chat}: {vllm_gb:g} GB from the model catalog")
-            known += vllm_gb
-    if embed_gb is None:
-        lines.append(f"- Embedding model {embed}: size is not in the catalog")
-    else:
-        lines.append(f"- Embedding model {embed}: about {embed_gb:g} GB")
-        known += embed_gb
+    if pull_error:
+        lines.append(f"- {pull_error}")
     minutes = max(1, round(known * 1024 * 8 / 50 / 60))
     lines.append(
         f"At about 50 megabits per second, the known pieces take roughly {minutes} minutes. A faster link finishes sooner."
     )
     lines.append("To download first and finish setup later: sudo wingman install --config <file> --pull-only")
     return lines
+
+
+def require_download_space(env: dict, *, gpu: bool, free_gb: float | None = None) -> float:
+    """Refuse the install when free disk cannot hold every planned pull."""
+    from lib.models import DISK_MARGIN_GB
+
+    _parts, known, pull_error = _download_pieces(env, gpu=gpu)
+    if pull_error:
+        raise RuntimeError(pull_error)
+    if free_gb is None:
+        disk_path = "/var/lib/docker" if os.path.isdir("/var/lib/docker") else "/"
+        free_gb = shutil.disk_usage(disk_path).free / (1024**3)
+    needed = known + DISK_MARGIN_GB
+    if free_gb + 1e-9 < needed:
+        raise RuntimeError(
+            f"This download needs about {needed:.1f} GB of free disk and this computer has {free_gb:.1f} GB free."
+        )
+    return known
 
 
 def _write_htpasswd(env: dict) -> None:
@@ -930,6 +953,8 @@ def _apply(raw: dict, log=log_print) -> dict:
             log("Warning: " + warning)
         elif plan.get("model_why"):
             log(plan["model_why"])
+        for note in plan.get("role_notes") or []:
+            log(note)
     from lib.volumes import (
         _wants_reset,
         confirmed_volume_names,
@@ -1040,6 +1065,8 @@ def _apply(raw: dict, log=log_print) -> dict:
     write_memory_mount(str(answers.get("storage_root") or ""))
     for line in download_plan_lines(env, gpu=gpu_present):
         log(line)
+    if env.get("WINGMAN_E2E") != "1":
+        require_download_space(env, gpu=gpu_present)
     if pull_only:
         log("This run only downloads images and models. Setup is not finished until you install again without --pull-only.")
     hold_updates = not answers.get("e2e") and not answers.get("skip_firewall")
@@ -1622,14 +1649,17 @@ def download_installed_models(env: dict, log, *, compose=None, verify=None) -> l
     return names
 
 
-def _verify_ollama_model(env: dict, log, model: str) -> None:
+def _verify_ollama_model(env: dict, log, model: str, *, remove_on_failure: bool = True) -> None:
     """Read the pulled manifest and the model blob, then refuse a hash mismatch.
 
-    Any failed check removes the model before the error is raised.
+    A failed check removes the model before the error is raised, unless another
+    saved role already uses that tag.
     """
     from lib.models import DigestError, find_candidate, model_layer_digest, verify_ollama_manifest
 
     def remove() -> None:
+        if not remove_on_failure:
+            return
         _compose(env, log, "exec", "-T", "ollama", "ollama", "rm", model, check=False)
 
     item = find_candidate(model)
