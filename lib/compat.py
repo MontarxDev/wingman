@@ -237,7 +237,19 @@ def migrate(root: str | Path = "/") -> list[str]:
     from lib.units import cleanup_legacy_install
 
     notes.extend(cleanup_legacy_install(base))
+    notes.extend(_write_service_envs(base))
     return notes
+
+
+def _write_service_envs(base: Path) -> list[str]:
+    """An upgraded install needs env.d/ollama-proxy before compose starts."""
+    from lib.env_scope import ensure_service_env_dir
+
+    for relative in ("etc/wingman/env", "etc/localdesk/env"):
+        written = ensure_service_env_dir(base / relative)
+        if written is not None:
+            return [f"wrote {written}"]
+    return []
 
 
 def _migrate_dir(old: Path, new: Path) -> str | None:

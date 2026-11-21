@@ -2704,7 +2704,7 @@ class AdminAgent:
         env = self._env()
         role_map = {role: env.get(f"WINGMAN_ROLE_{role.upper()}", "") for role in ROLES}
         engine = str(env.get("WINGMAN_ENGINE") or "ollama").lower()
-        served = env.get("VLLM_SERVED_NAME") or alias_for("main") if engine in {"vllm", "both"} else ""
+        served = (env.get("VLLM_SERVED_NAME") or alias_for("main")) if engine in {"vllm", "both"} else ""
         group_ids = list(getattr(self, "model_group_ids", None) or []) or group_ids_for_models(client, env)
         return sync_role_aliases(client, role_map, group_ids, served_by_engine=served)
 

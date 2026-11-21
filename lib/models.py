@@ -34,6 +34,8 @@ DISK_MARGIN_GB = 2.0
 TARGET_CONTEXT = 32768
 CATALOG_SCHEMA = 1
 ROLES = ("main", "fast", "task", "embed", "rerank", "vision", "guard", "code", "speech", "help")
+CHAT_ALIAS_ROLES = frozenset({"main", "fast", "task", "vision", "code", "help"})
+NON_CHAT_ALIAS_ROLES = frozenset({"embed", "rerank", "guard", "speech"})
 GRANITE_RERANKER = "ibm-granite/granite-embedding-reranker-english-r2"
 BGE_RERANKER = "BAAI/bge-reranker-v2-m3"
 COUNTRY_NAMES = {
@@ -627,13 +629,31 @@ def group_ids_for_models(client, env: dict) -> list[str]:
     return [by_name[name] for name in names if by_name.get(name)]
 
 
+def _publish_chat_alias(role: str, model_id: str) -> bool:
+    """Chat picker aliases. Help is included only when its model can chat."""
+    if role in CHAT_ALIAS_ROLES and role != "help":
+        return True
+    if role != "help":
+        return False
+    item = find_candidate(model_id)
+    return bool(item and (item.tools or item.instruct))
+
+
+def _retire_non_chat_alias(role: str, model_id: str) -> bool:
+    """Side-model aliases already published by this branch should be turned off."""
+    if role in NON_CHAT_ALIAS_ROLES:
+        return True
+    return role == "help" and bool(model_id) and not _publish_chat_alias(role, model_id)
+
+
 def sync_role_aliases(client, role_map: dict, group_ids: list[str] | None = None, *, served_by_engine: str = "") -> list[dict]:
     """Create or update Open WebUI presets named wingman-<role>.
 
-    `client.request(method, path, payload)` is the chat API. A missing preset is
-    created. An existing preset is updated in place, so chats keep the id.
-    `served_by_engine` is an id vLLM already publishes (wingman-main). That id
-    is not created again.
+    Only chat roles are published: main, fast, task, vision, code, and help
+    when that model can chat. Embed, rerank, guard, and speech stay out of the
+    picker. A preset this branch already published for one of those roles is
+    turned off. `served_by_engine` is an id vLLM already publishes (wingman-main).
+    That id is not created again.
     """
     from lib.access import grants_for_groups
 
@@ -641,11 +661,26 @@ def sync_role_aliases(client, role_map: dict, group_ids: list[str] | None = None
     served = (served_by_engine or "").strip()
     actions: list[dict] = []
     for role in ROLES:
-        base = _preset_base(str((role_map or {}).get(role) or "").strip())
-        if not base:
-            continue
+        model_id = str((role_map or {}).get(role) or "").strip()
         alias = alias_for(role)
         if alias == served:
+            continue
+        if _retire_non_chat_alias(role, model_id):
+            existing = _lookup_alias(client, alias)
+            if isinstance(existing, dict) and existing.get("is_active") is not False:
+                base_id = str(existing.get("base_model_id") or model_id or alias)
+                body = alias_preset(alias, base_id)
+                body["params"] = existing.get("params") or {}
+                body["is_active"] = False
+                if existing.get("access_grants"):
+                    body["access_grants"] = existing["access_grants"]
+                client.request("POST", "/api/v1/models/model/update", body)
+                actions.append({"action": "deactivate", "id": alias, "base_model_id": base_id})
+            continue
+        if not _publish_chat_alias(role, model_id):
+            continue
+        base = _preset_base(model_id)
+        if not base:
             continue
         body = alias_preset(alias, base)
         body["params"] = {}
@@ -1327,6 +1362,17 @@ def mapped_model_id(model_id: str, engine: str, catalog=CATALOG) -> str:
     return ""
 
 
+def tensor_split(tensor_parallel: int, gpu_count: int) -> int:
+    """Cards that share the main weights. The plan's tensor parallel wins."""
+    try:
+        width = int(tensor_parallel or 0)
+    except (TypeError, ValueError):
+        width = 0
+    if width < 1:
+        width = int(gpu_count or 1)
+    return max(1, width)
+
+
 def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
     """Resolve the chat model, engine, and side models for one install."""
     users = max(1, int(answers.get("concurrent_users") or 4))
@@ -1457,9 +1503,10 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
         ollama_id = plan["ollama_model"] or plan["model"]
         if ollama_id:
             residents.append(("ollama-main", resident_memory(str(ollama_id))))
-    # One card, not the sum. A main model split across N cards counts weight/N on each card.
-    # The ranker already allowed the whole file against the summed cards (43.2 GB on 2x24).
-    cards = len(hardware.pool) if hardware.pool else 1
+    # One card, not the sum. A main model split across tensor_parallel cards counts
+    # weight/N on each card. The ranker already allowed the whole file against the
+    # summed cards (43.2 GB on 2x24). A model that is not split stays whole.
+    cards = tensor_split(plan["tensor_parallel"], len(hardware.pool) if hardware.pool else 1)
     counted: list[tuple[str, float]] = []
     for role, size in residents:
         share = float(size)

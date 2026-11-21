@@ -778,3 +778,179 @@ class ReviewFixTests(unittest.TestCase):
         note = (ROOT / "docs" / "ADMIN.md").read_text()
         self.assertIn("removes only file copies of the Laya Router", note)
         self.assertIn("Admin > Functions", note)
+
+    def test_update_writes_the_missing_proxy_env_file(self):
+        import argparse
+        from unittest.mock import patch
+
+        from lib import cli, setup
+        from lib.compat import migrate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "wingman"
+            state.mkdir()
+            (state / "env").write_text(
+                "WINGMAN_ENGINE=ollama\n"
+                "WINGMAN_ALIAS_MAIN=wingman-main\n"
+                "WINGMAN_ROLE_MAIN=llama3.1:8b\n"
+            )
+            proxy = state / "env.d" / "ollama-proxy"
+            self.assertFalse(proxy.exists())
+            calls = []
+
+            def compose(*args):
+                calls.append(args)
+                if args[:2] == ("up", "-d"):
+                    self.assertTrue(proxy.is_file())
+
+            with patch("lib.supply.assert_versions_match_lock"), \
+                 patch("lib.supply.assert_minimums"), \
+                 patch("lib.supply.update_briefing", return_value=""), \
+                 patch("lib.supply.verify_live_digests"), \
+                 patch.object(cli, "cmd_backup"), \
+                 patch.object(setup, "_retire_laya"), \
+                 patch.object(cli, "_compose", side_effect=compose), \
+                 patch.object(setup, "STATE", state):
+                cli.cmd_update(argparse.Namespace(yes=True, check=False))
+            text = proxy.read_text()
+            self.assertIn("WINGMAN_ALIAS_MAIN=wingman-main", text)
+            self.assertIn("WINGMAN_ROLE_MAIN=llama3.1:8b", text)
+            self.assertEqual(calls, [("pull",), ("up", "-d")])
+
+            root = Path(tmp) / "root"
+            etc = root / "etc" / "wingman"
+            etc.mkdir(parents=True)
+            (etc / "env").write_text("WINGMAN_ALIAS_MAIN=wingman-main\nWINGMAN_ROLE_TASK=gemma2:2b\n")
+            notes = migrate(root)
+            upgraded = etc / "env.d" / "ollama-proxy"
+            self.assertTrue(upgraded.is_file())
+            self.assertIn("WINGMAN_ROLE_TASK=gemma2:2b", upgraded.read_text())
+            self.assertTrue(any("ollama-proxy" in note for note in notes))
+            self.assertEqual(migrate(root), [])
+        postinst = (ROOT / "packaging" / "postinst").read_text()
+        self.assertIn("ensure_service_env_dir", postinst)
+
+    def test_embed_and_guard_aliases_are_not_created(self):
+        from lib.models import sync_role_aliases
+        from lib.webui import WebUIError
+
+        class FakeAPI:
+            def __init__(self):
+                self.rows = {}
+                self.calls = []
+
+            def request(self, method, path, payload=None, **kwargs):
+                del kwargs
+                self.calls.append((method, path, payload))
+                if method == "GET":
+                    alias = path.split("id=", 1)[-1]
+                    if alias not in self.rows:
+                        raise WebUIError(404, "missing", path)
+                    return dict(self.rows[alias])
+                if path.endswith("/create"):
+                    self.rows[payload["id"]] = dict(payload)
+                    return payload
+                if path.endswith("/update"):
+                    self.rows[payload["id"]] = dict(payload)
+                    return payload
+                raise AssertionError(path)
+
+        client = FakeAPI()
+        client.rows["wingman-embed"] = {
+            "id": "wingman-embed",
+            "base_model_id": "nomic-embed-text",
+            "is_active": True,
+            "access_grants": [{"principal_id": "g-staff"}],
+        }
+        client.rows["wingman-guard"] = {
+            "id": "wingman-guard",
+            "base_model_id": "granite3-guardian:2b",
+            "is_active": True,
+        }
+        mapping = {
+            "main": "llama3.1:8b",
+            "fast": "gemma2:2b",
+            "task": "gemma2:2b",
+            "embed": "nomic-embed-text",
+            "rerank": "ibm-granite/granite-embedding-reranker-english-r2",
+            "vision": "llama3.2-vision:11b",
+            "guard": "granite3-guardian:2b",
+            "code": "granite-code:3b",
+            "speech": "openai/whisper-base",
+            "help": "phi3.5:3.8b",
+        }
+        actions = sync_role_aliases(client, mapping, ["g-staff"])
+        by_id = {row["id"]: row["action"] for row in actions}
+        self.assertEqual(by_id["wingman-embed"], "deactivate")
+        self.assertEqual(by_id["wingman-guard"], "deactivate")
+        self.assertNotIn("wingman-rerank", by_id)
+        self.assertNotIn("wingman-speech", by_id)
+        self.assertEqual(by_id["wingman-main"], "create")
+        self.assertEqual(by_id["wingman-vision"], "create")
+        self.assertEqual(by_id["wingman-code"], "create")
+        self.assertEqual(by_id["wingman-help"], "create")
+        self.assertFalse(client.rows["wingman-embed"]["is_active"])
+        self.assertEqual(client.rows["wingman-embed"]["access_grants"][0]["principal_id"], "g-staff")
+        created = [payload["id"] for method, path, payload in client.calls if str(path).endswith("/create")]
+        for alias in ("wingman-embed", "wingman-guard", "wingman-rerank", "wingman-speech"):
+            self.assertNotIn(alias, created)
+        quiet = FakeAPI()
+        quiet.rows["wingman-help"] = {"id": "wingman-help", "base_model_id": "phi3.5:3.8b", "is_active": True}
+        held = sync_role_aliases(quiet, {"help": "granite3-guardian:2b"})
+        self.assertEqual(held[0]["action"], "deactivate")
+        self.assertFalse(any(row["action"] == "create" for row in held))
+        kept = FakeAPI()
+        kept.rows["wingman-main"] = {"id": "wingman-main", "base_model_id": "llama3.1:8b", "is_active": True}
+        cleared = sync_role_aliases(kept, {"main": ""})
+        self.assertFalse(any(row["action"] == "deactivate" for row in cleared))
+        self.assertTrue(kept.rows["wingman-main"]["is_active"])
+
+    def test_ollama_ignores_a_set_vllm_served_name(self):
+        from lib.models import alias_for
+
+        cli_line = '(merged.get("VLLM_SERVED_NAME") or alias_for("main")) if engine in {"vllm", "both"} else ""'
+        agent_line = '(env.get("VLLM_SERVED_NAME") or alias_for("main")) if engine in {"vllm", "both"} else ""'
+        self.assertIn(cli_line, (ROOT / "lib" / "cli.py").read_text())
+        self.assertIn(agent_line, (ROOT / "lib" / "admin" / "agent.py").read_text())
+        merged = {"VLLM_SERVED_NAME": "wingman-main"}
+        engine = "ollama"
+        served = (merged.get("VLLM_SERVED_NAME") or alias_for("main")) if engine in {"vllm", "both"} else ""
+        self.assertEqual(served, "")
+        engine = "vllm"
+        served = (merged.get("VLLM_SERVED_NAME") or alias_for("main")) if engine in {"vllm", "both"} else ""
+        self.assertEqual(served, "wingman-main")
+        engine = "both"
+        served = (None or alias_for("main")) if engine in {"vllm", "both"} else ""
+        self.assertEqual(served, alias_for("main"))
+
+    def test_split_budget_uses_tensor_parallel(self):
+        from unittest.mock import patch
+
+        from lib.models import Gpu, plan_install, tensor_split
+
+        self.assertEqual(tensor_split(2, 4), 2)
+        self.assertEqual(tensor_split(0, 4), 4)
+        self.assertEqual(tensor_split(1, 2), 1)
+        hardware = Hardware(128, 16, 400, tuple(Gpu(f"g{i}", 24, 8.9) for i in range(4)))
+        fake = {
+            "recommended": {
+                "id": "qwen2.5:0.5b",
+                "engine": "ollama",
+                "ollama_tag": "qwen2.5:0.5b",
+                "vllm_repo": "",
+                "vllm_quant": "awq",
+                "tensor_parallel": 2,
+                "why": "test",
+                "weight_gb": 40.0,
+            },
+            "choices": [],
+            "embed_model": "",
+            "reranker": "",
+            "hybrid_search": False,
+            "empty_reason": "",
+        }
+        with patch("lib.models.rank", return_value=fake):
+            plan = plan_install(hardware, {"engine": "ollama", "concurrent_users": 1, "hybrid_search": False})
+        self.assertEqual(plan["tensor_parallel"], 2)
+        self.assertGreater(plan["memory_budget"]["used_gb"], 15)
+        self.assertLess(plan["memory_budget"]["used_gb"], 25)

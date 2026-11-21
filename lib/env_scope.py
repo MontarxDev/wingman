@@ -99,3 +99,23 @@ def write_service_envs(env: dict, directory: Path) -> None:
             path.chmod(0o600)
         except OSError:
             pass
+
+
+def ensure_service_env_dir(env_path: Path) -> Path | None:
+    """Write env.d beside an install env file. A missing file is left alone.
+
+    Compose refuses to start when env.d/ollama-proxy is absent. Fresh setup
+    writes the directory. An upgrade of an older install has to write it too.
+    """
+    path = Path(env_path)
+    if not path.is_file():
+        return None
+    from lib.render_env import parse_env
+
+    directory = path.parent / "env.d"
+    proxy = directory / "ollama-proxy"
+    before = proxy.read_text() if proxy.is_file() else None
+    write_service_envs(parse_env(path.read_text()), directory)
+    if before == proxy.read_text():
+        return None
+    return proxy

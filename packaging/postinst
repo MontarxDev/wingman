@@ -22,6 +22,9 @@ fi
 if [[ -f /opt/wingman/lib/compat.py ]]; then
   PYTHONPATH=/opt/wingman python3 -c 'from lib.compat import migrate; migrate()'
 fi
+if [[ -f /etc/wingman/env ]]; then
+  PYTHONPATH=/opt/wingman python3 -c 'from pathlib import Path; from lib.env_scope import ensure_service_env_dir; ensure_service_env_dir(Path("/etc/wingman/env"))'
+fi
 
 if [[ -f /etc/wingman/env || -f /etc/localdesk/env ]]; then
   echo "Wingman is already configured. The setup wizard was not started."

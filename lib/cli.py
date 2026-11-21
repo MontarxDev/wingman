@@ -322,6 +322,9 @@ def cmd_update(args) -> None:
     verify_live_digests()
     cmd_backup(argparse.Namespace(dest=None))
     setup._retire_laya(print)
+    from lib.env_scope import ensure_service_env_dir
+
+    ensure_service_env_dir(setup.STATE / "env")
     _compose("pull")
     _compose("up", "-d")
     print("Updated to the pinned versions in VERSIONS. Containers were not floated to latest.")
@@ -723,7 +726,7 @@ def cmd_models_set(args) -> None:
     )
     role_map = {item: merged.get(f"WINGMAN_ROLE_{item.upper()}", "") for item in ROLES}
     engine = str(merged.get("WINGMAN_ENGINE") or "ollama").lower()
-    served = merged.get("VLLM_SERVED_NAME") or alias_for("main") if engine in {"vllm", "both"} else ""
+    served = (merged.get("VLLM_SERVED_NAME") or alias_for("main")) if engine in {"vllm", "both"} else ""
     try:
         synced = sync_role_aliases(
             client,
