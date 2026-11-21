@@ -593,27 +593,26 @@ def render_ipset(mode: str, catalog: str = "", *, lookup=None) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_ipset_swap(mode: str, catalog: str = "", *, lookup=None) -> str:
-    """Fill spare sets and swap them in. The live sets are not flushed first."""
+def _swap_set(live: str, spare: str, addresses: list[str]) -> list[str]:
+    """One set, swapped only when the lookup returned an address."""
+    if not addresses:
+        return []
     lines = [
-        f"create {ALLOW_NEW} hash:ip family inet -exist",
-        f"flush {ALLOW_NEW}",
-        f"create {HUB_NEW} hash:ip family inet -exist",
-        f"flush {HUB_NEW}",
+        f"create {spare} hash:ip family inet -exist",
+        f"flush {spare}",
     ]
-    for address in resolve_host_addresses(allow_names(mode, catalog), lookup=lookup):
-        lines.append(f"add {ALLOW_NEW} {address}")
-    for address in resolve_host_addresses(list(MODEL_HUB_HOSTS), lookup=lookup):
-        lines.append(f"add {HUB_NEW} {address}")
-    lines.extend(
-        [
-            f"swap {ALLOW_SET} {ALLOW_NEW}",
-            f"swap {HUB_SET} {HUB_NEW}",
-            f"destroy {ALLOW_NEW}",
-            f"destroy {HUB_NEW}",
-        ]
-    )
-    return "\n".join(lines) + "\n"
+    for address in addresses:
+        lines.append(f"add {spare} {address}")
+    lines.append(f"swap {live} {spare}")
+    lines.append(f"destroy {spare}")
+    return lines
+
+
+def render_ipset_swap(mode: str, catalog: str = "", *, lookup=None) -> str:
+    """Fill spare sets and swap them in. An empty lookup leaves that set alone."""
+    lines = _swap_set(ALLOW_SET, ALLOW_NEW, resolve_host_addresses(allow_names(mode, catalog), lookup=lookup))
+    lines.extend(_swap_set(HUB_SET, HUB_NEW, resolve_host_addresses(list(MODEL_HUB_HOSTS), lookup=lookup)))
+    return "\n".join(lines) + ("\n" if lines else "")
 
 
 def _accept_is_scoped(line: str) -> bool:
@@ -998,8 +997,8 @@ def _load_mode_rules(
 
     A switch out of air-gap loads an empty ipset first so the resolver ACCEPT
     is live, then fills the sets. A later reconcile resolves first and swaps
-    the new sets in, so the live allowlist is not empty during the lookup.
-    An empty result is audited and does not raise.
+    a set only when that lookup returned an address. An empty lookup keeps
+    the set that is already loaded, audits it, and does not raise.
     """
     opening = mode in {"online", "window"}
     resolvers = resolver_addresses() if opening else []
@@ -1011,14 +1010,25 @@ def _load_mode_rules(
         return rules, render_ipset(mode, catalog)
     if opening and already_open:
         filled = render_ipset_swap(mode, catalog)
-        result = apply_network_rules(rules, runner=runner, ipset_text=filled, ip6_rules=ip6_rules)
-        if not _ipset_filled(filled):
+        missed = [
+            live
+            for live, spare in ((ALLOW_SET, ALLOW_NEW), (HUB_SET, HUB_NEW))
+            if not any(line.startswith(f"add {spare} ") for line in filled.splitlines())
+        ]
+        result = ""
+        if missed:
             state["alert"] = "network-resolve-empty"
             _audit(
                 audit_root,
                 "network.resolve_empty",
-                {"actor": state.get("actor") or "wingman", "mode": mode, "reason": "No allowlist address resolved."},
+                {
+                    "actor": state.get("actor") or "wingman",
+                    "mode": mode,
+                    "reason": "No address resolved for " + ", ".join(missed) + ". The current set was kept.",
+                },
             )
+        if _ipset_filled(filled):
+            result = apply_network_rules(rules, runner=runner, ipset_text=filled, ip6_rules=ip6_rules)
         _note_ipv6(result, state, audit_root, mode)
         return rules, filled
     if opening:

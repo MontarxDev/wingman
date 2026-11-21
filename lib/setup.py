@@ -1790,6 +1790,9 @@ def _refuse_new_download(reason: str) -> None:
     raise RuntimeError(NEED_WINDOW)
 
 
+CHECK_FAILED = "This model failed its check. Open an online window to re-download it."
+
+
 def _existing_model(env: dict, log, model: str) -> str:
     """verified, present, or missing. The check does not delete a live copy."""
     try:
@@ -1804,20 +1807,145 @@ def _existing_model(env: dict, log, model: str) -> str:
     return "verified"
 
 
-def _pull_or_keep_model(env: dict, log, model: str) -> None:
-    """Keep a tag that is already on disk. Pull only a tag that is missing."""
+def _roles_using_tag(env: dict, model: str) -> list[str]:
+    """Roles whose saved tag is this model. The install window has no live role yet."""
+    from lib.models import ROLES, find_candidate
+    from lib.network import install_window_open, load_state
+    from lib.render_env import pin_embed
+
+    state = load_state(STATE)
+    if state.get("applied") is False or install_window_open(state):
+        return []
+    try:
+        wanted = pin_embed(model)
+    except ValueError:
+        wanted = model
+
+    def matches(raw) -> bool:
+        text = str(raw or "").strip()
+        if not text:
+            return False
+        try:
+            pinned = pin_embed(text)
+        except ValueError:
+            pinned = text
+        if text == model or pinned == wanted:
+            return True
+        item = find_candidate(text)
+        if item is None or not item.ollama_tag:
+            return False
+        try:
+            return pin_embed(item.ollama_tag) == wanted
+        except ValueError:
+            return item.ollama_tag == wanted
+
+    found: list[str] = []
+    for role in ROLES:
+        values = [env.get(f"WINGMAN_ROLE_{role.upper()}")]
+        if role == "main":
+            values.extend([env.get("WINGMAN_MODEL"), env.get("WINGMAN_OLLAMA_MODEL")])
+        if role == "embed":
+            values.append(env.get("WINGMAN_EMBED_MODEL"))
+        if any(matches(value) for value in values):
+            found.append(role)
+    return found
+
+
+def _remove_model(env: dict, log, model: str) -> None:
+    _compose(env, log, "exec", "-T", "ollama", "ollama", "rm", model, check=False)
+
+
+def _mark_role_broken(model: str, roles: list[str]) -> None:
+    """The role stops being live. The saved assignment is left as it is."""
+    from lib.security.auditlog import append_event
+    from lib.security.controls import queue_alerts
+
+    named = roles or ["model"]
+    path = STATE / "broken-roles.json"
+    body: dict = {}
+    try:
+        if path.is_file():
+            loaded = json.loads(path.read_text() or "{}")
+            if isinstance(loaded, dict):
+                body = loaded
+    except (OSError, json.JSONDecodeError):
+        body = {}
+    alerts = []
+    for role in named:
+        body[role] = {"model": model, "status": "broken", "reason": CHECK_FAILED}
+        alerts.append(f"Role {role} is broken. {CHECK_FAILED}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body, indent=2) + "\n")
+    try:
+        os.chmod(path, 0o640)
+    except OSError:
+        pass
+    queue_alerts(STATE / "alert-outbox.jsonl", alerts, "wingman")
+    append_event(
+        STATE / "audit",
+        "model.check.failed",
+        {"actor": "installer", "model": model, "roles": named, "reason": CHECK_FAILED},
+    )
+
+
+def _replace_bad_model(env: dict, log, model: str, pull, check) -> None:
+    """A present tag failed its hash. A verified tag is the only one that stays.
+
+    Online, a window, and the install window remove it and pull it again.
+    A second failure removes that pull and raises. A tag a live role is
+    already serving is not removed and the role is not rewritten. Air-gap
+    cannot pull, so the copy is removed, the role is marked broken, and the
+    run stops.
+    """
+    from lib.network import enforced_airgap
+
+    roles = _roles_using_tag(env, model)
+    if enforced_airgap(STATE):
+        _remove_model(env, log, model)
+        _mark_role_broken(model, roles)
+        raise RuntimeError(CHECK_FAILED)
+    if roles:
+        listed = ", ".join(roles)
+        raise RuntimeError(f"{model} failed its check. {listed} is using it, so the role was left unchanged.")
+    _remove_model(env, log, model)
+    log(f"Downloading the Ollama model ({model}).")
+    pull()
+    try:
+        check()
+    except (RuntimeError, SystemExit, OSError):
+        _remove_model(env, log, model)
+        raise
+
+
+def _ensure_model(env: dict, log, model: str, pull, check) -> None:
+    """Keep a tag that verifies. Pull a missing tag. Replace a bad one."""
     from lib.network import download_refusal
 
     found = _existing_model(env, log, model)
-    if found in {"verified", "present"}:
+    if found == "verified":
         log(f"{model} is already on this server.")
+        return
+    if found == "present":
+        _replace_bad_model(env, log, model, pull, check)
         return
     reason = download_refusal(STATE)
     if reason:
         _refuse_new_download(reason)
     log(f"Downloading the Ollama model ({model}).")
-    _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
-    _verify_ollama_model(env, log, model, remove_on_failure=True)
+    pull()
+    check()
+
+
+def _pull_or_keep_model(env: dict, log, model: str) -> None:
+    """Keep a tag only when its hash matches. Pull a tag that is missing."""
+
+    def pull() -> None:
+        _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
+
+    def check() -> None:
+        _verify_ollama_model(env, log, model, remove_on_failure=True)
+
+    _ensure_model(env, log, model, pull, check)
 
 
 def download_installed_models(env: dict, log, *, compose=None, verify=None) -> list[str]:
@@ -1847,15 +1975,11 @@ def download_installed_models(env: dict, log, *, compose=None, verify=None) -> l
     check = verify or default_verify
     reason = download_refusal(STATE)
     for name in names:
-        # A caller-supplied verify stands in for the pull check. Production
-        # looks at the tag first and pulls only when it is missing.
+        # A caller-supplied verify stands in for the pull check in tests.
+        # Production keeps a tag only when it verifies.
         if reason or verify is None:
-            found = _existing_model(env, log, name)
-            if found in {"verified", "present"}:
-                log(f"{name} is already on this server.")
-                continue
-            if reason:
-                _refuse_new_download(reason)
+            _ensure_model(env, log, name, lambda name=name: pull(name), lambda name=name: check(name))
+            continue
         log(f"Downloading the Ollama model ({name}).")
         pull(name)
         check(name)
@@ -1865,8 +1989,8 @@ def download_installed_models(env: dict, log, *, compose=None, verify=None) -> l
 def _verify_ollama_model(env: dict, log, model: str, *, remove_on_failure: bool = True) -> None:
     """Read the pulled manifest and the model blob, then refuse a hash mismatch.
 
-    A failed check removes the model before the error is raised, unless another
-    saved role already uses that tag.
+    A failed check removes the model before the error is raised when
+    remove_on_failure is set. The caller decides whether a live role may be touched.
     """
     from lib.models import DigestError, find_candidate, model_layer_digest, verify_ollama_manifest
 

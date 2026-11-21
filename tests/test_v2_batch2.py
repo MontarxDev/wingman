@@ -1353,19 +1353,132 @@ class Round4Tests(unittest.TestCase):
                 calls.append((model, remove_on_failure))
                 if model == "missing:1" and remove_on_failure is False:
                     raise RuntimeError("missing:1 was kept because its manifest could not be read.")
-                if model == "bad:1":
-                    raise RuntimeError("bad:1 was kept because its weight hash did not match. The existing copy was kept.")
 
             pulled = []
             with patch("lib.setup.STATE", root), patch("lib.setup._verify_ollama_model", side_effect=verify), patch(
-                "lib.models.install_ollama_pulls", return_value=["present:1", "bad:1", "missing:1"]
+                "lib.models.install_ollama_pulls", return_value=["present:1", "missing:1"]
             ):
                 download_installed_models({}, lambda _line: None, compose=pulled.append)
             self.assertEqual(pulled, ["missing:1"])
             self.assertIn(("present:1", False), calls)
-            self.assertIn(("bad:1", False), calls)
-            self.assertNotIn(("bad:1", True), calls)
             self.assertEqual([flag for model, flag in calls if model == "missing:1"], [False, True])
+
+    def test_a_failed_hash_online_is_removed_and_pulled_again(self):
+        from lib.setup import _pull_or_keep_model, download_installed_models
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "network-mode.json").write_text(json.dumps({"mode": "online", "applied": True}))
+            (root / "env").write_text("WINGMAN_OLLAMA_PULL=1\n")
+            removed = []
+            pulled_direct = []
+
+            def verify(env, log, model, remove_on_failure=True):
+                del env, log
+                if model == "bad:1" and remove_on_failure is False:
+                    raise RuntimeError("bad:1 was kept because its weight hash did not match. The existing copy was kept.")
+                if model == "again:1":
+                    raise RuntimeError("again:1 was kept because its weight hash did not match. The existing copy was kept.")
+
+            def compose(env, log, *args, **kwargs):
+                del env, log, kwargs
+                if "rm" in args:
+                    removed.append(args[-1])
+                if "pull" in args:
+                    pulled_direct.append(args[-1])
+                return 0
+
+            pulled = []
+            with patch("lib.setup.STATE", root), patch("lib.setup._verify_ollama_model", side_effect=verify), patch(
+                "lib.setup._compose", side_effect=compose
+            ), patch("lib.models.install_ollama_pulls", return_value=["bad:1", "again:1"]):
+                with self.assertRaises(RuntimeError) as failed:
+                    download_installed_models({}, lambda _line: None, compose=pulled.append)
+            self.assertEqual(pulled, ["bad:1", "again:1"])
+            self.assertEqual(removed.count("bad:1"), 1)
+            self.assertEqual(removed.count("again:1"), 2)
+            self.assertIn("again:1", str(failed.exception))
+
+            removed.clear()
+            with patch("lib.setup.STATE", root), patch("lib.setup._verify_ollama_model", side_effect=verify), patch(
+                "lib.setup._compose", side_effect=compose
+            ):
+                _pull_or_keep_model({}, lambda _line: None, "bad:1")
+            self.assertEqual(removed.count("bad:1"), 1)
+            self.assertEqual(pulled_direct, ["bad:1"])
+
+    def test_a_failed_hash_in_use_leaves_the_role_unchanged(self):
+        from lib.setup import download_installed_models
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_text = "WINGMAN_OLLAMA_PULL=1\nWINGMAN_ROLE_FAST=bad:1\n"
+            (root / "network-mode.json").write_text(json.dumps({"mode": "online", "applied": True}))
+            (root / "env").write_text(env_text)
+            removed = []
+
+            def verify(env, log, model, remove_on_failure=True):
+                del env, log, remove_on_failure
+                raise RuntimeError(f"{model} was kept because its weight hash did not match. The existing copy was kept.")
+
+            def compose(env, log, *args, **kwargs):
+                del env, log, kwargs
+                if "rm" in args:
+                    removed.append(args[-1])
+                return 0
+
+            pulled = []
+            with patch("lib.setup.STATE", root), patch("lib.setup._verify_ollama_model", side_effect=verify), patch(
+                "lib.setup._compose", side_effect=compose
+            ), patch("lib.models.install_ollama_pulls", return_value=["bad:1"]):
+                with self.assertRaises(RuntimeError) as failed:
+                    download_installed_models(
+                        {"WINGMAN_ROLE_FAST": "bad:1"}, lambda _line: None, compose=pulled.append
+                    )
+            self.assertIn("left unchanged", str(failed.exception))
+            self.assertIn("fast", str(failed.exception))
+            self.assertEqual(pulled, [])
+            self.assertEqual(removed, [])
+            self.assertEqual((root / "env").read_text(), env_text)
+            self.assertFalse((root / "broken-roles.json").exists())
+
+    def test_a_failed_hash_while_airgapped_marks_the_role_broken(self):
+        from lib.setup import CHECK_FAILED, download_installed_models
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_text = "WINGMAN_OLLAMA_PULL=0\nWINGMAN_ROLE_TASK=bad:1\n"
+            (root / "answers.json").write_text("{}\n")
+            (root / "network-mode.json").write_text(json.dumps({"mode": "airgap", "applied": True}))
+            (root / "env").write_text(env_text)
+            removed = []
+
+            def verify(env, log, model, remove_on_failure=True):
+                del env, log, remove_on_failure
+                raise RuntimeError(f"{model} was kept because its weight hash did not match. The existing copy was kept.")
+
+            def compose(env, log, *args, **kwargs):
+                del env, log, kwargs
+                if "rm" in args:
+                    removed.append(args[-1])
+                return 0
+
+            pulled = []
+            with patch("lib.setup.STATE", root), patch("lib.setup._verify_ollama_model", side_effect=verify), patch(
+                "lib.setup._compose", side_effect=compose
+            ), patch("lib.models.install_ollama_pulls", return_value=["bad:1"]):
+                with self.assertRaises(RuntimeError) as failed:
+                    download_installed_models(
+                        {"WINGMAN_ROLE_TASK": "bad:1"}, lambda _line: None, compose=pulled.append
+                    )
+            self.assertEqual(str(failed.exception), CHECK_FAILED)
+            self.assertEqual(pulled, [])
+            self.assertEqual(removed, ["bad:1"])
+            self.assertEqual((root / "env").read_text(), env_text)
+            broken = json.loads((root / "broken-roles.json").read_text())
+            self.assertEqual(broken["task"]["status"], "broken")
+            self.assertEqual(broken["task"]["model"], "bad:1")
+            self.assertIn(CHECK_FAILED, (root / "alert-outbox.jsonl").read_text())
 
     def test_reconcile_swaps_sets_that_are_already_loaded(self):
         order = []
@@ -1414,6 +1527,72 @@ class Round4Tests(unittest.TestCase):
             self.assertNotIn("flush wingman-allow\n", script)
             self.assertEqual(order[0], "resolve")
             self.assertLess(order.index("resolve"), order.index("ipset"))
+
+    def test_an_empty_reconcile_lookup_keeps_the_loaded_set(self):
+        from lib.network import HUB_SET, MODEL_HUB_HOSTS
+
+        def runner(argv, text):
+            if argv and argv[0] == "ipset":
+                restores.append(text)
+            if argv and argv[0] == "systemd-run":
+                return 0
+            if "-C" in argv:
+                return 1
+            return 0
+
+        def addresses(names, lookup=None):
+            del names, lookup
+            return ["10.9.9.9"]
+
+        def load(root: Path, later) -> None:
+            with patch("lib.network.resolve_host_addresses", side_effect=addresses):
+                switch_mode(
+                    root,
+                    actor="ada@example.edu",
+                    groups=["Wingman-Admins"],
+                    mode="online",
+                    confirm="ONLINE",
+                    reason="Load the allowlist",
+                    mfa_ok=True,
+                    runner=runner,
+                )
+            restores.clear()
+            with patch("lib.network.resolve_host_addresses", side_effect=later):
+                reconcile(root, runner=runner)
+
+        restores: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def both_empty(names, lookup=None):
+                del names, lookup
+                return []
+
+            load(root, both_empty)
+            self.assertEqual(restores, [])
+            saved = json.loads((root / "network-mode.json").read_text())
+            self.assertEqual(saved["alert"], "network-resolve-empty")
+            kept = [row for row in _audit_events(root / "audit") if row.get("event") == "network.resolve_empty"]
+            self.assertTrue(kept)
+            self.assertIn("wingman-allow", kept[-1]["reason"])
+            self.assertIn("kept", kept[-1]["reason"])
+
+        restores = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def hub_empty(names, lookup=None):
+                del lookup
+                if names and names[0] in MODEL_HUB_HOSTS:
+                    return []
+                return ["10.9.9.9"]
+
+            load(root, hub_empty)
+            script = "\n".join(restores)
+            self.assertIn("swap wingman-allow wingman-allow-new", script)
+            self.assertNotIn(f"swap {HUB_SET}", script)
+            self.assertEqual(json.loads((root / "network-mode.json").read_text())["alert"], "network-resolve-empty")
+            self.assertTrue(any(row["event"] == "network.resolve_empty" for row in _audit_events(root / "audit")))
 
     def test_an_ipv6_resolver_that_is_also_internal_is_accepted_once(self):
         from lib.network import render_ip6_rules
