@@ -62,6 +62,9 @@ CONTAINER_SUBNET = "172.30.80.0/24"
 DOWNLOAD_USER = "wingman-download"
 ALLOW_SET = "wingman-allow"
 HUB_SET = "wingman-hub"
+ALLOW_NEW = "wingman-allow-new"
+HUB_NEW = "wingman-hub-new"
+_RESOLVE_WORKERS = 16
 PENDING_LIMIT = timedelta(hours=24)
 WINDOW_LIMIT = timedelta(hours=24)
 INSTALL_WINDOW = timedelta(hours=6)
@@ -399,6 +402,15 @@ def render_ip6_rules(
         "-A WINGMAN-OUT -o docker0 -j ACCEPT",
         "-A WINGMAN-OUT -o br-+ -j ACCEPT",
     ]
+    seen: set[str] = set()
+
+    def accept(shown: str, proto: str, port: str) -> None:
+        line = f"-A WINGMAN-OUT -d {shown} -p {proto} --dport {port} -j ACCEPT"
+        if line in seen:
+            return
+        seen.add(line)
+        rules.append(line)
+
     targets = internal or {key: [] for key in _INTERNAL_PORTS}
     for kind, ports in _INTERNAL_PORTS.items():
         for address in targets.get(kind) or []:
@@ -406,15 +418,15 @@ def render_ip6_rules(
             if _is_ipv4(shown):
                 continue
             for proto, port in ports:
-                rules.append(f"-A WINGMAN-OUT -d {shown} -p {proto} --dport {port} -j ACCEPT")
+                accept(shown, proto, port)
     if opening:
         chosen = resolver_addresses() if resolvers is None else resolvers
         for address in chosen:
             shown = _one_host(address)
             if _is_ipv4(shown):
                 continue
-            rules.append(f"-A WINGMAN-OUT -d {shown} -p udp --dport 53 -j ACCEPT")
-            rules.append(f"-A WINGMAN-OUT -d {shown} -p tcp --dport 53 -j ACCEPT")
+            accept(shown, "udp", "53")
+            accept(shown, "tcp", "53")
     rules.append("-A WINGMAN-OUT -j REJECT --reject-with icmp6-adm-prohibited")
     return rules
 
@@ -507,16 +519,25 @@ def _resolve_with_deadline(names: list[str], resolve, found: list[str], seen: se
     if not pending:
         return found
     results: dict[str, list] = {}
+    lock = threading.Lock()
+    queue = list(pending)
 
-    def worker(name: str) -> None:
-        try:
-            results[name] = list(resolve(name, None))
-        except OSError:
-            results[name] = []
+    def worker() -> None:
+        while True:
+            with lock:
+                if not queue:
+                    return
+                name = queue.pop()
+            try:
+                rows = list(resolve(name, None))
+            except OSError:
+                rows = []
+            with lock:
+                results[name] = rows
 
     threads = []
-    for name in pending:
-        thread = threading.Thread(target=worker, args=(name,), daemon=True)
+    for _ in range(min(_RESOLVE_WORKERS, len(pending))):
+        thread = threading.Thread(target=worker, daemon=True)
         thread.start()
         threads.append(thread)
     deadline = time.monotonic() + 10
@@ -527,7 +548,8 @@ def _resolve_with_deadline(names: list[str], resolve, found: list[str], seen: se
         thread.join(remaining)
 
     def finished(name: str, _port):
-        return results.get(name, [])
+        with lock:
+            return list(results.get(name, []))
 
     return _collect_addresses(pending, finished, found, seen)
 
@@ -568,6 +590,29 @@ def render_ipset(mode: str, catalog: str = "", *, lookup=None) -> str:
             lines.append(f"add {ALLOW_SET} {address} -exist")
         for address in resolve_host_addresses(list(MODEL_HUB_HOSTS), lookup=lookup):
             lines.append(f"add {HUB_SET} {address} -exist")
+    return "\n".join(lines) + "\n"
+
+
+def render_ipset_swap(mode: str, catalog: str = "", *, lookup=None) -> str:
+    """Fill spare sets and swap them in. The live sets are not flushed first."""
+    lines = [
+        f"create {ALLOW_NEW} hash:ip family inet -exist",
+        f"flush {ALLOW_NEW}",
+        f"create {HUB_NEW} hash:ip family inet -exist",
+        f"flush {HUB_NEW}",
+    ]
+    for address in resolve_host_addresses(allow_names(mode, catalog), lookup=lookup):
+        lines.append(f"add {ALLOW_NEW} {address}")
+    for address in resolve_host_addresses(list(MODEL_HUB_HOSTS), lookup=lookup):
+        lines.append(f"add {HUB_NEW} {address}")
+    lines.extend(
+        [
+            f"swap {ALLOW_SET} {ALLOW_NEW}",
+            f"swap {HUB_SET} {HUB_NEW}",
+            f"destroy {ALLOW_NEW}",
+            f"destroy {HUB_NEW}",
+        ]
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -915,6 +960,18 @@ def _ipset_filled(text: str) -> bool:
     return any(line.startswith("add ") for line in text.splitlines())
 
 
+def _allowlist_loaded(state: dict, mode: str) -> bool:
+    """True when online or window rules are already in effect, so DNS is open."""
+    if mode not in {"online", "window"}:
+        return False
+    if state.get("applied") is False:
+        return False
+    rules = state.get("rules")
+    if not isinstance(rules, list):
+        return False
+    return any(f"--match-set {ALLOW_SET}" in line for line in rules)
+
+
 def _note_ipv6(result: str, state: dict, audit_root: Path | None, mode: str) -> None:
     if result != "ipv6-missing":
         return
@@ -935,18 +992,35 @@ def _load_mode_rules(
     runner,
     audit_root: Path | None,
     state: dict,
+    already_open: bool = False,
 ) -> tuple[list[str], str]:
-    """Load rules, then resolve. DNS is accepted only after the first restore.
+    """Load rules, then resolve, unless the allowlist is already in effect.
 
-    Online and a window load an empty ipset first so the resolver ACCEPT is
-    live, then fill the sets. An empty result is audited and does not raise.
+    A switch out of air-gap loads an empty ipset first so the resolver ACCEPT
+    is live, then fills the sets. A later reconcile resolves first and swaps
+    the new sets in, so the live allowlist is not empty during the lookup.
+    An empty result is audited and does not raise.
     """
     opening = mode in {"online", "window"}
     resolvers = resolver_addresses() if opening else []
     rules = render_rules(mode, internal=internal, catalog=catalog, resolvers=resolvers)
     ip6_rules = render_ip6_rules(internal=internal, resolvers=resolvers, opening=opening)
     if runner is None and not _privileged():
+        if opening and already_open:
+            return rules, render_ipset_swap(mode, catalog)
         return rules, render_ipset(mode, catalog)
+    if opening and already_open:
+        filled = render_ipset_swap(mode, catalog)
+        result = apply_network_rules(rules, runner=runner, ipset_text=filled, ip6_rules=ip6_rules)
+        if not _ipset_filled(filled):
+            state["alert"] = "network-resolve-empty"
+            _audit(
+                audit_root,
+                "network.resolve_empty",
+                {"actor": state.get("actor") or "wingman", "mode": mode, "reason": "No allowlist address resolved."},
+            )
+        _note_ipv6(result, state, audit_root, mode)
+        return rules, filled
     if opening:
         result = apply_network_rules(rules, runner=runner, ipset_text=render_ipset("airgap"), ip6_rules=ip6_rules)
         filled = render_ipset(mode, catalog)
@@ -1001,6 +1075,7 @@ def _apply(
     _fallback: bool = False,
 ) -> dict:
     previous = effective_mode(state, now=now, boot_id=boot_id)
+    already_open = _allowlist_loaded(state, previous) and mode in {"online", "window"}
     state = dict(state)
     state["mode"] = mode
     state["actor"] = actor
@@ -1039,6 +1114,7 @@ def _apply(
             runner=runner,
             audit_root=audit_root,
             state=state,
+            already_open=already_open,
         )
         state["rules"] = rules
         if mode == "window":
@@ -1269,11 +1345,21 @@ def fail_closed_on_boot(root: Path, *, boot_id: str, now: datetime | None = None
     return revert_window(root, now=now, boot_id=boot_id, audit_root=audit_root)
 
 
-def reconcile(root: Path, *, now: datetime | None = None, boot_id: str = "", audit_root: Path | None = None) -> dict:
+def reconcile(
+    root: Path,
+    *,
+    now: datetime | None = None,
+    boot_id: str = "",
+    audit_root: Path | None = None,
+    runner=None,
+) -> dict:
+    migrate_installed_mode(root, now=now, audit_root=audit_root)
     state = load_state(root)
     if state.get("applied") is False and not install_window_open(state, now=now, boot_id=boot_id):
         try:
-            _finish_interrupted_install(root, state, runner=None, audit_root=audit_root, now=now, boot_id=boot_id)
+            _finish_interrupted_install(
+                root, state, runner=runner, audit_root=audit_root, now=now, boot_id=boot_id
+            )
         except NetworkError:
             pass
         state = load_state(root)
@@ -1283,7 +1369,7 @@ def reconcile(root: Path, *, now: datetime | None = None, boot_id: str = "", aud
     mode = effective_mode(state, now=now, boot_id=boot_id)
     if mode in {"online", "window"} and state.get("applied") is not False:
         try:
-            apply_saved_rules(root, now=now, boot_id=boot_id)
+            apply_saved_rules(root, runner=runner, now=now, boot_id=boot_id)
         except NetworkError:
             pass
     return _view(load_state(root), now=now, boot_id=boot_id, root=root)
@@ -1352,6 +1438,7 @@ def _finish_interrupted_install(
 
 def apply_saved_rules(root: Path, *, runner=None, now: datetime | None = None, boot_id: str = "") -> None:
     """Apply the mode that is in effect now. A failed online apply loads the air-gap rules."""
+    migrate_installed_mode(root, now=now)
     state = load_state(root)
     if state.get("applied") is False and install_window_open(state, now=now, boot_id=boot_id):
         return
@@ -1368,8 +1455,17 @@ def apply_saved_rules(root: Path, *, runner=None, now: datetime | None = None, b
     mode = effective_mode(state, now=now, boot_id=boot_id)
     catalog = _catalog_from_env(root)
     internal = load_internal(root)
+    alert_before = state.get("alert")
     try:
-        _load_mode_rules(mode, internal, catalog, runner=runner, audit_root=Path(root) / "audit", state=state)
+        _load_mode_rules(
+            mode,
+            internal,
+            catalog,
+            runner=runner,
+            audit_root=Path(root) / "audit",
+            state=state,
+            already_open=_allowlist_loaded(state, mode),
+        )
     except NetworkError:
         if mode == "airgap":
             raise
@@ -1390,6 +1486,89 @@ def apply_saved_rules(root: Path, *, runner=None, now: datetime | None = None, b
         _write_state(root, failed)
         _sync_runtime_env(root, "airgap")
         raise NetworkError("The network rules could not be applied, so the server stayed air-gapped.")
+    if state.get("alert") != alert_before:
+        _write_state(root, state)
+
+
+def _mode_from_answers(root: Path) -> tuple[str, bool]:
+    """The saved preset's mode. The flag is false when that preset cannot be read."""
+    path = Path(root) / "answers.json"
+    try:
+        raw = path.read_text()
+    except OSError:
+        return "airgap", False
+    try:
+        body = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return "airgap", False
+    if not isinstance(body, dict):
+        return "airgap", False
+    if body.get("network_mode"):
+        chosen = mode_for_preset(str(body.get("network_mode")))
+    elif body.get("preset"):
+        chosen = mode_for_preset(str(body.get("preset")))
+    else:
+        return "airgap", False
+    if chosen == "window":
+        return "airgap", True
+    return chosen, True
+
+
+def migrate_installed_mode(
+    root: Path,
+    *,
+    now: datetime | None = None,
+    audit_root: Path | None = None,
+) -> dict:
+    """An upgrade with no mode file keeps the preset that setup already saved.
+
+    applied is true, so the install window does not open. A preset that cannot
+    be read is air-gap. A later call leaves the file that this one wrote.
+    """
+    root = Path(root)
+    moment = _now(now)
+    if not _server_installed(root) or _mode_readable(root) is not False:
+        return _view(load_state(root), now=moment, root=root)
+    chosen, took_preset = _mode_from_answers(root)
+    if took_preset:
+        reason = "The network mode was set from the preset."
+    else:
+        reason = "The network mode was set to air-gap because the preset could not be read."
+    state = dict(load_state(root))
+    state["mode"] = chosen
+    state["actor"] = "wingman"
+    state["reason"] = reason
+    state["at"] = _stamp(moment)
+    state["kind"] = "switch"
+    state["boot_id"] = read_boot_id()
+    state["applied"] = True
+    state["pending"] = None
+    state["hours"] = 0
+    state["until"] = ""
+    state["window_opened"] = ""
+    state["alert"] = "network-migrated"
+    state.pop("install_boot_id", None)
+    state.pop("install_until", None)
+    state["last_switch"] = {
+        "actor": "wingman",
+        "at": state["at"],
+        "reason": reason,
+        "from": "airgap",
+        "to": chosen,
+        "kind": "switch",
+    }
+    _write_state(root, state)
+    _sync_runtime_env(root, chosen)
+    folder = audit_root if audit_root is not None else root / "audit"
+    _audit(
+        folder,
+        "network.migrated",
+        {"actor": "wingman", "at": state["at"], "mode": chosen, "reason": reason},
+    )
+    from lib.security.controls import queue_alerts
+
+    queue_alerts(root / "alert-outbox.jsonl", [reason], "wingman")
+    return _view(state, now=moment, boot_id=state["boot_id"], root=root)
 
 
 def seed_installed_mode(

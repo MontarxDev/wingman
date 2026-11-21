@@ -2,9 +2,9 @@
 Description=Re-resolve Wingman allowlist addresses
 
 [Timer]
+OnBootSec=5min
 OnUnitActiveSec=1h
 AccuracySec=1min
-Persistent=true
 Unit=wingman-network-reconcile.service
 
 [Install]

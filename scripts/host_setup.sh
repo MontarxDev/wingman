@@ -430,7 +430,7 @@ wingman_apply_units() {
     wingman_require_unit wingman-model-update.timer
     wingman_require_unit wingman-network-boot.service
     systemctl enable wingman-network-apply.service
-    systemctl enable wingman-network-reconcile.timer
+    systemctl enable --now wingman-network-reconcile.timer
     # The proxy binds the egress gateway. That address does not exist until
     # egress.sh creates the bridge, which retries this service.
     systemctl enable --now wingman-egress-proxy.service || true

@@ -1115,7 +1115,7 @@ def _apply(raw: dict, log=log_print) -> dict:
     write_memory_mount(str(answers.get("storage_root") or ""))
     for line in download_plan_lines(env, gpu=gpu_present):
         log(line)
-    if env.get("WINGMAN_E2E") != "1":
+    if downloads_need_free_space(env):
         require_download_space(env, gpu=gpu_present)
     if pull_only:
         log("This run only downloads images and models. Setup is not finished until you install again without --pull-only.")
@@ -1153,7 +1153,6 @@ def _apply(raw: dict, log=log_print) -> dict:
         built = ["skillspector"]
         if "code" in profiles_for(env):
             built.insert(0, "code-runner")
-        log("Building the code runner and SkillSpector before replacing the copies that are running.")
         if not answers.get("e2e") and not answers.get("skip_supply"):
             from lib.image_wheels import CODE_RUNNER_REQUIREMENTS, ensure_wheels, wheel_platforms
 
@@ -1165,7 +1164,7 @@ def _apply(raw: dict, log=log_print) -> dict:
         # plain keeps the build's own error text. quiet swallows it, and the
         # installer would only say that a command stopped. network: host is
         # not set: Docker 29 bake rejects it without --allow=network.host.
-        _compose(env, log, "build", *built, progress="plain")
+        _build_local_images(env, log, built)
 
     def _start_stack() -> None:
         reuse = _airgap_reuses_images()
@@ -1727,10 +1726,61 @@ def _airgap_reuses_images() -> bool:
     return enforced_airgap(STATE)
 
 
+def downloads_need_free_space(env: dict) -> bool:
+    """An air-gapped re-run keeps the images it has, so the disk check does not apply."""
+    if str(env.get("WINGMAN_E2E") or "") == "1":
+        return False
+    return not _airgap_reuses_images()
+
+
+def _local_build_image(env: dict, service: str) -> str:
+    version = str(env.get("WINGMAN_VERSION") or "").strip() or "0"
+    return f"wingman-{service}:{version}"
+
+
+def _image_present(image: str, log) -> bool:
+    try:
+        return _run(["docker", "image", "inspect", image], log, check=False) == 0
+    except OSError:
+        return False
+
+
+def _build_local_images(env: dict, log, services: list[str]) -> None:
+    """Build skillspector and the code runner.
+
+    An air-gapped re-run keeps an image that is already on disk. A missing
+    image is built without pulling a base, and a failed build asks for an
+    online window instead of leaving a half-written container.
+    """
+    if not services:
+        return
+    if not _airgap_reuses_images():
+        log("Building the code runner and SkillSpector before replacing the copies that are running.")
+        _compose(env, log, "build", *services, progress="plain")
+        return
+    missing: list[str] = []
+    for service in services:
+        image = _local_build_image(env, service)
+        if _image_present(image, log):
+            log(f"{image} is already on this server.")
+            continue
+        missing.append(service)
+    if not missing:
+        return
+    log("Building from images already on this server. Base images are not pulled.")
+    try:
+        _compose(env, log, "build", "--pull=false", *missing, progress="plain")
+    except (RuntimeError, OSError):
+        from lib.network import download_refusal
+
+        _refuse_new_download(download_refusal(STATE) or "The server is air-gapped.")
+
+
 def up_arguments(reuse: bool, *tail: str) -> tuple[str, ...]:
-    """docker compose up. An air-gapped re-run does not pull images."""
+    """docker compose up. An air-gapped re-run does not pull or rebuild images."""
     pull = ("--pull", "never") if reuse else ()
-    return ("up", "-d", *pull, *tail)
+    args = tuple(arg for arg in tail if not (reuse and arg == "--build"))
+    return ("up", "-d", *pull, *args)
 
 
 def _refuse_new_download(reason: str) -> None:
@@ -1740,18 +1790,31 @@ def _refuse_new_download(reason: str) -> None:
     raise RuntimeError(NEED_WINDOW)
 
 
+def _existing_model(env: dict, log, model: str) -> str:
+    """verified, present, or missing. The check does not delete a live copy."""
+    try:
+        _verify_ollama_model(env, log, model, remove_on_failure=False)
+    except (RuntimeError, SystemExit, OSError) as exc:
+        text = str(exc)
+        if "could not be read" in text or "could not be computed" in text:
+            return "missing"
+        if "was kept because" in text or "existing copy was kept" in text:
+            return "present"
+        return "missing"
+    return "verified"
+
+
 def _pull_or_keep_model(env: dict, log, model: str) -> None:
-    """Pull a tag, or keep one that already verifies while air-gap is enforced."""
+    """Keep a tag that is already on disk. Pull only a tag that is missing."""
     from lib.network import download_refusal
 
-    reason = download_refusal(STATE)
-    if reason:
-        try:
-            _verify_ollama_model(env, log, model, remove_on_failure=False)
-        except (RuntimeError, SystemExit, OSError):
-            _refuse_new_download(reason)
+    found = _existing_model(env, log, model)
+    if found in {"verified", "present"}:
         log(f"{model} is already on this server.")
         return
+    reason = download_refusal(STATE)
+    if reason:
+        _refuse_new_download(reason)
     log(f"Downloading the Ollama model ({model}).")
     _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
     _verify_ollama_model(env, log, model, remove_on_failure=True)
@@ -1784,13 +1847,15 @@ def download_installed_models(env: dict, log, *, compose=None, verify=None) -> l
     check = verify or default_verify
     reason = download_refusal(STATE)
     for name in names:
-        if reason:
-            try:
-                _verify_ollama_model(env, log, name, remove_on_failure=False)
-            except (RuntimeError, SystemExit, OSError):
+        # A caller-supplied verify stands in for the pull check. Production
+        # looks at the tag first and pulls only when it is missing.
+        if reason or verify is None:
+            found = _existing_model(env, log, name)
+            if found in {"verified", "present"}:
+                log(f"{name} is already on this server.")
+                continue
+            if reason:
                 _refuse_new_download(reason)
-            log(f"{name} is already on this server.")
-            continue
         log(f"Downloading the Ollama model ({name}).")
         pull(name)
         check(name)

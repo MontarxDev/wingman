@@ -36,6 +36,11 @@ except EnvParseError as exc:
 PY
 fi
 
+if [[ -f /etc/wingman/answers.json || -f /etc/wingman/env ]]; then
+  # A server installed before network-mode.json existed keeps the preset it saved.
+  PYTHONPATH=/opt/wingman python3 -c 'from lib.network import migrate_installed_mode; migrate_installed_mode("/etc/wingman")'
+fi
+
 if [[ -f /etc/wingman/env || -f /etc/localdesk/env ]]; then
   echo "Wingman is already configured. The setup wizard was not started."
   echo "Change it later with: sudo wingman settings"

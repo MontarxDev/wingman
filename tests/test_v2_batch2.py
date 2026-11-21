@@ -1050,9 +1050,11 @@ class LiveFirewallTests(unittest.TestCase):
         self.assertIn("User=wingman-download", proxy)
         self.assertIn("SupplementaryGroups=wingman", proxy)
         self.assertIn("ReadWritePaths=/var/lib/wingman/network-traffic.json", proxy)
-        self.assertIn("systemctl enable wingman-network-reconcile.timer", host)
+        self.assertIn("systemctl enable --now wingman-network-reconcile.timer", host)
         timer = (ROOT / "supply" / "host" / "wingman-network-reconcile.timer").read_text()
+        self.assertIn("OnBootSec=5min", timer)
         self.assertIn("OnUnitActiveSec=1h", timer)
+        self.assertNotIn("Persistent=true", timer)
 
 
 class Round3Tests(unittest.TestCase):
@@ -1273,6 +1275,153 @@ class Round3Tests(unittest.TestCase):
             os.chmod(root / "network-mode.json", 0)
             with patch.dict(os.environ, {"WINGMAN_STATE_DIR": str(root)}):
                 self.assertEqual(load_allowlist(allow, updates, flag, extra), set())
+
+
+class Round4Tests(unittest.TestCase):
+    def test_the_reconcile_timer_starts_on_boot(self):
+        timer = (ROOT / "supply" / "host" / "wingman-network-reconcile.timer").read_text()
+        host = (ROOT / "scripts" / "host_setup.sh").read_text()
+        self.assertIn("OnBootSec=5min", timer)
+        self.assertIn("OnUnitActiveSec=1h", timer)
+        self.assertIn("AccuracySec=1min", timer)
+        self.assertNotIn("Persistent=", timer)
+        self.assertIn("systemctl enable --now wingman-network-reconcile.timer", host)
+
+    def test_an_airgap_rerun_skips_the_disk_check(self):
+        from lib.setup import downloads_need_free_space
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "answers.json").write_text("{}\n")
+            (root / "network-mode.json").write_text(json.dumps({"mode": "airgap", "applied": True}))
+            with patch("lib.setup.STATE", root):
+                self.assertFalse(downloads_need_free_space({"WINGMAN_E2E": "0"}))
+            fresh = root / "fresh"
+            fresh.mkdir()
+            with patch("lib.setup.STATE", fresh):
+                self.assertTrue(downloads_need_free_space({}))
+
+    def test_an_upgrade_without_a_mode_file_uses_the_saved_preset(self):
+        from lib.network import migrate_installed_mode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "answers.json").write_text(json.dumps({"preset": "small-business"}) + "\n")
+            (root / "env").write_text("WINGMAN_MODEL=qwen\n")
+
+            def runner(argv, text):
+                del text
+                if "-C" in argv:
+                    return 1
+                return 0
+
+            with patch("lib.network.resolve_host_addresses", return_value=["10.1.1.1"]):
+                apply_saved_rules(root, runner=runner)
+            saved = json.loads((root / "network-mode.json").read_text())
+            self.assertEqual(saved["mode"], "online")
+            self.assertIs(saved["applied"], True)
+            self.assertIn("WINGMAN_OLLAMA_PULL=1", (root / "env").read_text())
+            self.assertIn("The network mode was set from the preset.", (root / "alert-outbox.jsonl").read_text())
+            self.assertTrue(any(row["event"] == "network.migrated" for row in _audit_events(root / "audit")))
+            before = (root / "alert-outbox.jsonl").read_text()
+            migrate_installed_mode(root)
+            self.assertEqual((root / "alert-outbox.jsonl").read_text(), before)
+            self.assertIn("migrate_installed_mode", (ROOT / "packaging" / "postinst").read_text())
+
+            closed = root / "closed"
+            closed.mkdir()
+            (closed / "env").write_text("WINGMAN_OLLAMA_PULL=1\n")
+            (closed / "answers.json").write_text("{")
+            migrate_installed_mode(closed)
+            failed = json.loads((closed / "network-mode.json").read_text())
+            self.assertEqual(failed["mode"], "airgap")
+            self.assertIs(failed["applied"], True)
+            self.assertIn("air-gapped", download_refusal(closed))
+            self.assertNotIn("set from the preset", (closed / "alert-outbox.jsonl").read_text())
+
+    def test_an_online_rerun_keeps_a_verified_tag_and_pulls_only_a_missing_one(self):
+        from lib.setup import download_installed_models
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "network-mode.json").write_text(json.dumps({"mode": "online", "applied": True}))
+            (root / "env").write_text("WINGMAN_OLLAMA_PULL=1\n")
+            calls = []
+
+            def verify(env, log, model, remove_on_failure=True):
+                del env, log
+                calls.append((model, remove_on_failure))
+                if model == "missing:1" and remove_on_failure is False:
+                    raise RuntimeError("missing:1 was kept because its manifest could not be read.")
+                if model == "bad:1":
+                    raise RuntimeError("bad:1 was kept because its weight hash did not match. The existing copy was kept.")
+
+            pulled = []
+            with patch("lib.setup.STATE", root), patch("lib.setup._verify_ollama_model", side_effect=verify), patch(
+                "lib.models.install_ollama_pulls", return_value=["present:1", "bad:1", "missing:1"]
+            ):
+                download_installed_models({}, lambda _line: None, compose=pulled.append)
+            self.assertEqual(pulled, ["missing:1"])
+            self.assertIn(("present:1", False), calls)
+            self.assertIn(("bad:1", False), calls)
+            self.assertNotIn(("bad:1", True), calls)
+            self.assertEqual([flag for model, flag in calls if model == "missing:1"], [False, True])
+
+    def test_reconcile_swaps_sets_that_are_already_loaded(self):
+        order = []
+        restores = []
+
+        def resolve(names, lookup=None):
+            del names, lookup
+            order.append("resolve")
+            return ["10.9.9.9"]
+
+        def runner(argv, text):
+            if argv and argv[0] == "ipset":
+                order.append("ipset")
+                restores.append(text)
+            if argv and argv[0] == "systemd-run":
+                return 0
+            if "-C" in argv:
+                return 1
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch("lib.network.resolve_host_addresses", side_effect=resolve):
+                switch_mode(
+                    root,
+                    actor="ada@example.edu",
+                    groups=["Wingman-Admins"],
+                    mode="online",
+                    confirm="ONLINE",
+                    reason="Load the allowlist",
+                    mfa_ok=True,
+                    runner=runner,
+                )
+            self.assertTrue(any("flush wingman-allow\n" in text for text in restores))
+            self.assertNotIn("swap wingman-allow", "\n".join(restores))
+            order.clear()
+            restores.clear()
+            with patch("lib.network.resolve_host_addresses", side_effect=resolve):
+                reconcile(root, runner=runner)
+            script = "\n".join(restores)
+            self.assertIn("create wingman-allow-new hash:ip family inet -exist", script)
+            self.assertIn("add wingman-allow-new 10.9.9.9", script)
+            self.assertIn("swap wingman-allow wingman-allow-new", script)
+            self.assertIn("swap wingman-hub wingman-hub-new", script)
+            self.assertIn("destroy wingman-allow-new", script)
+            self.assertNotIn("flush wingman-allow\n", script)
+            self.assertEqual(order[0], "resolve")
+            self.assertLess(order.index("resolve"), order.index("ipset"))
+
+    def test_an_ipv6_resolver_that_is_also_internal_is_accepted_once(self):
+        from lib.network import render_ip6_rules
+
+        internal = {"dns": ["2001:db8::53"], "time": [], "directory": [], "siem": [], "backup": []}
+        text = "\n".join(render_ip6_rules(internal=internal, resolvers=["2001:db8::53", "2001:db8::53"], opening=True))
+        self.assertEqual(text.count("-d 2001:db8::53 -p udp --dport 53 -j ACCEPT"), 1)
+        self.assertEqual(text.count("-d 2001:db8::53 -p tcp --dport 53 -j ACCEPT"), 1)
 
 
 if __name__ == "__main__":
