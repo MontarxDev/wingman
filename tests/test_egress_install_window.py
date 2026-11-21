@@ -84,6 +84,7 @@ class InstallWindowProxyTests(unittest.TestCase):
             self.assertEqual(flag.read_text(), "open\n")
             port = _free_port()
             env = os.environ.copy()
+            env.pop("PYTHONPATH", None)
             env.update(
                 {
                     "WINGMAN_STATE_DIR": str(state),
@@ -119,6 +120,7 @@ class InstallWindowProxyTests(unittest.TestCase):
                 self.assertEqual(_verdict(port, wide, err_path), "denied")
                 for host in standing:
                     self.assertEqual(_verdict(port, host, err_path), "allowed", host)
+                self.assertNotIn("mode check failed", err_path.read_text(errors="replace"))
 
                 flag.unlink()
                 closed = [host for host in (*listed, *HF_BLOB_HOSTS) if _verdict(port, host, err_path) != "denied"]

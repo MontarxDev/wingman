@@ -18,8 +18,11 @@ import threading
 from pathlib import Path
 
 # The unit runs this file by path. sys.path[0] is then the scripts directory,
-# and the mode check below imports lib from the install root.
+# so this import reads lib from the install root. A broken path or a syntax
+# error stops the process here, where systemctl and the journal show it.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lib.network import _server_installed, effective_mode, install_window_open, load_state
 
 SO_ORIGINAL_DST = 80
 WEB_PORTS = {80, 443}
@@ -109,22 +112,19 @@ def _airgap_mode() -> bool:
     """
     root = Path(os.environ.get("WINGMAN_STATE_DIR") or os.environ.get("WINGMAN_NETWORK_STATE") or "/etc/wingman")
     try:
-        from lib.network import effective_mode, install_window_open, load_state
-
         path = root / "network-mode.json"
         try:
             present = path.is_file()
         except OSError:
             return True
         if not present:
-            from lib.network import _server_installed
-
             return _server_installed(root)
         state = load_state(root)
         if install_window_open(state):
             return False
         return effective_mode(state) == "airgap"
-    except Exception:
+    except Exception as exc:
+        print(f"egress proxy: mode check failed, denying all: {exc!r}", file=sys.stderr, flush=True)
         return True
 
 
@@ -311,7 +311,8 @@ def _note_network(kind: str, host: str, nbytes: int = 0) -> None:
             record_blocked(Path(root), host or "-")
         else:
             record_transfer(Path(root), host or "-", nbytes)
-    except Exception:
+    except Exception as exc:
+        print(f"egress proxy: activity record failed: {exc!r}", file=sys.stderr, flush=True)
         return
 
 
