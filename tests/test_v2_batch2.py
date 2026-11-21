@@ -1714,6 +1714,77 @@ class Round4Tests(unittest.TestCase):
             self.assertEqual(len(failed), 1)
             self.assertEqual(failed[0]["reason"], "The online window could not be closed.")
 
+    def test_a_boot_with_no_mode_file_does_not_close_the_network(self):
+        from scripts.jobs import network_boot, network_reconcile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            calls = []
+
+            def fake_run(argv, **kwargs):
+                del kwargs
+                calls.append(list(argv))
+                raise AssertionError(argv)
+
+            with patch("subprocess.run", side_effect=fake_run), patch.dict(
+                os.environ, {"WINGMAN_IPTABLES_RESTORE": "1", "WINGMAN_STATE_DIR": str(root)}
+            ):
+                self.assertEqual(network_boot(), 0)
+                self.assertEqual(network_reconcile(), 0)
+            self.assertEqual(calls, [])
+            self.assertFalse((root / "network-mode.json").exists())
+
+    def test_the_install_window_opens_before_downloads_and_closes_after_them(self):
+        from lib.network import read_boot_id
+        from lib.setup import prepare_host
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seen = {}
+
+            def run(argv, log, env=None):
+                del log, env
+                seen["argv"] = list(argv)
+                seen["state"] = json.loads((root / "network-mode.json").read_text())
+
+            with patch("lib.setup.STATE", root), patch("lib.setup._run", side_effect=run):
+                prepare_host({"network_mode": "airgap"}, log=lambda _line: None)
+            self.assertTrue(str(seen["argv"][-1]).endswith("host_setup.sh"))
+            state = seen["state"]
+            self.assertIs(state["applied"], False)
+            self.assertEqual(state["mode"], "airgap")
+            self.assertEqual(state["install_boot_id"], read_boot_id())
+            until = datetime.strptime(state["install_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            remaining = until - datetime.now(timezone.utc)
+            self.assertGreater(remaining, timedelta(hours=5))
+            self.assertLess(remaining, timedelta(hours=7))
+            calls = []
+
+            def fake_run(argv, **kwargs):
+                del kwargs
+                calls.append(list(argv))
+                raise AssertionError(argv)
+
+            with patch("subprocess.run", side_effect=fake_run), patch.dict(
+                os.environ, {"WINGMAN_IPTABLES_RESTORE": "1", "WINGMAN_STATE_DIR": str(root)}
+            ):
+                from scripts.jobs import network_boot, network_reconcile
+
+                self.assertEqual(network_boot(), 0)
+                self.assertEqual(network_reconcile(), 0)
+            self.assertEqual(calls, [])
+            self.assertIs(json.loads((root / "network-mode.json").read_text())["applied"], False)
+
+        source = (ROOT / "lib" / "setup.py").read_text()
+        body = source.split("def _apply", 1)[1].split("\ndef ", 1)[0]
+        self.assertLess(body.index("download_installed_models("), body.index("enforce_installed_mode("))
+        self.assertLess(body.index("_pull_or_keep_model("), body.index("enforce_installed_mode("))
+        host = (ROOT / "scripts" / "host_setup.sh").read_text()
+        self.assertLess(host.index("wingman-network-boot.service"), host.index("install_supply.py"))
+        self.assertIn("systemctl enable wingman-network-boot.service\n", host)
+        self.assertNotIn("enable --now wingman-network-boot", host)
+        self.assertNotIn("systemctl start wingman-network-boot", host)
+
     def test_missing_netfilter_stops_install_and_writes_no_mode_file(self):
         from lib.network import apply_saved_rules
         from lib.progress import InstallLog, plain_why
@@ -1723,15 +1794,17 @@ class Round4Tests(unittest.TestCase):
         needed = "Wingman needs the ipset and iptables packages. Run: sudo apt install ipset iptables"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            (root / "network-mode.json").write_text(json.dumps({"mode": "airgap", "applied": True}))
+            before = (root / "network-mode.json").read_text()
             with patch("shutil.which", return_value=None), patch.dict(
                 os.environ, {"WINGMAN_IPTABLES_RESTORE": "1", "WINGMAN_STATE_DIR": str(root)}
             ):
                 with self.assertRaises(NetworkError) as caught:
                     apply_saved_rules(root)
                 self.assertEqual(str(caught.exception), needed)
-                self.assertFalse((root / "network-mode.json").exists())
+                self.assertEqual((root / "network-mode.json").read_text(), before)
                 self.assertEqual(network_boot(), 1)
-                self.assertFalse((root / "network-mode.json").exists())
+                self.assertEqual((root / "network-mode.json").read_text(), before)
         from lib.network import NEED_NETFILTER
 
         self.assertEqual(NEED_NETFILTER, needed)

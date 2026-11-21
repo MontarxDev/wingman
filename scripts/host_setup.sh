@@ -436,8 +436,11 @@ wingman_apply_units() {
     wingman_require_unit wingman-reboot.timer
     wingman_require_unit wingman-catalog.timer
     wingman_require_unit wingman-model-update.timer
-    wingman_require_unit wingman-network-boot.service
+    # Next boot. Setup applies the mode itself after the last download.
+    systemctl enable wingman-network-boot.service
     systemctl enable wingman-network-apply.service
+    # OnBootSec may already have passed, so this can run immediately.
+    # An open install window makes the job leave the rules alone.
     systemctl enable --now wingman-network-reconcile.timer
     # The proxy binds the egress gateway. That address does not exist until
     # egress.sh creates the bridge, which retries this service.

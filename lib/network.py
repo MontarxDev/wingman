@@ -1386,6 +1386,10 @@ def reconcile(
 ) -> dict:
     migrate_installed_mode(root, now=now, audit_root=audit_root)
     state = load_state(root)
+    # OnBootSec may already have passed, so enabling the timer can run this
+    # during install. The window stays open and the rules stay as they are.
+    if install_window_open(state, now=now, boot_id=boot_id):
+        return _view(state, now=now, boot_id=boot_id, root=root)
     if state.get("applied") is False and not install_window_open(state, now=now, boot_id=boot_id):
         try:
             _finish_interrupted_install(
@@ -1468,8 +1472,14 @@ def _finish_interrupted_install(
 
 
 def apply_saved_rules(root: Path, *, runner=None, now: datetime | None = None, boot_id: str = "") -> None:
-    """Apply the mode that is in effect now. A failed online apply loads the air-gap rules."""
+    """Apply the mode that is in effect now. A failed online apply loads the air-gap rules.
+
+    A machine with no mode file has not opened the install window yet. Loading
+    air-gap here would drop DNS for the downloads that setup still has to make.
+    """
     migrate_installed_mode(root, now=now)
+    if _mode_readable(root) is False:
+        return
     state = load_state(root)
     if state.get("applied") is False and install_window_open(state, now=now, boot_id=boot_id):
         return

@@ -324,6 +324,11 @@ def _run(
 
 
 def prepare_host(answers: dict, log=log_print) -> None:
+    from lib.network import seed_installed_mode
+
+    # Before any package download or unit. The boot service is for the next
+    # boot, and a missing mode file must not become air-gap in the middle of setup.
+    seed_installed_mode(STATE, str(answers.get("network_mode") or "airgap"))
     env = os.environ.copy()
     if answers.get("skip_firewall") or answers.get("e2e"):
         env["WINGMAN_SKIP_FIREWALL"] = "1"

@@ -49,5 +49,14 @@ done
 if [[ "${missing}" -ne 0 ]]; then
   exit 1
 fi
-wingman --version
+wingman version
+# No systemd in this container, so nothing enables the boot unit or the
+# reconcile timer. This does not cover that install order. It does check the
+# boot job's first run: no mode file must not write one or load air-gap.
+mkdir -p /tmp/wingman-empty
+WINGMAN_STATE_DIR=/tmp/wingman-empty WINGMAN_IPTABLES_RESTORE=1 python3 /opt/wingman/scripts/jobs.py network-boot
+if [[ -e /tmp/wingman-empty/network-mode.json ]]; then
+  echo "A boot with no mode file wrote network-mode.json." >&2
+  exit 1
+fi
 EOS
