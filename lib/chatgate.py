@@ -1219,7 +1219,13 @@ class Gate:
                     self.clock(),
                     token=token,
                 )
-                self._audit("copilot.meeting", {"user": email, "file_id": result["id"], "outcome": "ok", "diarization": result["diarization"]})
+                from lib.speech import TRANSCRIBE_FAILED
+
+                outcome = "saved_no_transcript" if result.get("status") == TRANSCRIBE_FAILED else "ok"
+                self._audit(
+                    "copilot.meeting",
+                    {"user": email, "file_id": result["id"], "outcome": outcome, "diarization": result["diarization"]},
+                )
             elif action == "mail":
                 result = mail_help(
                     runtime,

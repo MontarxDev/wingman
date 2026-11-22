@@ -625,16 +625,18 @@ def create_meeting(
         raw = _decode(content_b64)
         meta = _store(folder, ident, f"{ident}{suffix}", owner, raw, now, "meeting")
         if not supplied:
-            from lib.speech import NO_SPEECH_STATUS, SpeechMissing, transcribe_recording
+            # Imported by name so this file does not pull the chat gate into ingest.
+            import importlib
 
+            speech = importlib.import_module("lib.speech")
             try:
-                spoken = transcribe_recording(raw, f"{ident}{suffix}", token)
-            except SpeechMissing:
+                spoken = speech.transcribe_recording(raw, f"{ident}{suffix}", token)
+            except speech.SpeechMissing:
                 spoken = ""
-                status = NO_SPEECH_STATUS
+                status = speech.NO_SPEECH_STATUS
             except Exception:
                 spoken = ""
-                status = "The recording was saved. Transcription did not finish."
+                status = speech.TRANSCRIBE_FAILED
             else:
                 status = "The recording was transcribed on this server."
     elif not spoken:

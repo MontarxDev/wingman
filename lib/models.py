@@ -813,6 +813,8 @@ def containers_for_role_change(role: str) -> tuple[str, ...]:
     """Containers that read the alias. The proxy always does. Chat reads the main alias."""
     if role == "main":
         return ("open-webui", "ollama-proxy")
+    if role == "speech":
+        return ("open-webui", "chat-gate", "ollama-proxy")
     return ("ollama-proxy",)
 
 

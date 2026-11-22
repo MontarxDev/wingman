@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -23,7 +24,11 @@ class SpeechMissing(RuntimeError):
 
 def transcribe_recording(content: bytes, filename: str, token: str = "") -> str:
     """POST the recording to Open WebUI and return the transcript text."""
-    if not str(os.environ.get("WHISPER_MODEL") or "").strip():
+    from lib.chatgate import _gate_file_env
+
+    found = _gate_file_env()
+    model = (found if found is not None else os.environ).get("WHISPER_MODEL", "")
+    if not str(model or "").strip():
         raise SpeechMissing(NO_SPEECH_STATUS)
     upstream = str(os.environ.get("WINGMAN_UPSTREAM") or "http://webui-guard:8080").rstrip("/")
     body, content_type = _audio_body(filename, content)
@@ -46,12 +51,23 @@ def transcribe_recording(content: bytes, filename: str, token: str = "") -> str:
     return str(payload.get("text") or "").strip()
 
 
+def _audio_type(filename: str) -> str:
+    """Use the meeting media types. Anything else is sent as audio/wav."""
+    from lib.copilot import _content_type
+
+    kind = _content_type(Path(filename or "").suffix.lower())
+    if kind.startswith("audio/") or kind.startswith("video/"):
+        return kind
+    return "audio/wav"
+
+
 def _audio_body(filename: str, content: bytes) -> tuple[bytes, str]:
-    boundary = "wingman-audio"
+    boundary = uuid.uuid4().hex
     name = Path(filename or "recording.wav").name.replace('"', "") or "recording.wav"
+    kind = _audio_type(name)
     body = (
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="file"; filename="{name}"\r\n'
-        f"Content-Type: application/octet-stream\r\n\r\n"
+        f"Content-Type: {kind}\r\n\r\n"
     ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
     return body, f"multipart/form-data; boundary={boundary}"

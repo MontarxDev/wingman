@@ -451,6 +451,40 @@ class MeetingRequestTests(unittest.TestCase):
         self.assertIn(b'name="file"', captured["body"])
         self.assertIn(b"RIFFfake", captured["body"])
         self.assertNotIn(b"verified_model_path", captured["body"])
+        self.assertNotIn(b"application/octet-stream", captured["body"])
+        part = captured["body"].split(b"\r\n\r\n", 1)[0].decode()
+        content_line = next(line for line in part.split("\r\n") if line.lower().startswith("content-type:"))
+        self.assertTrue(content_line.split(":", 1)[1].strip().startswith("audio/"))
+        boundary = captured["type"].split("boundary=", 1)[1]
+        self.assertEqual(len(boundary), 32)
+        self.assertNotEqual(boundary, "wingman-audio")
+
+    def test_the_gate_file_supplies_whisper_model_when_the_process_env_does_not(self) -> None:
+        from lib.speech import SpeechMissing, transcribe_recording
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        gate_env = root / "chat-gate.env"
+        gate_env.write_text("WHISPER_MODEL=/var/lib/wingman/hf/Systran--faster-whisper-base\n")
+
+        class Reply:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return b'{"text": "The library is upstairs."}'
+
+        with patch.dict(os.environ, {"WINGMAN_GATE_ENV": str(gate_env), "WINGMAN_UPSTREAM": "http://webui-guard:8080"}):
+            os.environ.pop("WHISPER_MODEL", None)
+            with patch("lib.speech.urlopen", lambda *_args, **_kwargs: Reply()):
+                try:
+                    text = transcribe_recording(b"RIFFfake", "note.wav", token="ada-token")
+                except SpeechMissing as exc:
+                    self.fail(str(exc))
+        self.assertEqual(text, "The library is upstairs.")
 
     def test_an_empty_whisper_model_is_the_no_model_result(self) -> None:
         from lib.env_scope import scoped_env
@@ -584,6 +618,7 @@ class FailedTranscriptionTests(unittest.TestCase):
         log = "".join(path.read_text() for path in (root / "audit").glob("*.jsonl"))
         self.assertIn("copilot.meeting", log)
         self.assertIn(saved["id"], log)
+        self.assertIn("saved_no_transcript", log)
 
     def _scanner(self, root: Path) -> dict[str, str]:
         fake = root / "bin"
@@ -661,6 +696,13 @@ class SpeechUpgradeTests(unittest.TestCase):
             cli.setup.STATE = original_state
             cli.os.geteuid = original_euid
         self.assertIn("Systran/faster-whisper-base", str(caught.exception))
+
+    def test_setting_speech_recreates_open_webui_and_chat_gate(self) -> None:
+        from lib.models import containers_for_role_change
+
+        restarted = containers_for_role_change("speech")
+        self.assertIn("open-webui", restarted)
+        self.assertIn("chat-gate", restarted)
 
 
 if __name__ == "__main__":
