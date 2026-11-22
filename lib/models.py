@@ -1142,6 +1142,94 @@ def _snapshot_file_skipped(rel: str) -> bool:
     return lower.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"))
 
 
+_LEGACY_FILE = (
+    r"pytorch_model(?:-\d+-of-\d+)?\.bin(?:\.index\.json)?"
+    r"|flax_model(?:-\d+-of-\d+)?\.msgpack(?:\.index\.json)?"
+    r"|tf_model(?:-\d+-of-\d+)?\.h5(?:\.index\.json)?"
+    r"|rust_model\.ot"
+)
+_LEGACY_FORMAT = re.compile(
+    rf"^(?:(?P<dir>onnx|openvino|coreml)(?:/.*)?"
+    rf"|(?:.+/)?(?P<file>{_LEGACY_FILE}))$"
+)
+
+
+def _pins_match(candidate: Candidate, folder: Path) -> bool:
+    """True only when every pinned file is present and the sha256 matches."""
+    try:
+        rows = pins_for(candidate, "vllm")
+    except DigestError:
+        return False
+    for name, expected in rows:
+        path = folder / name
+        if not path.is_file():
+            return False
+        try:
+            verify_sha256(expected, sha256_file(path), label=f"{candidate.id} {name}")
+        except DigestError:
+            return False
+    return True
+
+
+def _legacy_targets(folder: Path) -> list[str]:
+    chosen: list[str] = []
+    seen: set[str] = set()
+    for path in sorted(folder.rglob("*")):
+        rel = path.relative_to(folder).as_posix()
+        if rel == ".cache/huggingface" or rel.startswith(".cache/huggingface/"):
+            continue
+        match = _LEGACY_FORMAT.fullmatch(rel)
+        if not match:
+            continue
+        target = match.group("dir") or rel
+        if target in seen or any(target.startswith(top + "/") for top in seen):
+            continue
+        seen.add(target)
+        chosen.append(target)
+    return chosen
+
+
+def quarantine_legacy_formats(candidate: Candidate, folder: Path) -> None:
+    """Move old whole-repo weight formats out of a snapshot whose pins match.
+
+    The files are not deleted and they are not pinned. A mismatched pin moves
+    nothing. In the hub cache a snapshot entry is a symlink, and only that
+    symlink is moved.
+    """
+    folder = Path(folder)
+    if not folder.is_dir() or not _pins_match(candidate, folder):
+        return
+    targets = _legacy_targets(folder)
+    if not targets:
+        return
+    from datetime import datetime, timezone
+
+    from lib.security.auditlog import append_event
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    quarantine = folder.parent / ".wingman-quarantine"
+    dest_root = quarantine / f"{folder.name}-{stamp}"
+    quarantine.mkdir(parents=True, exist_ok=True)
+    dest_root.mkdir(parents=True, exist_ok=True)
+    os.chmod(quarantine, 0o700)
+    os.chmod(dest_root, 0o700)
+    for rel in targets:
+        dest = dest_root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        current = dest_root
+        for part in Path(rel).parent.parts:
+            current = current / part
+            os.chmod(current, 0o700)
+        os.rename(folder / rel, dest)
+    configured = os.environ.get("WINGMAN_AUDIT_DIR", "").strip()
+    audit_root = Path(configured) if configured else folder.parent / "audit"
+    append_event(
+        audit_root,
+        "model.legacy_quarantine",
+        {"model": candidate.id, "files": targets, "quarantine": str(dest_root)},
+    )
+
+
 def verify_vllm_directory(candidate: Candidate, root: Path) -> None:
     present: dict[str, str] = {}
     folder = Path(root)
@@ -1173,6 +1261,7 @@ def hf_snapshot_ready(candidate: Candidate) -> bool:
     if not folder.is_dir():
         return False
     try:
+        quarantine_legacy_formats(candidate, folder)
         verify_vllm_directory(candidate, folder)
     except DigestError:
         return False
@@ -1216,6 +1305,7 @@ def preseed_granite_cache(cache, fetch, environ: dict | None = None):
     revision = snapshot_revision(item, environ)
     folder = Path(cache) / "hub" / ("models--" + item.id.replace("/", "--")) / "snapshots" / revision
     if folder.is_dir():
+        quarantine_legacy_formats(item, folder)
         try:
             verify_vllm_directory(item, folder)
         except DigestError:

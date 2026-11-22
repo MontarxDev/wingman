@@ -13,7 +13,13 @@ deb_version() {
   version="$(tr -d '[:space:]' < "${root}/VERSION")"
   short="$(git -C "${root}" rev-parse --short=12 HEAD 2>/dev/null || echo nogit)"
   if [[ "${WINGMAN_DEV_BUILD:-}" == "1" ]]; then
-    printf '%s+git%s.%s\n' "${version}" "$(git -C "${root}" log -1 --format=%ct)" "${short}"
+    local stamp
+    stamp="$(git -C "${root}" log -1 --format=%ct 2>/dev/null || true)"
+    if [[ -z "${stamp}" || "${short}" == "nogit" ]]; then
+      printf '%s+dev\n' "${version}"
+    else
+      printf '%s+git%s.%s\n' "${version}" "${stamp}" "${short}"
+    fi
   else
     printf '%s\n' "${version}"
   fi

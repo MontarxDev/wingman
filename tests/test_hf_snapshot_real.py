@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -50,6 +51,27 @@ LOADER_FILES = (
     "tokenizer.json",
     "tokenizer_config.json",
 )
+
+# openai/whisper-base @ e37978b90ca9030d5170a5c07aadb050351a65bb, listed from the Hub.
+WHISPER_SNAPSHOT_PATHS = (
+    ".gitattributes",
+    "README.md",
+    "added_tokens.json",
+    "config.json",
+    "flax_model.msgpack",
+    "generation_config.json",
+    "merges.txt",
+    "model.safetensors",
+    "normalizer.json",
+    "preprocessor_config.json",
+    "pytorch_model.bin",
+    "special_tokens_map.json",
+    "tf_model.h5",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "vocab.json",
+)
+WHISPER_LEGACY = ("pytorch_model.bin", "flax_model.msgpack", "tf_model.h5")
 
 # sha256 of the real file at the pinned revision. Not a synthetic digest.
 REAL_SUPPORT_PINS = {
@@ -206,6 +228,89 @@ class RealSnapshotTests(unittest.TestCase):
         self.assertEqual(calls, ["fetch"])
 
 
+class LegacyQuarantineTests(unittest.TestCase):
+    def _whisper(self, root: Path, *, mismatch: bool = False, extra: str = ""):
+        from lib.models import find_candidate
+
+        item = find_candidate("openai/whisper-base")
+        folder = root / item.id.replace("/", "--")
+        names = [name for name, _digest in item.files if not str(name).startswith("ollama-")]
+        paths = list(dict.fromkeys((*names, *WHISPER_SNAPSHOT_PATHS)))
+        if extra:
+            paths.append(extra)
+        blobs = _write_tree(folder, tuple(paths))
+        blob = root / "blob-store" / "pytorch"
+        blob.parent.mkdir(parents=True)
+        blob.write_bytes(blobs["pytorch_model.bin"])
+        link = folder / "pytorch_model.bin"
+        link.unlink()
+        link.symlink_to(blob)
+        pins = []
+        for name in names:
+            digest = _sha(blobs[name])
+            if mismatch and name == "model.safetensors":
+                digest = "0" * 64
+            pins.append((name, digest))
+        return replace(item, files=tuple(pins)), folder, blob
+
+    def test_an_old_whisper_folder_is_quarantined_and_a_second_call_does_nothing(self):
+        from lib.models import hf_snapshot_ready
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        item, folder, blob = self._whisper(root)
+        with patch("lib.models.HF_DIR", lambda: root):
+            self.assertTrue(hf_snapshot_ready(item))
+            self.assertTrue(hf_snapshot_ready(item))
+        for name in WHISPER_LEGACY:
+            self.assertFalse((folder / name).exists())
+        kept = blob.read_bytes()
+        self.assertTrue(kept)
+        quarantine = root / ".wingman-quarantine"
+        moved = list(quarantine.glob("openai--whisper-base-*"))
+        self.assertEqual(len(moved), 1)
+        self.assertEqual(stat.S_IMODE(quarantine.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(moved[0].stat().st_mode), 0o700)
+        for name in WHISPER_LEGACY:
+            dest = moved[0] / name
+            self.assertTrue(dest.exists() or dest.is_symlink())
+        self.assertTrue((moved[0] / "pytorch_model.bin").is_symlink())
+        self.assertTrue(blob.is_file())
+        lines = []
+        for path in (root / "audit").glob("*.jsonl"):
+            lines.extend(line for line in path.read_text().splitlines() if line.strip())
+        self.assertEqual(len(lines), 1)
+        self.assertIn("quarantine", lines[0])
+        for name in WHISPER_LEGACY:
+            self.assertIn(name, lines[0])
+
+    def test_a_mismatched_pin_moves_nothing_and_is_refused(self):
+        from lib.models import hf_snapshot_ready
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        item, folder, _blob = self._whisper(root, mismatch=True)
+        with patch("lib.models.HF_DIR", lambda: root):
+            self.assertFalse(hf_snapshot_ready(item))
+        for name in WHISPER_LEGACY:
+            self.assertTrue((folder / name).exists() or (folder / name).is_symlink())
+        self.assertFalse((root / ".wingman-quarantine").exists())
+
+    def test_an_added_python_file_is_refused(self):
+        from lib.models import hf_snapshot_ready
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        item, folder, _blob = self._whisper(root, extra="extra.py")
+        (folder / "weights.bin").write_bytes(b"stray")
+        with patch("lib.models.HF_DIR", lambda: root):
+            self.assertFalse(hf_snapshot_ready(item))
+        self.assertTrue((folder / "extra.py").is_file())
+        self.assertTrue((folder / "weights.bin").is_file())
+        for name in WHISPER_LEGACY:
+            self.assertFalse((folder / name).exists() or (folder / name).is_symlink())
+
+
 class DebVersionTests(unittest.TestCase):
     def _version(self, dev: bool) -> str:
         env = os.environ.copy()
@@ -249,6 +354,30 @@ class DebVersionTests(unittest.TestCase):
         left = f"{plain}+git{previous[0]}.{previous[1]}"
         right = f"{plain}+git{newest[0]}.{newest[1]}"
         self.assertEqual(subprocess.call(["dpkg", "--compare-versions", left, "lt", right]), 0)
+
+    def test_a_dev_build_outside_git_uses_a_plain_dev_suffix(self):
+        plain = (ROOT / "VERSION").read_text().strip()
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        (root / "VERSION").write_text(plain + "\n")
+        env = os.environ.copy()
+        env["WINGMAN_DEV_BUILD"] = "1"
+        proc = subprocess.run(
+            [
+                "bash",
+                "-c",
+                'set -euo pipefail; source <(sed -n \'/^deb_version()/,/^}/p\' packaging/build-deb.sh); deb_version "$1"',
+                "bash",
+                str(root),
+            ],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), f"{plain}+dev")
 
 
 class CatalogJobTests(unittest.TestCase):
