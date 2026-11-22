@@ -52,11 +52,13 @@ def transcribe_recording(content: bytes, filename: str, token: str = "") -> str:
 
 
 def _audio_type(filename: str) -> str:
-    """Use the meeting media types. Anything else is sent as audio/wav."""
+    """Send a type Open WebUI accepts. An mp4 meeting is audio/mp4. The name stays."""
     from lib.copilot import _content_type
 
     kind = _content_type(Path(filename or "").suffix.lower())
-    if kind.startswith("audio/") or kind.startswith("video/"):
+    if kind == "video/mp4":
+        return "audio/mp4"
+    if kind.startswith("audio/") or kind == "video/webm":
         return kind
     return "audio/wav"
 

@@ -459,6 +459,16 @@ class MeetingRequestTests(unittest.TestCase):
         self.assertEqual(len(boundary), 32)
         self.assertNotEqual(boundary, "wingman-audio")
 
+    def test_mp4_is_sent_as_audio_and_webm_stays_video(self) -> None:
+        from lib.speech import _audio_body, _audio_type
+
+        self.assertEqual(_audio_type("note.mp4"), "audio/mp4")
+        self.assertEqual(_audio_type("note.webm"), "video/webm")
+        body, _content_type = _audio_body("note.mp4", b"RIFFfake")
+        self.assertIn(b'filename="note.mp4"', body)
+        self.assertIn(b"Content-Type: audio/mp4", body)
+        self.assertNotIn(b"video/mp4", body)
+
     def test_the_gate_file_supplies_whisper_model_when_the_process_env_does_not(self) -> None:
         from lib.speech import SpeechMissing, transcribe_recording
 
