@@ -129,15 +129,18 @@ class InUsePullTests(unittest.TestCase):
 class ManifestLayerTests(unittest.TestCase):
     def test_unknown_layers_and_an_unpinned_projector_are_refused(self):
         item = find_candidate("llama3.2-vision:11b")
-        template = dict(item.files)["ollama-template"]
-        model = dict(item.files)["ollama-model"]
-        good = {
-            "layers": [
-                {"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + model},
-                {"mediaType": "application/vnd.ollama.image.template", "digest": "sha256:" + template},
-                {"mediaType": "application/vnd.ollama.image.license", "digest": "sha256:" + "ab" * 32},
-            ]
-        }
+        pins = dict(item.files)
+        model = pins["ollama-model"]
+        layers = [{"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + model}]
+        for name, media in (
+            ("ollama-template", "application/vnd.ollama.image.template"),
+            ("ollama-system", "application/vnd.ollama.image.system"),
+            ("ollama-params", "application/vnd.ollama.image.params"),
+        ):
+            if name in pins:
+                layers.append({"mediaType": media, "digest": "sha256:" + pins[name]})
+        layers.append({"mediaType": "application/vnd.ollama.image.license", "digest": "sha256:" + "ab" * 32})
+        good = {"layers": layers}
         verify_ollama_manifest(item, good, model)
         adapter = {
             "layers": good["layers"]
@@ -881,6 +884,7 @@ class ProjectorPinTests(unittest.TestCase):
             for name, media in (
                 ("ollama-template", "application/vnd.ollama.image.template"),
                 ("ollama-system", "application/vnd.ollama.image.system"),
+                ("ollama-params", "application/vnd.ollama.image.params"),
             ):
                 if name in pins:
                     layers.append({"mediaType": media, "digest": "sha256:" + pins[name]})

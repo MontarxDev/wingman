@@ -72,16 +72,19 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
     "qwen3:8b": (
         ("ollama-model", "a3de86cd1c132c822487ededd47a324c50491393e6565cd14bafa40d0b8e686f"),
         ("ollama-template", "ae370d884f108d16e7cc8fd5259ebc5773a0afa6e078b11f4ed7e39a27e0dfc4"),
+        ("ollama-params", "cff3f395ef3756ab63e58b0ad1b32bb6f802905cae1472e6a12034e4246fbbdb"),
     ),
     "llama3.1:8b": (
         ("ollama-model", "667b0c1932bc6ffc593ed1d03f895bf2dc8dc6df21db3042284a6f4416b06a29"),
         ("ollama-template", "948af2743fc78a328dcb3b0f5a31b3d75f415840fdb699e8b1235978392ecf85"),
+        ("ollama-params", "56bb8bd477a519ffa694fc449c2413c6f0e1d3b1c88fa7e3c9d88d3ae49d4dcb"),
         ("model-00001-of-00002.safetensors", "e152d461dbe23f8e7606edbd1cc859a2cdc85a46766d8cb6a629eb88832c5718"),
         ("model-00002-of-00002.safetensors", "3e9a36ad418b0cd9b253f65771552d7dc05cf1abf1170b94de4b4d546aac255d"),
     ),
     "llama3.1:70b": (
         ("ollama-model", "de20d2cf2dc430b1717a8b07a9df029d651f3895dbffec4729a3902a6fe344c9"),
         ("ollama-template", "948af2743fc78a328dcb3b0f5a31b3d75f415840fdb699e8b1235978392ecf85"),
+        ("ollama-params", "56bb8bd477a519ffa694fc449c2413c6f0e1d3b1c88fa7e3c9d88d3ae49d4dcb"),
         ("model-00001-of-00009.safetensors", "f1e5572d6b0bb1a5bf71cce73c069cffa03dd0d1fbe38bb2b85056e50dd76476"),
         ("model-00002-of-00009.safetensors", "91e1bccca02d6f7799e15f8428176313a470c1763e9a28cde9444c6f9228e8d0"),
         ("model-00003-of-00009.safetensors", "683afcf7c573c9daed296a0c032ea8dadf65e3545345ea6d6f5f98e969e0aafa"),
@@ -96,12 +99,14 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
         ("ollama-model", "a99b7f834d754b88f122d865f32758ba9f0994a83f8363df2c1e71c17605a025"),
         ("ollama-template", "a242d8dfdc8f8c2b0586ee85fba70adb408fb633aba2836fe1b05f2c46631474"),
         ("ollama-system", "75357d685f238b6afd7738be9786fdafde641eb6ca9a3be7471939715a68a4de"),
+        ("ollama-params", "52d2a7aa3a380c606bd1cd3d6f777a9c65a1c77c2e0cb091eed2968a5ef04dc3"),
         ("model-00001-of-00002.safetensors", "4f75e3de726546ee43620d1227d3596cd3ba0fdd19f11faeea71de578d2d1052"),
         ("model-00002-of-00002.safetensors", "dae4128bbfd2b8d489e838048edc0bbe6e31f269d9b96fa3effe11cc534b8f0c"),
     ),
     "gemma2:2b": (
         ("ollama-model", "7462734796d67c40ecec2ca98eddf970e171dbb6b370e43fd633ee75b69abe1b"),
         ("ollama-template", "e0a42594d802e5d31cdc786deb4823edb8adff66094d49de8fffe976d753e348"),
+        ("ollama-params", "2490e7468436707d5156d7959cf3c6341cc46ee323084cfa3fcf30fe76e397dc"),
     ),
     "granite3.1-moe:1b": (
         # library tag granite3.1-moe:1b, registry.ollama.ai, 2026-11-21. The tag is Q8_0.
@@ -120,18 +125,22 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
     "granite-code:3b": (
         ("ollama-model", "9699e81546fad30bfcc6a005f9c30316828b444e37ece48ddab1babfb4d634c5"),
         ("ollama-template", "977871d28ce4f49cebd5558050f5b5c527a04c68c17a468682219ceda2e70c21"),
+        ("ollama-params", "f1406f0e20d0eaaa1f5507a6a4c73882380596f8920a326e01c8228e9a8c4ea6"),
     ),
     "phi3.5:3.8b": (
         ("ollama-model", "b5374915da534cb93df39f03bd4f2cd5a0c533df0d5e21957dc9556c260be9eb"),
         ("ollama-template", "c608dc615584cd20d9d830363dabf8a4783ae5d34245c3d8c115edb3bc7b28e4"),
+        ("ollama-params", "45ac4c662a77b82b9941f315d57f22b2dc034f1eb26eef0c381e7a5eab689c37"),
     ),
     "gpt-oss:20b": (
         ("ollama-model", "8ecb5d4ad6172c63f9cbf1a07a04e525985a8a11a6e516da02b674c4010de716"),
         ("ollama-template", "fa6710a93d78da62641e192361344be7a8c0a1c3737f139cf89f20ce1626b99c"),
+        ("ollama-params", "d8ba2f9a17b3bbdeb5690efaa409b3fcb0b56296a777c7a69c78aa33bbddf182"),
     ),
     "llama3.2:3b": (
         ("ollama-model", "dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff"),
         ("ollama-template", "966de95ca8a62200913e3f8bfbf84c8494536f1b94b49166851e76644e966396"),
+        ("ollama-params", "56bb8bd477a519ffa694fc449c2413c6f0e1d3b1c88fa7e3c9d88d3ae49d4dcb"),
     ),
     "llama3.2:1b": (
         # library tag llama3.2:1b, registry.ollama.ai, 2026-11-21. The tag is Q8_0.
@@ -141,16 +150,20 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
     "deepseek-r1:7b": (
         ("ollama-model", "96c415656d377afbff962f6cdb2394ab092ccbcbaab4b82525bc4ca800fe8a49"),
         ("ollama-template", "c5ad996bda6eed4df6e3b605a9869647624851ac248209d22fd5e2c0cc1121d3"),
+        ("ollama-params", "f4d24e9138dd4603380add165d2b0d970bef471fac194b436ebd50e6147c6588"),
     ),
     "mistral:7b": (
         ("ollama-model", "f5074b1221da0f5a2910d33b642efa5b9eb58cfdddca1c79e16d7ad28aa2b31f"),
         ("ollama-template", "1ff5b64b61b9a63146475a24f70d3ca2fd6fdeec44247987163479968896fc0b"),
+        ("ollama-params", "ed11eda7790d05b49395598a42b155812b17e263214292f7b87d15e14003d337"),
     ),
     "nomic-embed-text": (
         ("ollama-model", "970aa74c0a90ef7482477cf803618e776e173c007bf957f635f1015bfcfef0e6"),
+        ("ollama-params", "ce4a164fc04605703b485251fe9f1a181688ba0eb6badb80cc6335c0de17ca0d"),
     ),
     "all-minilm": (
         ("ollama-model", "797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662"),
+        ("ollama-params", "85011998c600549934d2b696d7f0cb5078192b56f6c954f6987bf9228870017e"),
     ),
     "ibm-granite/granite-embedding-reranker-english-r2": (
         ("model.safetensors", "e72c8f7087dbfbdbfb9d75077f7b7b05b01b459730f735b468cbde71d66090e6"),
@@ -164,10 +177,12 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
     "granite3-guardian:2b": (
         ("ollama-model", "ded6c5f885f542875cd549c05852a23fa75060aa36772854e3a7f20d099937f7"),
         ("ollama-template", "25a6bf4e64bff8b31547c707fe7e3389cf4fea845ff12281b4a526a6dfc3e65e"),
+        ("ollama-params", "ae40a217c1c4002e9358f0f6597a349acaace0cfb95dc53db7ce646d57a56271"),
     ),
     "llama3.2-vision:11b": (
         ("ollama-model", "9999d473417a8e179d993498195be5f42cab963acc75f4a6b15d981e8b68abed"),
         ("ollama-template", "715415638c9c4c0cb2b78783da041b97bd1205f8b9f9494bd7e5a850cb443602"),
+        ("ollama-params", "fefc914e46e6024467471837a48a24251db2c6f3f58395943da7bf9dc6f70fb6"),
     ),
 }
 

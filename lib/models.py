@@ -1026,13 +1026,16 @@ def verify_pull(candidate: Candidate, engine: str, actual: dict[str, str]) -> No
         verify_sha256(expected, (actual or {}).get(name, ""), label=f"{candidate.id} {name}")
 
 
-# Registry manifests for this catalog use model, template, params, license,
-# and system. Ollama's loader also reads messages into the chat transcript.
-# It has no case for the docker manifest type: after a pull, the local
-# manifest stores the upstream manifest bytes as a layer of that type.
-# That layer is a document, not a weight, and this check never hashes it
-# as one. Adapter and projector are GGUF sidecars the loader maps onto the
-# running model, so they are recognized only when this catalog pins them.
+# Registry manifests for this catalog use model, template, license, system,
+# and params. Params is what Ollama runs for num_ctx and the other options,
+# so a layer with no catalog pin is refused. Messages are pre-written chat
+# turns; the loader copies them into the transcript, so they are recognized
+# only when this catalog pins them. None of the pinned tags ship messages.
+# The loader has no case for the docker manifest type: after a pull, the
+# local manifest stores the upstream manifest bytes as one layer of that
+# type. That layer is a document, not a weight, and this check never hashes
+# it as one. Adapter and projector are GGUF sidecars the loader maps onto
+# the running model, so they are recognized only when this catalog pins them.
 _OLLAMA_MANIFEST_LAYER = "application/vnd.docker.distribution.manifest.v2+json"
 _OLLAMA_MANIFEST_LAYER_MAX = 1_000_000
 _OLLAMA_LAYER_ALLOWED = {
@@ -1041,22 +1044,32 @@ _OLLAMA_LAYER_ALLOWED = {
     "application/vnd.ollama.image.params",
     "application/vnd.ollama.image.license",
     "application/vnd.ollama.image.system",
-    "application/vnd.ollama.image.messages",
     _OLLAMA_MANIFEST_LAYER,
 }
 _OLLAMA_LAYER_PINS = {
     "application/vnd.ollama.image.model": "ollama-model",
     "application/vnd.ollama.image.template": "ollama-template",
     "application/vnd.ollama.image.system": "ollama-system",
+    "application/vnd.ollama.image.params": "ollama-params",
+    "application/vnd.ollama.image.messages": "ollama-messages",
     "application/vnd.ollama.image.projector": "ollama-projector",
     "application/vnd.ollama.image.adapter": "ollama-adapter",
 }
+_OLLAMA_PIN_WHEN_PRESENT = (
+    "ollama-template",
+    "ollama-system",
+    "ollama-params",
+    "ollama-messages",
+    "ollama-projector",
+    "ollama-adapter",
+)
 
 
 def verify_ollama_manifest(candidate: Candidate, manifest: dict, blob_sha256: str) -> None:
     layers = manifest.get("layers") or []
     pins = dict(candidate.files)
     seen: dict[str, list[str]] = {name: [] for name in _OLLAMA_LAYER_PINS.values()}
+    manifest_layers = 0
     for layer in layers:
         media = str(layer.get("mediaType") or "")
         if media not in _OLLAMA_LAYER_ALLOWED and media not in _OLLAMA_LAYER_PINS:
@@ -1064,6 +1077,9 @@ def verify_ollama_manifest(candidate: Candidate, manifest: dict, blob_sha256: st
             raise DigestError(f"{candidate.id} manifest has a layer type that is not allowed ({label}).")
         if media == _OLLAMA_MANIFEST_LAYER:
             # The upstream manifest document. Never a weight, and never hashed as one.
+            manifest_layers += 1
+            if manifest_layers > 1:
+                raise DigestError(f"{candidate.id} manifest has more than one docker manifest layer.")
             try:
                 size = int(layer.get("size") or 0)
             except (TypeError, ValueError):
@@ -1082,10 +1098,10 @@ def verify_ollama_manifest(candidate: Candidate, manifest: dict, blob_sha256: st
     expected = dict(pins_for(candidate, "ollama"))["ollama-model"]
     verify_sha256(expected, model_layers[0], label=f"{candidate.id} manifest")
     verify_sha256(expected, blob_sha256, label=f"{candidate.id} model file")
-    for pin_name in ("ollama-template", "ollama-system", "ollama-projector", "ollama-adapter"):
+    for pin_name in _OLLAMA_PIN_WHEN_PRESENT:
         wanted = pins.get(pin_name)
         digests = seen.get(pin_name) or []
-        if pin_name in {"ollama-projector", "ollama-adapter"} and digests and not wanted:
+        if digests and not wanted:
             kind = pin_name.removeprefix("ollama-")
             article = "an" if kind[:1] in "aeiou" else "a"
             raise DigestError(
