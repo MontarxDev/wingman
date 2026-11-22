@@ -93,7 +93,8 @@ wingman_package_plan() {
       "supply ufw" \
       "supply fail2ban" \
       "supply audit" \
-      "supply iptables"
+      "supply iptables" \
+      "supply ipset"
     return
   fi
   printf '%s\n' \
@@ -118,7 +119,8 @@ wingman_package_plan() {
     "supply fail2ban" \
     "supply auditd" \
     "supply unattended-upgrades" \
-    "supply iptables"
+    "supply iptables" \
+    "supply ipset"
 }
 
 # systemd units enabled after the packages are present. The same names exist
@@ -254,6 +256,11 @@ wingman_apply_accounts() {
     useradd --system --gid wingman --home-dir /var/lib/wingman --shell /usr/sbin/nologin --comment "Wingman service" wingman
   fi
   install -d -m 0750 -o wingman -g wingman /var/lib/wingman
+  # install.sh resets the tree to root:root. The deb's postinst sets the group;
+  # this covers a checkout install and a second run.
+  if [[ -d /opt/wingman ]]; then
+    chgrp -R wingman /opt/wingman
+  fi
   install -d -m 2770 -o root -g wingman /srv/wingman/shared /srv/wingman/backups /etc/wingman /etc/wingman/ingest
   chmod 750 /etc/wingman
   install -d -m 0700 /srv/wingman/quarantine /srv/wingman/audit /srv/wingman/evidence /etc/wingman/secrets /etc/wingman/secrets/totp /etc/wingman/runtime
@@ -334,6 +341,9 @@ wingman_require_unit() {
   local state="" attempt=0
   if ! systemctl enable --now "${unit}"; then
     wingman_unit_error "${unit}" "systemctl enable --now failed"
+    if journalctl -u "${unit}" -n 40 --no-pager 2>/dev/null | grep -q "Wingman needs the ipset and iptables packages"; then
+      echo "Wingman needs the ipset and iptables packages. Run: sudo apt install ipset iptables" >&2
+    fi
     return 1
   fi
   while (( attempt < 8 )); do
@@ -348,6 +358,9 @@ wingman_require_unit() {
     sleep 0.25
   done
   wingman_unit_error "${unit}" "state ${state:-unknown}"
+  if journalctl -u "${unit}" -n 40 --no-pager 2>/dev/null | grep -q "Wingman needs the ipset and iptables packages"; then
+    echo "Wingman needs the ipset and iptables packages. Run: sudo apt install ipset iptables" >&2
+  fi
   return 1
 }
 
@@ -393,15 +406,27 @@ wingman_apply_units() {
     wingman_install_unit wingman-sources.service "${root}"
     wingman_install_unit wingman-sources.timer "${root}"
     local timer
-    for timer in freshness identity retention restore advisory backup reboot; do
+    for timer in freshness identity retention restore advisory backup reboot catalog model-update; do
       wingman_install_unit "wingman-${timer}.timer" "${root}"
     done
+    wingman_install_unit wingman-network-boot.service "${root}"
+    wingman_install_unit wingman-network-apply.service "${root}"
+    wingman_install_unit wingman-network-reconcile.service "${root}"
+    wingman_install_unit wingman-network-reconcile.timer "${root}"
     install -D -m 0644 "${root}/supply/host/tmpfiles.d/wingman.conf" /etc/tmpfiles.d/wingman.conf
     if command -v systemd-tmpfiles >/dev/null 2>&1; then
       systemd-tmpfiles --create /etc/tmpfiles.d/wingman.conf || true
     fi
     # This boot, even if the admin agent never stays up.
     install -d -m 0750 -o root -g wingman /run/wingman
+    if ! id -u wingman-download >/dev/null 2>&1; then
+      useradd --system --no-create-home --shell /usr/sbin/nologin wingman-download
+    fi
+    usermod -aG wingman wingman-download
+    install -d -m 0755 /var/lib/wingman
+    if [[ ! -e /var/lib/wingman/network-traffic.json ]]; then
+      install -m 0640 -o wingman-download -g wingman-download /dev/null /var/lib/wingman/network-traffic.json
+    fi
     systemctl daemon-reload
     wingman_require_unit wingman-admin-agent.service
     wingman_require_oneshot wingman-sources.service
@@ -415,6 +440,14 @@ wingman_apply_units() {
     wingman_require_unit wingman-advisory.timer
     wingman_require_unit wingman-backup.timer
     wingman_require_unit wingman-reboot.timer
+    wingman_require_unit wingman-catalog.timer
+    wingman_require_unit wingman-model-update.timer
+    # Next boot. Setup applies the mode itself after the last download.
+    systemctl enable wingman-network-boot.service
+    systemctl enable wingman-network-apply.service
+    # OnBootSec may already have passed, so this can run immediately.
+    # An open install window makes the job leave the rules alone.
+    systemctl enable --now wingman-network-reconcile.timer
     # The proxy binds the egress gateway. That address does not exist until
     # egress.sh creates the bridge, which retries this service.
     systemctl enable --now wingman-egress-proxy.service || true
@@ -461,6 +494,26 @@ wingman_nvidia_list() {
   sed -e "${expression}"
 }
 
+wingman_need_window() {
+  echo "needs the updates window: run wingman network window open" >&2
+  exit 1
+}
+
+# Packages before any download. The same sentence is what Python prints.
+wingman_require_packages() {
+  local root
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  PYTHONPATH="${root}${PYTHONPATH:+:${PYTHONPATH}}" python3 - <<'PY'
+import sys
+from lib.network import NetworkError, ensure_setup_packages
+try:
+    ensure_setup_packages()
+except NetworkError as exc:
+    print(exc, file=sys.stderr)
+    raise SystemExit(1)
+PY
+}
+
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
   return 0
 fi
@@ -469,6 +522,8 @@ if [[ "$(id -u)" -ne 0 ]]; then
   echo "Wingman setup must run as root." >&2
   exit 1
 fi
+
+wingman_require_packages
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -482,7 +537,14 @@ wingman_run_arch() {
     fi
     names+=("${name}")
   done < <(wingman_package_plan)
-  pacman -Sy --needed --noconfirm "${names[@]}"
+  if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+    if ! command -v docker >/dev/null 2>&1; then
+      wingman_need_window
+    fi
+    echo "Air-gap is on. Package downloads are skipped."
+  else
+    pacman -Sy --needed --noconfirm "${names[@]}"
+  fi
   systemctl enable --now docker.service || true
   if ! docker info >/dev/null 2>&1; then
     echo "Docker did not start. On Arch, enable the docker service and run setup again." >&2
@@ -498,7 +560,13 @@ wingman_run_arch() {
     fi
     wingman_gpu_plan arch "${devices}" "${have_smi}"
     if [[ "${have_smi}" == "1" ]]; then
-      pacman -S --needed --noconfirm nvidia-container-toolkit
+      if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+        if ! command -v nvidia-ctk >/dev/null 2>&1; then
+          wingman_need_window
+        fi
+      else
+        pacman -S --needed --noconfirm nvidia-container-toolkit
+      fi
       nvidia-ctk runtime configure --runtime=docker
       systemctl restart docker.service || true
       info="$(docker info 2>/dev/null || true)"
@@ -518,7 +586,7 @@ wingman_run_arch() {
   modprobe iptable_filter >/dev/null 2>&1 || true
   modprobe nf_tables >/dev/null 2>&1 || true
   wingman_apply_accounts
-  if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
+  if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" || "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
     wingman_apply_units
     python3 "$(dirname "$0")/install_supply.py"
   fi
@@ -539,8 +607,15 @@ if [[ -r /etc/os-release ]]; then
   fi
 fi
 
-apt-get update
-apt-get install -y ca-certificates curl gnupg ldap-utils
+if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    wingman_need_window
+  fi
+  echo "Air-gap is on. Package downloads are skipped."
+else
+  apt-get update
+  apt-get install -y ca-certificates curl gnupg ldap-utils
+fi
 
 # Published signing keys. A download that does not match is deleted.
 DOCKER_KEY_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
@@ -568,6 +643,9 @@ install_docker() {
       echo "Docker is already installed."
       return
     fi
+  fi
+  if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+    wingman_need_window
   fi
   install -m 0755 -d /etc/apt/keyrings
   if [[ -f /etc/apt/keyrings/docker.asc ]] && [[ "$(key_fingerprint /etc/apt/keyrings/docker.asc)" != "${DOCKER_KEY_FINGERPRINT}" ]]; then
@@ -623,6 +701,9 @@ install_docker
 
 if [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>&1; then
   if ! dpkg -s nvidia-container-toolkit >/dev/null 2>&1; then
+    if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+      wingman_need_window
+    fi
     nvidia_asc="$(mktemp)"
     cleanup_nvidia_asc() { rm -f "${nvidia_asc}"; }
     trap cleanup_nvidia_asc EXIT
@@ -645,7 +726,7 @@ if [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>&1
       systemctl restart docker || service docker restart || true
     fi
   fi
-elif [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && lspci 2>/dev/null | grep -qi nvidia; then
+elif [[ "${WINGMAN_SKIP_GPU:-}" != "1" && "${WINGMAN_OFFLINE_HOST:-}" != "1" ]] && lspci 2>/dev/null | grep -qi nvidia; then
   wingman_gpu_plan "$(wingman_os_family)" "$(lspci 2>/dev/null || true)" 0
   apt-get install -y ubuntu-drivers-common || true
   ubuntu-drivers install || true
@@ -656,7 +737,13 @@ fi
 if [[ "${WINGMAN_SKIP_FIREWALL:-}" == "1" || -f /.dockerenv ]]; then
   echo "Skipping the firewall."
 else
-  apt-get install -y ufw
+  if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+    if ! command -v ufw >/dev/null 2>&1; then
+      wingman_need_window
+    fi
+  else
+    apt-get install -y ufw
+  fi
   wingman_apply_firewall_rules
 fi
 
@@ -667,9 +754,12 @@ modprobe iptable_filter >/dev/null 2>&1 || true
 modprobe nf_tables >/dev/null 2>&1 || true
 
 wingman_apply_accounts
-if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
+if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+  wingman_apply_units
+  python3 "$(dirname "$0")/install_supply.py"
+elif [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam iptables build-essential python3-dev python3-cryptography libyara-dev
+  apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam iptables ipset build-essential python3-dev python3-cryptography libyara-dev
   install -D -m 0644 "$(dirname "$0")/../supply/host/apt/52wingman-unattended" /etc/apt/apt.conf.d/52wingman-unattended
   printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
   wingman_apply_units

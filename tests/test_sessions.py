@@ -649,19 +649,19 @@ class AdminAndCliTests(unittest.TestCase):
         book.record("finance-token", "finance.user@example.edu", device="Edge on Windows", ip="10.4.4.4", now=stamp)
         agent.dispatch(
             "chat.revoke_all",
-            {"confirm": "sign out everyone", "reason": "End of term", "totp": totp_code(secret, int(time.time()))},
+            {"confirm": "sign out everyone", "reason": "End of term", "totp": totp_code(secret, int(time.time()) - 30)},
             session,
         )
         self.assertEqual(book.accept("finance-token", datetime.now(timezone.utc), book.settings())[0], "revoked")
         agent.dispatch(
             "chat.disable",
-            {"email": "finance.user@example.edu", "confirm": "finance.user@example.edu", "reason": "Left the department", "totp": totp_code(secret, int(time.time()))},
+            {"email": "finance.user@example.edu", "confirm": "finance.user@example.edu", "reason": "Left the department", "totp": totp_code(secret, int(time.time()) + 30)},
             session,
         )
         self.assertTrue(book.disabled("finance.user@example.edu"))
         agent.dispatch(
             "chat.enable",
-            {"email": "finance.user@example.edu", "reason": "Rejoined the department", "totp": totp_code(secret, int(time.time()))},
+            {"email": "finance.user@example.edu", "reason": "Rejoined the department", "totp": totp_code(secret, int(time.time()) - 60)},
             session,
         )
         self.assertFalse(book.disabled("finance.user@example.edu"))

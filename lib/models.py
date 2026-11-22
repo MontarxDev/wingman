@@ -123,6 +123,18 @@ class DigestError(ValueError):
     """A pulled file did not match the SHA-256 recorded in the catalog."""
 
 
+class MismatchError(DigestError):
+    """The file is present and its hash or manifest does not match the pin."""
+
+
+class UnpinnedError(DigestError):
+    """The catalog has no SHA-256 pin for this file."""
+
+
+class ReadError(DigestError):
+    """The manifest or the weight file could not be read."""
+
+
 @dataclass(frozen=True)
 class Candidate:
     id: str
@@ -645,6 +657,30 @@ def assign_role(role_map: dict, role: str, model_id: str, *, us_only: bool) -> d
     return updated
 
 
+class RoleSyncError(RuntimeError):
+    """Open WebUI rejected an alias. The role assignment was not saved."""
+
+
+def stage_role_change(pull, sync, save, rollback=None):
+    """Pull and check the hash before any alias or saved role changes.
+
+    If Open WebUI rejects the alias, roll the aliases back and leave the saved
+    role where it was.
+    """
+    pull()
+    try:
+        actions = sync()
+    except Exception as exc:
+        if rollback is not None:
+            try:
+                rollback()
+            except Exception:
+                pass
+        raise RoleSyncError("Open WebUI did not accept the alias. The role was not saved.") from exc
+    save()
+    return actions
+
+
 def alias_preset(alias: str, base_model: str) -> dict:
     """An Open WebUI model preset. The id stays; the base model is what a swap changes."""
     return {
@@ -720,6 +756,52 @@ def _retire_non_chat_alias(role: str, model_id: str) -> bool:
     return role == "help" and bool(model_id) and not _publish_chat_alias(role, model_id)
 
 
+def _grant_key(grant: dict) -> tuple:
+    return (
+        str(grant.get("principal_type") or ""),
+        str(grant.get("principal_id") or ""),
+        str(grant.get("permission") or ""),
+    )
+
+
+def _merge_grants(existing, incoming) -> list[dict]:
+    """Keep groups an admin added by hand when a sync also sends its own grants."""
+    merged: list[dict] = []
+    seen = set()
+    for grant in list(existing or []) + list(incoming or []):
+        if not isinstance(grant, dict):
+            continue
+        key = _grant_key(grant)
+        if not key[1] or key in seen:
+            continue
+        seen.add(key)
+        merged.append(dict(grant))
+    return merged
+
+
+def _keep_alias_text(body: dict, existing) -> dict:
+    if not isinstance(existing, dict):
+        return body
+    if existing.get("name"):
+        body["name"] = existing["name"]
+    old = existing.get("meta") if isinstance(existing.get("meta"), dict) else {}
+    if old.get("description"):
+        meta = dict(body.get("meta") or {})
+        meta["description"] = old["description"]
+        body["meta"] = meta
+    return body
+
+
+def _deactivate_alias(existing: dict, alias: str, base_id: str) -> dict:
+    body = alias_preset(alias, base_id)
+    body = _keep_alias_text(body, existing)
+    body["params"] = existing.get("params") or {}
+    body["is_active"] = False
+    if existing.get("access_grants"):
+        body["access_grants"] = existing["access_grants"]
+    return body
+
+
 def sync_role_aliases(client, role_map: dict, group_ids: list[str] | None = None, *, served_by_engine: str = "") -> list[dict]:
     """Create or update Open WebUI presets named wingman-<role>.
 
@@ -743,11 +825,7 @@ def sync_role_aliases(client, role_map: dict, group_ids: list[str] | None = None
             existing = _lookup_alias(client, alias)
             if isinstance(existing, dict) and existing.get("is_active") is not False:
                 base_id = str(existing.get("base_model_id") or model_id or alias)
-                body = alias_preset(alias, base_id)
-                body["params"] = existing.get("params") or {}
-                body["is_active"] = False
-                if existing.get("access_grants"):
-                    body["access_grants"] = existing["access_grants"]
+                body = _deactivate_alias(existing, alias, base_id)
                 client.request("POST", "/api/v1/models/model/update", body)
                 actions.append({"action": "deactivate", "id": alias, "base_model_id": base_id})
             continue
@@ -758,10 +836,10 @@ def sync_role_aliases(client, role_map: dict, group_ids: list[str] | None = None
         body["params"] = {}
         body["is_active"] = True
         existing = _lookup_alias(client, alias)
-        if grants:
-            body["access_grants"] = grants
-        elif isinstance(existing, dict) and existing.get("access_grants"):
-            body["access_grants"] = existing["access_grants"]
+        body = _keep_alias_text(body, existing)
+        held = existing.get("access_grants") if isinstance(existing, dict) else None
+        if grants or held:
+            body["access_grants"] = _merge_grants(held, grants)
         if existing:
             client.request("POST", "/api/v1/models/model/update", body)
             action = "update"
@@ -829,10 +907,10 @@ FINANCE_ROLES = {
 }
 
 ROLE_PRESETS = {
-    "finance": {"us_only": True, "roles": FINANCE_ROLES},
-    "schools": {"us_only": False, "roles": OPEN_ROLES},
-    "small-business": {"us_only": False, "roles": OPEN_ROLES},
-    "email-contract": {"us_only": False, "roles": OPEN_ROLES},
+    "finance": {"us_only": True, "roles": FINANCE_ROLES, "network_mode": "airgap"},
+    "schools": {"us_only": False, "roles": OPEN_ROLES, "network_mode": "airgap"},
+    "small-business": {"us_only": False, "roles": OPEN_ROLES, "network_mode": "online"},
+    "email-contract": {"us_only": False, "roles": OPEN_ROLES, "network_mode": "airgap"},
 }
 
 
@@ -843,8 +921,12 @@ def default_role_map(*, us_only: bool) -> dict[str, str]:
 def role_preset(name: str) -> dict:
     found = ROLE_PRESETS.get(name or "")
     if found is None:
-        return {"us_only": False, "roles": dict(OPEN_ROLES)}
-    return {"us_only": bool(found["us_only"]), "roles": dict(found["roles"])}
+        return {"us_only": False, "roles": dict(OPEN_ROLES), "network_mode": "airgap"}
+    return {
+        "us_only": bool(found["us_only"]),
+        "roles": dict(found["roles"]),
+        "network_mode": found.get("network_mode") or "airgap",
+    }
 
 
 def memory_budget(total_gb: float, residents: list[tuple[str, float]]) -> dict:
@@ -882,9 +964,9 @@ def verify_sha256(expected: str, actual: str, *, label: str) -> None:
     want = _sha256_hex(expected)
     got = _sha256_hex(actual)
     if len(want) != 64 or any(ch not in "0123456789abcdef" for ch in want):
-        raise DigestError(f"{label} has no SHA-256 pin in the catalog.")
+        raise UnpinnedError(f"{label} has no SHA-256 pin in the catalog.")
     if got != want:
-        raise DigestError(f"{label} SHA-256 mismatch. The file was refused.")
+        raise MismatchError(f"{label} SHA-256 mismatch. The file was refused.")
 
 
 def pins_for(candidate: Candidate, engine: str) -> tuple[tuple[str, str], ...]:
@@ -894,9 +976,9 @@ def pins_for(candidate: Candidate, engine: str) -> tuple[tuple[str, str], ...]:
     elif engine in {"vllm", "hf"}:
         rows = tuple(pair for pair in candidate.files if pair[0] != "ollama-model")
     else:
-        raise DigestError(f"Unknown engine {engine}.")
+        raise MismatchError(f"Unknown engine {engine}.")
     if not rows:
-        raise DigestError(f"{candidate.id} has no SHA-256 pin for {engine}.")
+        raise UnpinnedError(f"{candidate.id} has no SHA-256 pin for {engine}.")
     return rows
 
 
@@ -909,7 +991,7 @@ def verify_ollama_manifest(candidate: Candidate, manifest: dict, blob_sha256: st
     layers = manifest.get("layers") or []
     model_layers = [layer for layer in layers if "image.model" in str(layer.get("mediaType") or "")]
     if len(model_layers) != 1:
-        raise DigestError(f"{candidate.id} manifest does not name one model file.")
+        raise MismatchError(f"{candidate.id} manifest does not name one model file.")
     expected = dict(pins_for(candidate, "ollama"))["ollama-model"]
     verify_sha256(expected, str(model_layers[0].get("digest") or ""), label=f"{candidate.id} manifest")
     verify_sha256(expected, blob_sha256, label=f"{candidate.id} model file")
@@ -935,19 +1017,22 @@ def verify_vllm_directory(candidate: Candidate, root: Path) -> None:
 
 
 def model_layer_digest(manifest: dict) -> str:
-    """The image.model digest, or DigestError when the layer is missing or empty."""
+    """The image.model digest, or MismatchError when the layer is missing or empty."""
     layers = (manifest or {}).get("layers") or []
     found = ""
+    seen = False
     for layer in layers:
         if "image.model" not in str(layer.get("mediaType") or ""):
             continue
         found = str(layer.get("digest") or "")
+        seen = True
         break
-    if not found.startswith("sha256:") or len(found) != 71:
-        raise DigestError("The manifest has no model layer.")
-    if any(ch not in "0123456789abcdef" for ch in found[7:]):
-        raise DigestError("The manifest model layer digest is empty.")
-    return found
+    text = found.strip()
+    if not seen or not text or text in {"sha256:", "sha256"} or (text.startswith("sha256:") and not text[7:].strip()):
+        raise MismatchError("The manifest model layer digest is empty.")
+    if not text.startswith("sha256:") or len(text) != 71 or any(ch not in "0123456789abcdef" for ch in text[7:]):
+        raise MismatchError("The manifest has no model layer.")
+    return text
 
 
 def snapshot_revision(candidate: Candidate, environ: dict | None = None) -> str:
@@ -958,6 +1043,17 @@ def snapshot_revision(candidate: Candidate, environ: dict | None = None) -> str:
         if pinned:
             return pinned
     return candidate.revision
+
+
+def preseed_granite_cache(cache, fetch, environ: dict | None = None):
+    """Put the pinned Granite reranker in the Hugging Face cache before the network closes."""
+    item = find_candidate(GRANITE_RERANKER)
+    if item is None:
+        raise ValueError("The Granite reranker is not in the catalog.")
+    revision = snapshot_revision(item, environ)
+    folder = Path(cache) / "hub" / ("models--" + item.id.replace("/", "--")) / "snapshots" / revision
+    install_snapshot(item, folder, fetch, environ=environ)
+    return folder
 
 
 def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = None) -> str:
@@ -1029,15 +1125,17 @@ def catalog_document(catalog: tuple[Candidate, ...] | list[Candidate] | None = N
     return {"schema": CATALOG_SCHEMA, "models": rows}
 
 
-def load_catalog_document(payload: dict, *, signed: bool = False) -> tuple[Candidate, ...]:
-    """Load a versioned catalog document.
+def load_catalog_document(payload: dict, *, proof=None, signed: bool = False) -> tuple[Candidate, ...]:
+    """Load a versioned catalog document that has passed signature verification.
 
-    `signed=True` is for tests of a future signed feed. No command and no admin
-    API passes it. An unsigned document cannot change a headquarters country
-    or a recorded file hash.
+    `signed` is ignored. A boolean is not a signature, and an unverified
+    document must not replace a headquarters country or a SHA-256 pin.
     """
-    if not isinstance(payload, dict):
-        raise ValueError("The catalog document must be an object.")
+    del signed
+    from lib.catalog_feed import proof_covers
+
+    if not isinstance(payload, dict) or not proof_covers(payload, proof):
+        raise ValueError("The catalog document has not passed signature verification.")
     schema = int(payload.get("schema") or 0)
     if schema != CATALOG_SCHEMA:
         raise ValueError(f"Catalog schema {schema} is not supported. This build reads schema {CATALOG_SCHEMA}.")
@@ -1049,16 +1147,6 @@ def load_catalog_document(payload: dict, *, signed: bool = False) -> tuple[Candi
         files = tuple((str(item["name"]), str(item["sha256"])) for item in (row.get("files") or []) if isinstance(item, dict))
         if current is None:
             raise ValueError(f"{row['id']} is not in this build's catalog.")
-        if not signed:
-            incoming_country = str(row.get("hq_country") or "")
-            if incoming_country and incoming_country != current.hq_country:
-                raise ValueError(
-                    f"An unsigned catalog cannot change the headquarters country of {current.id}."
-                )
-            known = dict(current.files)
-            for name, digest in files:
-                if name not in known or known[name] != digest:
-                    raise ValueError(f"An unsigned catalog cannot change the file hash of {current.id}.")
         loaded.append(
             replace(
                 current,
@@ -2366,6 +2454,7 @@ def library_rows(
     role: str = "",
     us_only: bool = False,
     fit_gb: float | None = None,
+    updates: set[str] | None = None,
 ) -> list[dict]:
     downloaded = downloaded or set()
     rows = []
@@ -2424,6 +2513,7 @@ def library_rows(
                 "license_note": item.license_note,
                 "roles": list(item.roles),
                 "downloaded": present,
+                "update_available": item.id in (updates or set()),
                 "vllm_repo": item.vllm_repo,
                 "tools": item.tools,
                 "us_company": us_company(item),

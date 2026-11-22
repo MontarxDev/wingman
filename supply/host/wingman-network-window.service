@@ -1,0 +1,6 @@
+[Unit]
+Description=Return Wingman to air-gap when the online window ends
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/wingman/scripts/jobs.py network-revert

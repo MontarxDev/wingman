@@ -236,23 +236,38 @@ def verify_detached(payload: bytes, signature: bytes, public_key: bytes, fingerp
             env=child,
             check=False,
         )
-        found = ""
+        present = set()
         for line in shown.stdout.splitlines():
-            if line.startswith("fpr:"):
-                parts = line.split(":")
-                if len(parts) > 9 and parts[9]:
-                    found = parts[9].upper()
-                    break
-        if found != expected:
+            if not line.startswith("fpr:"):
+                continue
+            parts = line.split(":")
+            if len(parts) > 9 and parts[9]:
+                present.add(parts[9].upper())
+        if expected not in present:
             raise WheelUpdateError("The SkillSpector update key is not the pinned fingerprint. The bundled wheelhouse stays.")
         verified = subprocess.run(
-            ["gpgv", "--keyring", str(ring), str(sig), str(data)],
+            ["gpgv", "--status-fd", "1", "--keyring", str(ring), str(sig), str(data)],
             capture_output=True,
             text=True,
             check=False,
         )
         if verified.returncode != 0:
             raise WheelUpdateError("The SkillSpector update signature was rejected. The bundled wheelhouse stays.")
+        signed_by = ""
+        for line in verified.stdout.splitlines():
+            if not line.startswith("[GNUPG:] VALIDSIG "):
+                continue
+            fields = line.split()
+            # VALIDSIG <fingerprint> ... [primary-fpr]
+            if len(fields) >= 3:
+                signed_by = fields[2].upper()
+            if len(fields) >= 12 and fields[-1]:
+                primary = fields[-1].upper()
+                if primary == expected or signed_by == expected:
+                    signed_by = expected
+                    break
+        if signed_by != expected:
+            raise WheelUpdateError("The SkillSpector update signature was not made by the pinned key. The bundled wheelhouse stays.")
 
 
 def _snapshot_current(base: Path, snapshot_dir: Path | None, installed: str) -> Path:

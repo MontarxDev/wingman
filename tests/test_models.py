@@ -658,7 +658,10 @@ class InstallRoleTests(unittest.TestCase):
 
         tmp = Path("/tmp") / f"wingman-set-{os.getpid()}"
         tmp.mkdir(parents=True, exist_ok=True)
-        (tmp / "env").write_text("WINGMAN_US_ONLY=0\nWINGMAN_ENGINE=ollama\nWINGMAN_ROLE_FAST=qwen2.5:1.5b\n")
+        (tmp / "env").write_text(
+            "WINGMAN_US_ONLY=0\nWINGMAN_ENGINE=ollama\nWINGMAN_OLLAMA_PULL=1\nWINGMAN_ROLE_FAST=qwen2.5:1.5b\n"
+        )
+        (tmp / "network-mode.json").write_text('{"mode": "online", "applied": true}\n')
         original_state = cli.setup.STATE
         original_euid = cli.os.geteuid
         original_fetch = cli.fetch_role_model
@@ -843,7 +846,10 @@ class ReviewFollowupTests(unittest.TestCase):
 
         tmp = Path("/tmp") / f"wingman-net-{os.getpid()}"
         tmp.mkdir(parents=True, exist_ok=True)
-        (tmp / "env").write_text("WINGMAN_US_ONLY=0\nWINGMAN_ENGINE=ollama\nWINGMAN_ROLE_FAST=qwen2.5:1.5b\n")
+        (tmp / "env").write_text(
+            "WINGMAN_US_ONLY=0\nWINGMAN_ENGINE=ollama\nWINGMAN_OLLAMA_PULL=1\nWINGMAN_ROLE_FAST=qwen2.5:1.5b\n"
+        )
+        (tmp / "network-mode.json").write_text('{"mode": "online", "applied": true}\n')
         original_state = cli.setup.STATE
         original_euid = cli.os.geteuid
         original_fetch = cli.fetch_role_model
@@ -991,6 +997,8 @@ class ReviewFollowupTests(unittest.TestCase):
     def test_a_kept_tag_does_not_say_the_file_was_refused(self):
         from unittest.mock import patch
 
+        from lib.models import DigestError
+
         calls = []
 
         def compose(env, log, *args, **kwargs):
@@ -1007,7 +1015,7 @@ class ReviewFollowupTests(unittest.TestCase):
             return 0
 
         with patch("lib.setup._compose", compose):
-            with self.assertRaises(RuntimeError) as caught:
+            with self.assertRaises(DigestError) as caught:
                 setup._verify_ollama_model({}, lambda _line: None, "gemma2:2b", remove_on_failure=False)
         self.assertNotIn("The file was refused.", str(caught.exception))
         self.assertNotIn("rm", " ".join(" ".join(call) for call in calls))

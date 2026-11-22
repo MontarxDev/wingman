@@ -52,14 +52,15 @@ class OriginTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state"
             state.mkdir()
-            (state / "env").write_text("WINGMAN_US_ONLY=1\n")
+            (state / "env").write_text("WINGMAN_US_ONLY=1\nWINGMAN_OLLAMA_PULL=1\n")
+            (state / "network-mode.json").write_text('{"mode": "online", "applied": true}\n')
             agent = AdminAgent(state, Path(tmp) / "data", Path(tmp) / "install", execute=False)
             with self.assertRaises(AgentError) as caught:
                 agent.models_install({"name": "qwen2.5:7b", "confirm": "qwen2.5:7b"}, "admin@example.edu")
             self.assertIn("refuses", str(caught.exception))
             hidden = agent.models_library({}, "admin@example.edu")["models"]
             self.assertFalse(any(row["id"] == "qwen2.5:7b" for row in hidden))
-            (state / "env").write_text("WINGMAN_US_ONLY=0\n")
+            (state / "env").write_text("WINGMAN_US_ONLY=0\nWINGMAN_OLLAMA_PULL=1\n")
             shown = agent.models_library({}, "admin@example.edu")["models"]
             self.assertTrue(any(row["id"] == "qwen2.5:7b" for row in shown))
             parked = agent.models_install({"name": "qwen2.5:7b", "confirm": "qwen2.5:7b"}, "admin@example.edu")
@@ -107,7 +108,10 @@ class AliasTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state"
             state.mkdir()
-            (state / "env").write_text("WINGMAN_US_ONLY=0\nWINGMAN_ROLE_MAIN=qwen2.5:7b\nWINGMAN_ALIAS_MAIN=wingman-main\n")
+            (state / "env").write_text(
+                "WINGMAN_US_ONLY=0\nWINGMAN_OLLAMA_PULL=1\nWINGMAN_ROLE_MAIN=qwen2.5:7b\nWINGMAN_ALIAS_MAIN=wingman-main\n"
+            )
+            (state / "network-mode.json").write_text('{"mode": "online", "applied": true}\n')
             (state / "answers.json").write_text(json.dumps({"model": "qwen2.5:7b", "role_map": {"main": "qwen2.5:7b"}}) + "\n")
             agent = AdminAgent(state, Path(tmp) / "data", Path(tmp) / "install", execute=False)
             result = agent.models_set_role(
@@ -250,7 +254,10 @@ class CatalogTests(unittest.TestCase):
         document = catalog_document()
         self.assertEqual(document["schema"], CATALOG_SCHEMA)
         self.assertEqual(document["schema"], 1)
-        loaded = load_catalog_document(document)
+        from tests.catalog_sign import prove
+
+        payload, proof = prove(document)
+        loaded = load_catalog_document(payload, proof=proof)
         original = find_candidate("qwen2.5:0.5b")
         again = next(item for item in loaded if item.id == "qwen2.5:0.5b")
         self.assertEqual(dict(again.files)["ollama-model"], dict(original.files)["ollama-model"])
@@ -420,7 +427,7 @@ class ReviewFixTests(unittest.TestCase):
             return ""
 
         with patch("lib.setup._compose", fake_compose):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(DigestError):
                 _verify_ollama_model({}, None, "qwen2.5:0.5b")
         self.assertTrue(any("rm" in args for args in calls))
         self.assertFalse(any("sha256sum" in args for args in calls))
@@ -435,7 +442,7 @@ class ReviewFixTests(unittest.TestCase):
             return ""
 
         with patch("lib.setup._compose", empty_layer):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(DigestError):
                 _verify_ollama_model({}, None, "qwen2.5:0.5b")
         self.assertTrue(any("rm" in args for args in calls))
         self.assertFalse(any("sha256sum" in args for args in calls))
@@ -498,8 +505,11 @@ class ReviewFixTests(unittest.TestCase):
         row["files"][0]["sha256"] = "ab" * 32
         with self.assertRaises(ValueError):
             load_catalog_document(document)
+        from tests.catalog_sign import prove
+
         fresh = catalog_document()
-        loaded = load_catalog_document(fresh)
+        payload, proof = prove(fresh)
+        loaded = load_catalog_document(payload, proof=proof)
         self.assertTrue(any(item.id == "qwen2.5:0.5b" for item in loaded))
 
     def test_licenses_match_the_model_cards(self):
@@ -579,7 +589,8 @@ class ReviewFixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state"
             state.mkdir()
-            (state / "env").write_text("WINGMAN_US_ONLY=0\n")
+            (state / "env").write_text("WINGMAN_US_ONLY=0\nWINGMAN_OLLAMA_PULL=1\n")
+            (state / "network-mode.json").write_text('{"mode": "online", "applied": true}\n')
             agent = AdminAgent(state, Path(tmp) / "data", Path(tmp) / "install", execute=False)
             armed = agent.models_install({"name": "nomic-embed-text", "confirm": "nomic-embed-text"}, "admin@example.edu")
             self.assertIn("nomic-embed-text:v1.5", armed["argv"])
@@ -671,7 +682,7 @@ class ReviewFixTests(unittest.TestCase):
             return ""
 
         with patch("lib.setup._compose", cat_fails):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(DigestError):
                 _verify_ollama_model({}, None, "qwen2.5:0.5b")
         self.assertTrue(any("rm" in args for args in calls))
 
@@ -688,7 +699,7 @@ class ReviewFixTests(unittest.TestCase):
             return ""
 
         with patch("lib.setup._compose", sum_fails):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(DigestError):
                 _verify_ollama_model({}, None, "qwen2.5:0.5b")
         self.assertTrue(any("rm" in args and "sha256sum" not in args for args in calls))
         self.assertTrue(any("sha256sum" in args for args in calls))
@@ -794,6 +805,7 @@ class ReviewFixTests(unittest.TestCase):
                 "WINGMAN_ALIAS_MAIN=wingman-main\n"
                 "WINGMAN_ROLE_MAIN=llama3.1:8b\n"
             )
+            (state / "network-mode.json").write_text('{"mode":"online","applied":true}\n')
             proxy = state / "env.d" / "ollama-proxy"
             self.assertFalse(proxy.exists())
             calls = []

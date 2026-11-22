@@ -305,8 +305,11 @@ def cmd_components(args) -> None:
 
 
 def cmd_update(args) -> None:
+    from lib.network import UPDATES_WINDOW, enforced_airgap
     from lib.supply import assert_minimums, assert_versions_match_lock, confirm_update, update_briefing, verify_live_digests
 
+    if not getattr(args, "check", False) and enforced_airgap(setup.STATE):
+        raise SystemExit(UPDATES_WINDOW)
     assert_versions_match_lock()
     assert_minimums()
     print(update_briefing(), end="")
@@ -658,6 +661,78 @@ def cmd_models_roles(args) -> None:
         print(f"{alias_for(role)}\t{role}\t{mapping.get(role, '')}")
 
 
+def _read_totp(given: str) -> str:
+    """An explicit code, one line from stdin, or a prompt when a person is at the terminal."""
+    code = (given or "").strip()
+    if code:
+        return code
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().strip()
+    return getpass.getpass("Authenticator code: ").strip()
+
+
+def _cli_totp(code: str) -> None:
+    from lib.security.controls import fresh_totp_failure
+
+    path = setup.STATE / "secrets" / "breakglass.totp"
+    secret = path.read_text().strip() if path.is_file() else ""
+    failure = fresh_totp_failure(secret, _read_totp(code), setup.STATE / "secrets" / "totp-used.json", "root")
+    if failure:
+        raise SystemExit(failure)
+
+
+def _refuse_model_download() -> None:
+    from lib.network import download_refusal
+    from lib.security.auditlog import append_event
+
+    reason = download_refusal(setup.STATE)
+    if not reason:
+        return
+    append_event(setup.STATE / "audit", "model.download.refused", {"actor": "root", "reason": reason})
+    raise SystemExit(reason)
+
+
+def _network_switch(args, mode: str, hours=None) -> None:
+    from lib.network import ADMIN_GROUP, NetworkError, switch_mode
+
+    _require_root(f"network {mode}")
+    _cli_totp(getattr(args, "totp", ""))
+    try:
+        viewed = switch_mode(
+            setup.STATE,
+            actor="root",
+            groups=[ADMIN_GROUP],
+            mode=mode,
+            confirm=args.confirm,
+            reason=args.reason,
+            mfa_ok=True,
+            hours=hours if hours is not None else getattr(args, "hours", None),
+            audit_root=setup.STATE / "audit",
+        )
+    except NetworkError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(viewed["mode"])
+
+
+def cmd_network_status(_args) -> None:
+    from lib.network import status_text
+
+    _require_root("network status")
+    print(status_text(setup.STATE))
+
+
+def cmd_network_online(args) -> None:
+    _network_switch(args, "online")
+
+
+def cmd_network_airgap(args) -> None:
+    _network_switch(args, "airgap")
+
+
+def cmd_network_window(args) -> None:
+    _network_switch(args, "window", args.hours)
+
+
 def _ollama_pull_in_use(env: dict, pull_name: str) -> bool:
     """True when a saved role or the chat model already points at this tag."""
     from lib.models import ROLES, find_candidate
@@ -680,6 +755,7 @@ def _ollama_pull_in_use(env: dict, pull_name: str) -> bool:
 
 def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
     """Download and hash-check a role model before its alias is saved."""
+    _refuse_model_download()
     from lib.models import DigestError, HF_DIR, download_hf_snapshot, ensure_allowed, find_candidate, install_snapshot, parse_flag
     from lib.render_env import pin_embed
 
@@ -722,7 +798,8 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
 
 def cmd_models_set(args) -> None:
     _require_root("models set")
-    from lib.models import ROLES, alias_for, assign_role, save_role_assignment
+    _refuse_model_download()
+    from lib.models import ROLES, DigestError, alias_for, assign_role, save_role_assignment
     from lib.render_env import quote_env
 
     role = args.role
@@ -744,7 +821,7 @@ def cmd_models_set(args) -> None:
         raise SystemExit(f"{updated[role]} was not saved. The download failed: {exc}") from exc
     except OSError as exc:
         raise SystemExit(f"{updated[role]} was not saved. The download could not be started: {exc}") from exc
-    except RuntimeError as exc:
+    except (RuntimeError, DigestError) as exc:
         raise SystemExit(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
     updates = {
         f"WINGMAN_ROLE_{role.upper()}": updated[role],
@@ -756,56 +833,79 @@ def cmd_models_set(args) -> None:
     if role == "task":
         updates["WINGMAN_TASK_MODEL"] = updated[role]
         updates["TASK_MODEL"] = alias_for("task")
-    lines = env_path.read_text().splitlines()
-    seen = set()
-    rewritten = []
-    for line in lines:
-        key = line.split("=", 1)[0] if "=" in line else ""
-        if key in updates:
-            seen.add(key)
-            rewritten.append(f"{key}={quote_env(updates[key])}")
-        else:
-            rewritten.append(line)
-    for key, value in updates.items():
-        if key not in seen:
-            rewritten.append(f"{key}={quote_env(value)}")
-    env_path.write_text("\n".join(rewritten) + "\n")
-    answers_path = setup.STATE / "answers.json"
-    saved = {}
-    if answers_path.is_file():
-        try:
-            saved = json.loads(answers_path.read_text() or "{}")
-        except json.JSONDecodeError:
-            saved = {}
-    if not isinstance(saved, dict):
-        saved = {}
-    saved = save_role_assignment(saved, role, args.model, us_only=parse_flag(env.get("WINGMAN_US_ONLY")))
-    answers_path.write_text(json.dumps(saved, indent=2) + "\n")
-    answers_path.chmod(0o600)
     from lib.env_scope import write_service_envs
-    from lib.models import containers_for_role_change, group_ids_for_models, sync_role_aliases
-
-    merged = parse_env(env_path.read_text())
-    write_service_envs(merged, setup.STATE / "env.d")
+    from lib.models import RoleSyncError, containers_for_role_change, find_candidate, group_ids_for_models, stage_role_change, sync_role_aliases
     from lib.webui import WebUI
 
     client = WebUI(
         env_get("WINGMAN_WEBUI", "http://127.0.0.1"),
-        merged.get("WEBUI_ADMIN_EMAIL", ""),
-        merged.get("WEBUI_ADMIN_PASSWORD", ""),
+        env.get("WEBUI_ADMIN_EMAIL", ""),
+        env.get("WEBUI_ADMIN_PASSWORD", ""),
     )
-    role_map = {item: merged.get(f"WINGMAN_ROLE_{item.upper()}", "") for item in ROLES}
-    engine = str(merged.get("WINGMAN_ENGINE") or "ollama").lower()
+    engine = str(env.get("WINGMAN_ENGINE") or "ollama").lower()
+    merged = env
     served = (merged.get("VLLM_SERVED_NAME") or alias_for("main")) if engine in {"vllm", "both"} else ""
+    grants = group_ids_for_models(client, env)
+
+    def pull() -> None:
+        item = find_candidate(updated[role])
+        if item is None:
+            raise SystemExit(f"{updated[role]} is not in the Wingman catalog.")
+        if item.ollama_tag:
+            _compose("exec", "-T", "ollama", "ollama", "pull", item.ollama_tag)
+            from lib.setup import _verify_ollama_model
+
+            _verify_ollama_model(env, print, item.ollama_tag)
+            return
+        if item.files:
+            from lib.catalog_feed import hash_downloaded
+            from lib.models import DigestError
+
+            folder = setup.STATE / "models" / updated[role].replace("/", "--")
+            try:
+                hash_downloaded(item, folder)
+            except DigestError as exc:
+                raise SystemExit(str(exc)) from exc
+
+    def sync():
+        return sync_role_aliases(client, updated, grants, served_by_engine=served)
+
+    def rollback() -> None:
+        sync_role_aliases(client, current, grants, served_by_engine=served)
+
+    def save() -> None:
+        lines = env_path.read_text().splitlines()
+        seen = set()
+        rewritten = []
+        for line in lines:
+            key = line.split("=", 1)[0] if "=" in line else ""
+            if key in updates:
+                seen.add(key)
+                rewritten.append(f"{key}={quote_env(updates[key])}")
+            else:
+                rewritten.append(line)
+        for key, value in updates.items():
+            if key not in seen:
+                rewritten.append(f"{key}={quote_env(value)}")
+        env_path.write_text("\n".join(rewritten) + "\n")
+        answers_path = setup.STATE / "answers.json"
+        saved = {}
+        if answers_path.is_file():
+            try:
+                saved = json.loads(answers_path.read_text() or "{}")
+            except json.JSONDecodeError:
+                saved = {}
+        if not isinstance(saved, dict):
+            saved = {}
+        saved = save_role_assignment(saved, role, args.model, us_only=parse_flag(env.get("WINGMAN_US_ONLY")))
+        answers_path.write_text(json.dumps(saved, indent=2) + "\n")
+        answers_path.chmod(0o600)
+        write_service_envs(parse_env(env_path.read_text()), setup.STATE / "env.d")
+
     try:
-        synced = sync_role_aliases(
-            client,
-            role_map,
-            group_ids_for_models(client, merged),
-            served_by_engine=served,
-        )
-    except Exception as exc:
-        raise SystemExit(f"The role was saved, but Open WebUI did not accept the alias: {exc}") from exc
+        synced = stage_role_change(pull, sync, save, rollback)
+    except RoleSyncError as exc:
+        raise SystemExit("Open WebUI did not accept the alias. The role was not saved.") from exc
     for row in synced:
         print(f"{row['id']} {row['action']} -> {row['base_model_id']}")
     _compose("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change(role))
@@ -814,6 +914,7 @@ def cmd_models_set(args) -> None:
 
 def cmd_models_install(args) -> None:
     _require_root("models install")
+    _refuse_model_download()
     env_path = setup.STATE / "env"
     if not env_path.exists():
         raise SystemExit(
@@ -1330,6 +1431,25 @@ def main() -> None:
     help_cmd = sub.add_parser("help")
     help_cmd.add_argument("topic", nargs="?")
     help_cmd.set_defaults(func=cmd_help)
+    network = sub.add_parser("network")
+    network_sub = network.add_subparsers(dest="network_command", required=True)
+    network_sub.add_parser("status").set_defaults(func=cmd_network_status)
+    network_online = network_sub.add_parser("online")
+    network_online.add_argument("--reason", required=True)
+    network_online.add_argument("--confirm", required=True)
+    network_online.add_argument("--totp", default="")
+    network_online.set_defaults(func=cmd_network_online)
+    network_airgap = network_sub.add_parser("airgap")
+    network_airgap.add_argument("--reason", required=True)
+    network_airgap.add_argument("--confirm", required=True)
+    network_airgap.add_argument("--totp", default="")
+    network_airgap.set_defaults(func=cmd_network_airgap)
+    network_window = network_sub.add_parser("window")
+    network_window.add_argument("--hours", type=int, default=2)
+    network_window.add_argument("--reason", required=True)
+    network_window.add_argument("--confirm", required=True)
+    network_window.add_argument("--totp", default="")
+    network_window.set_defaults(func=cmd_network_window)
     domain = sub.add_parser("domain")
     domain.add_argument("name")
     domain.set_defaults(func=cmd_domain)

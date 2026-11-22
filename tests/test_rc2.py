@@ -43,8 +43,14 @@ def _agent(root: Path, runner=None, execute: bool = False) -> tuple[AdminAgent, 
     return agent, session
 
 
+_CODE_OFFSETS = (0, -30, 30, -60, 60)
+_CODE_STEP = {"n": 0}
+
+
 def _code() -> str:
-    return totp_code(SECRET, int(time.time()))
+    offset = _CODE_OFFSETS[_CODE_STEP["n"] % len(_CODE_OFFSETS)]
+    _CODE_STEP["n"] += 1
+    return totp_code(SECRET, int(time.time()) + offset)
 
 
 class AccountTests(unittest.TestCase):

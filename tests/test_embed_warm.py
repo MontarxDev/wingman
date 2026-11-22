@@ -52,7 +52,7 @@ class EmbedWarmTests(unittest.TestCase):
 
     def test_install_warms_after_the_pull_and_before_ingest(self):
         text = (ROOT / "lib" / "setup.py").read_text()
-        pull = text.find('"ollama", "pull", embed_pull')
+        pull = text.find("_pull_or_keep_model(env, log, embed_pull)")
         warm = text.find('"python3", "-m", "lib.embed_warm", embed_pull')
         self.assertGreater(pull, 0)
         self.assertGreater(warm, pull)

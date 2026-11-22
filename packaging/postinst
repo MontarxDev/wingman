@@ -6,6 +6,19 @@ if [[ "${1:-}" != "configure" ]]; then
   exit 0
 fi
 
+# dpkg-deb --root-owner-group leaves /opt/wingman root:root 0750. The egress
+# proxy runs as wingman-download and reads that tree through group wingman.
+if ! getent group wingman >/dev/null 2>&1; then
+  groupadd --system wingman
+fi
+if ! id -u wingman-download >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /usr/sbin/nologin wingman-download
+fi
+usermod -aG wingman wingman-download
+if [[ -d /opt/wingman ]]; then
+  chgrp -R wingman /opt/wingman
+fi
+
 if [[ -f /opt/wingman/scripts/promote-env.sh ]]; then
   # shellcheck disable=SC1091
   . /opt/wingman/scripts/promote-env.sh
@@ -23,7 +36,32 @@ if [[ -f /opt/wingman/lib/compat.py ]]; then
   PYTHONPATH=/opt/wingman python3 -c 'from lib.compat import migrate; migrate()'
 fi
 if [[ -f /etc/wingman/env ]]; then
-  PYTHONPATH=/opt/wingman python3 -c 'from pathlib import Path; from lib.env_scope import ensure_service_env_dir; ensure_service_env_dir(Path("/etc/wingman/env"))'
+  PYTHONPATH=/opt/wingman python3 - <<'PY' || exit 1
+from pathlib import Path
+from lib.env_scope import EnvParseError, ensure_service_env_dir
+try:
+    ensure_service_env_dir(Path("/etc/wingman/env"))
+except EnvParseError as exc:
+    print("Wingman could not read /etc/wingman/env.")
+    print(exc)
+    print("The env file is still in place. Fix the line named above, then run: sudo dpkg --configure wingman")
+    raise SystemExit(1)
+PY
+fi
+
+if [[ -f /etc/wingman/answers.json || -f /etc/wingman/env ]]; then
+  # A server installed before network-mode.json existed keeps the preset it saved.
+  # A failure here must not stop the upgrade.
+  PYTHONPATH=/opt/wingman python3 - <<'PY' || echo "Wingman could not set the network mode from the saved preset. The upgrade will continue."
+try:
+    from lib.network import migrate_installed_mode
+    migrate_installed_mode("/etc/wingman")
+except Exception as exc:
+    print("Wingman could not set the network mode from the saved preset.")
+    print(exc)
+    print("The upgrade will continue.")
+    raise SystemExit(0)
+PY
 fi
 
 if [[ -f /etc/wingman/env || -f /etc/localdesk/env ]]; then

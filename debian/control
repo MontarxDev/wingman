@@ -1,0 +1,13 @@
+Package: wingman
+Section: admin
+Priority: optional
+Architecture: amd64
+Depends: python3 (>= 3.12), python3-venv, python3-pip, python3-cryptography, ca-certificates, curl, gnupg, python3-dev, libyara-dev, ipset, iptables
+Recommends: build-essential
+Replaces: localdesk
+Conflicts: localdesk
+Provides: localdesk
+Maintainer: Wingman <wingman@localhost>
+Description: Private local AI server
+ Wingman installs a local chat assistant and a browser setup wizard.
+ Docker is installed on first setup. Knowledge bases stay on this machine.

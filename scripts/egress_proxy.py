@@ -17,6 +17,13 @@ import sys
 import threading
 from pathlib import Path
 
+# The unit runs this file by path. sys.path[0] is then the scripts directory,
+# so this import reads lib from the install root. A broken path or a syntax
+# error stops the process here, where systemctl and the journal show it.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lib.network import _server_installed, effective_mode, install_window_open, load_state
+
 SO_ORIGINAL_DST = 80
 WEB_PORTS = {80, 443}
 PREFACE_LIMIT = 16384
@@ -81,10 +88,44 @@ def load_allowlist(
     """Standing names, the extra file, and the update list while its flag exists."""
     if allow is None or updates is None or flag is None or extra is None:
         allow, updates, flag, extra = configured_paths()
-    names = read_names(allow) | read_names(extra)
-    if flag.is_file():
-        names |= read_names(updates)
+    try:
+        names = read_names(allow) | read_names(extra)
+        try:
+            updates_open = flag.is_file()
+        except OSError:
+            return set()
+        if updates_open:
+            names |= read_names(updates)
+        if _airgap_mode():
+            return set()
+    except OSError:
+        return set()
     return names
+
+
+def _airgap_mode() -> bool:
+    """An installed air-gap mode closes the proxy list.
+
+    A missing mode file allows traffic only before setup has written answers
+    or the env file. After that, a missing or unreadable mode file is air-gap.
+    applied false allows traffic only during the install window.
+    """
+    root = Path(os.environ.get("WINGMAN_STATE_DIR") or os.environ.get("WINGMAN_NETWORK_STATE") or "/etc/wingman")
+    try:
+        path = root / "network-mode.json"
+        try:
+            present = path.is_file()
+        except OSError:
+            return True
+        if not present:
+            return _server_installed(root)
+        state = load_state(root)
+        if install_window_open(state):
+            return False
+        return effective_mode(state) == "airgap"
+    except Exception as exc:
+        print(f"egress proxy: mode check failed, denying all: {exc!r}", file=sys.stderr, flush=True)
+        return True
 
 
 def sni_from_client_hello(payload: bytes) -> str | None:
@@ -254,13 +295,37 @@ def read_preface(client: socket.socket, port: int) -> bytes:
     return buffer
 
 
-def splice(left: socket.socket, right: socket.socket) -> None:
+def _note_network(kind: str, host: str, nbytes: int = 0) -> None:
+    """Record a host and a byte count when the admin asked for it. Otherwise do nothing."""
+    root = os.environ.get("WINGMAN_NETWORK_STATE") or os.environ.get("WINGMAN_STATE_DIR")
+    if not root:
+        candidate = Path("/etc/wingman")
+        if (candidate / "network-mode.json").is_file():
+            root = str(candidate)
+    if not root:
+        return
+    try:
+        from lib.network import record_blocked, record_transfer
+
+        if kind == "blocked":
+            record_blocked(Path(root), host or "-")
+        else:
+            record_transfer(Path(root), host or "-", nbytes)
+    except Exception as exc:
+        print(f"egress proxy: activity record failed: {exc!r}", file=sys.stderr, flush=True)
+        return
+
+
+def splice(left: socket.socket, right: socket.socket, host: str = "") -> None:
+    moved = [0]
+
     def pump(src: socket.socket, dst: socket.socket) -> None:
         try:
             while True:
                 chunk = src.recv(65536)
                 if not chunk:
                     break
+                moved[0] += len(chunk)
                 dst.sendall(chunk)
         except OSError:
             pass
@@ -278,6 +343,8 @@ def splice(left: socket.socket, right: socket.socket) -> None:
         thread.start()
     for thread in threads:
         thread.join()
+    if host:
+        _note_network("transfer", host, moved[0])
 
 
 def connect_request(preface: bytes) -> tuple[str, int] | None:
@@ -315,6 +382,7 @@ def handle_explicit_proxy(client: socket.socket, preface: bytes, allow: set[str]
         except OSError:
             pass
         print(f"egress denied {host or '-'} via proxy", file=sys.stderr, flush=True)
+        _note_network("blocked", host or "-")
         return True
     upstream = connect(host, port)
     try:
@@ -323,7 +391,7 @@ def handle_explicit_proxy(client: socket.socket, preface: bytes, allow: set[str]
             client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         else:
             upstream.sendall(preface)
-        splice(client, upstream)
+        splice(client, upstream, host or "")
     finally:
         upstream.close()
     return True
@@ -352,13 +420,14 @@ def handle_client(client: socket.socket, original: tuple[str, int] | None, allow
             else:
                 seen = host_from_http(preface) or "-"
             print(f"egress denied {seen} -> {original[0]}:{original[1]}", file=sys.stderr, flush=True)
+            _note_network("blocked", seen)
             return
         upstream = connect(host, original[1])
         try:
             upstream.settimeout(None)
             if preface:
                 upstream.sendall(preface)
-            splice(client, upstream)
+            splice(client, upstream, host)
         finally:
             upstream.close()
     except OSError as exc:

@@ -59,6 +59,9 @@ x-lockdown: &lockdown
 services:
   caddy:
     <<: *lockdown
+    # The image user cannot read the root-owned certificate or write the log
+    # directory once DAC_OVERRIDE is dropped. Root still matches those owners.
+    user: "0:0"
     image: ${CADDY_IMAGE}
     restart: unless-stopped
     cap_add:

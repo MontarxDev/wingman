@@ -19,6 +19,8 @@ MAILED = frozenset(
         "backup-failed",
         "backup-old",
         "restore-failed",
+        "network-mode",
+        "catalog-mismatch",
     }
 )
 

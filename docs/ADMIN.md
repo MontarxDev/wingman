@@ -232,3 +232,21 @@ Open WebUI logs `[Errno 30] Read-only file system` for paths under `/app/backend
 Plain text and common office files dropped in a group folder are indexed by the ingest service. Docling is the extractor for office formats on a normal install. The automated test skips Docling and uses a tiny CPU model so the check can finish on a small machine. On a real server, leave Docling enabled.
 
 Audit logs record request metadata, including chat request paths, and do not store message bodies. They go to the Open WebUI log and a file inside the Open WebUI volume.
+
+## Network mode
+
+The server has three network modes. Online allows outbound traffic only to the package mirrors, the catalog host, and ClamAV. The model hub is reached only by Wingman's downloader, not by the containers. Air-gap drops other outbound traffic in the DOCKER-USER chain, the WINGMAN-EGRESS chain, and the host rules. DNS, time, the directory, the log server, and backup stay available when their addresses are listed. A temporary online window lasts from 1 to 24 hours (the default is 2). A systemd timer closes it, and a reboot starts the server air-gapped.
+
+Only a Wingman admin can change the mode. The permission is `network.mode`. Auditors and helpdesk can see the mode. A change needs a fresh authenticator code, the typed word ONLINE or AIRGAP, and a reason. An optional two-person rule asks a second admin to approve leaving air-gap. Every switch, window start, extension, and revert is written to the audit log with who, when, and why. The admin console shows an orange Online badge, a green Air-gapped badge, or an orange countdown with Close now.
+
+Finance and schools start air-gapped. Small business starts online with the allowlist. The setup wizard asks for this on its own screen.
+
+`wingman network status` prints the mode. `wingman network online` and `wingman network airgap` switch it. `wingman network window --hours N` opens a window.
+
+## Signed catalog
+
+The catalog feed is `catalog.json`, a detached signature, and a SHA-256 manifest. A daily systemd timer fetches it while the server is online or inside a window. An admin can also press Refresh. The signature is checked with the pinned public key in `supply/catalog-pubkey.asc` and the fingerprint in `supply/catalog-fingerprint.txt`, using the same `gpgv` check as the wheel update. The owner creates the offline signing key later, on one machine, and installs only the public half. Do not generate that key in chat, in CI, or in this repository. A tampered, unsigned, or older catalog is refused. The revision number must go up. A catalog loader does not accept a document that has not passed signature verification, so an unsigned file cannot replace a SHA-256 pin.
+
+New and changed rows wait in a pending queue. US-only mode and the license rules filter that queue first. Nothing new becomes selectable until an admin approves it and writes a reason in the audit log. The Models page shows the catalog revision and the refresh date.
+
+Model update checks run while the server is online. A row can show Update available. The one-click update needs an admin. It downloads the pinned revision and hashes every file before the model is registered. A mismatch deletes the files and raises an alert. Role aliases keep their names across that update.

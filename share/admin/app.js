@@ -285,6 +285,7 @@ function showPage(name) {
     else button.removeAttribute("aria-current");
   });
   if (location.hash !== "#" + name) location.hash = "#" + name;
+  paintNetworkFromServer();
   const loaders = {
     overview: loadHealth,
     antivirus: loadAv,
@@ -337,6 +338,19 @@ function loadHealth() {
     meters.appendChild(meter("Graphics card", gpu.available ? (gpu.text || "In use.") : (gpu.note || "No graphics card tool.")));
     const sig = health.signatures || {};
     meters.appendChild(meter("Virus signatures", (sig.level || "unknown") + (sig.age_hours == null ? "" : ", " + sig.age_hours + " hours old")));
+    const network = health.network || {};
+    const catalog = health.catalog || {};
+    const networkNode = document.getElementById("network-health");
+    if (networkNode) {
+      clear(networkNode);
+      const last = network.last_switch || {};
+      networkNode.appendChild(el("p", "Network mode: " + (network.mode || "airgap") + ".", "note"));
+      networkNode.appendChild(el("p", last.at ? "Last switch " + last.at + " by " + (last.actor || "unknown") + ". " + (last.reason || "") : "No network switch is recorded.", "note"));
+      networkNode.appendChild(el("p", catalog.banner || "Catalog revision 1, not refreshed yet.", "note"));
+      const age = catalog.age_days;
+      networkNode.appendChild(el("p", age == null ? "Catalog age: not refreshed yet." : "Catalog age: " + age + " day(s).", "note"));
+      networkNode.appendChild(el("p", "Blocked outbound attempts: " + ((health.blocked_outbound || []).length) + ".", "note"));
+    }
     const alerts = document.getElementById("alerts");
     clear(alerts);
     const names = {
@@ -586,6 +600,25 @@ function loadModels() {
     const status = parts[0];
     const swap = status.swap || {};
     document.getElementById("engine-now").textContent = "Chat engine now: " + (status.engine || "ollama") + (status.model ? ". Selected model: " + status.model + "." : ".") + (status.quant ? " vLLM quant: " + status.quant + "." : "") + (status.us_only ? " US-only is on." : " US-only is off.");
+    const revision = document.getElementById("catalog-revision");
+    if (revision) revision.textContent = status.catalog_banner || "Catalog revision 1, not refreshed yet.";
+    const pending = document.getElementById("catalog-pending");
+    if (pending) {
+      clear(pending);
+      (status.pending || []).forEach(function (name) {
+        const row = el("p", name + " is waiting for approval. ", "note");
+        const button = el("button", "Approve");
+        button.type = "button";
+        button.addEventListener("click", function () {
+          const reason = (document.getElementById("update-reason").value || "").trim();
+          confirmed("APPROVE", "Approving " + name + " makes it selectable. Type APPROVE.", function () {
+            return call("catalog.approve", { model: name, reason: reason });
+          }).then(loadModels);
+        });
+        row.appendChild(button);
+        pending.appendChild(row);
+      });
+    }
     renderRoles(status);
     const groupNote = document.getElementById("model-default-group");
     const accessNote = document.getElementById("default-group-note");
@@ -1104,7 +1137,7 @@ function renderLibrary(result) {
   }
   const table = el("table");
   const head = el("tr");
-  ["Model", "Maker", "Country", "Roles", "Engine", "Quant", "Size", "Memory", "Context", "Licence", "On server"].forEach(function (name) {
+  ["Model", "Maker", "Country", "Roles", "Engine", "Quant", "Size", "Memory", "Context", "Licence", "On server", "Update"].forEach(function (name) {
     head.appendChild(el("th", name));
   });
   table.appendChild(el("thead", null)).appendChild(head);
@@ -1130,6 +1163,19 @@ function renderLibrary(result) {
     }
     line.appendChild(licence);
     line.appendChild(el("td", row.downloaded ? "Downloaded" : "Not downloaded"));
+    const update = el("td", row.update_available ? "Update available" : "");
+    if (row.update_available) {
+      const button = el("button", "Update");
+      button.type = "button";
+      button.addEventListener("click", function () {
+        const reason = (document.getElementById("update-reason").value || "").trim();
+        confirmed(row.id, "This downloads the pinned revision and checks every file hash. Type the model name.", function () {
+          return call("models.update", { name: row.id, confirm: row.id, reason: reason || "Pinned catalog update" });
+        });
+      });
+      update.appendChild(button);
+    }
+    line.appendChild(update);
     body.appendChild(line);
   });
   table.appendChild(body);
@@ -1482,6 +1528,39 @@ document.getElementById("model-default").addEventListener("click", function () {
 });
 document.getElementById("library-filter").addEventListener("click", function () {
   call("models.library", libraryFilters()).then(renderLibrary).catch(function (error) { showStatus(error.message, "bad"); });
+});
+function paintNetwork(status) {
+  const badge = document.getElementById("network-badge");
+  if (!badge) return;
+  const mode = (status && status.mode) || "airgap";
+  badge.hidden = false;
+  badge.className = "network-badge " + mode;
+  clear(badge);
+  if (mode === "online") badge.appendChild(document.createTextNode("Online"));
+  else if (mode === "window") {
+    const left = Number(status.remaining_seconds) || 0;
+    const hours = Math.floor(left / 3600);
+    const minutes = Math.floor((left % 3600) / 60);
+    badge.appendChild(document.createTextNode("Online window " + hours + "h " + minutes + "m "));
+    const close = el("button", "Close now");
+    close.type = "button";
+    close.addEventListener("click", function () {
+      confirmed("AIRGAP", "Close the online window and return to air-gap.", function () {
+        return call("network.set", { mode: "airgap", confirm: "AIRGAP", reason: "Close now" });
+      }).then(paintNetworkFromServer);
+    });
+    badge.appendChild(close);
+  } else badge.appendChild(document.createTextNode("Air-gapped"));
+}
+
+function paintNetworkFromServer() {
+  call("network.status").then(paintNetwork).catch(function () { paintNetwork({ mode: "airgap" }); });
+}
+
+document.getElementById("catalog-refresh").addEventListener("click", function () {
+  confirmed("REFRESH", "Fetch the signed catalog. Type REFRESH.", function () {
+    return call("catalog.refresh", {});
+  }).then(function () { return loadModels(); }).catch(function (error) { showStatus(error.message, "bad"); });
 });
 document.getElementById("role-set").addEventListener("click", function () {
   const role = document.getElementById("role-name").value;
