@@ -1070,7 +1070,33 @@ function loadSettings() {
   });
 }
 
+function modelsForRole(status, role) {
+  const rows = status.options || [];
+  return rows.filter(function (row) {
+    if (role && row.roles && row.roles.indexOf(role) < 0) return false;
+    if (row.fits === false) return false;
+    return true;
+  });
+}
+
+function fillRoleModels(status) {
+  const roleSelect = document.getElementById("role-name");
+  const modelSelect = document.getElementById("role-model");
+  if (!modelSelect) return;
+  const role = roleSelect ? roleSelect.value : "";
+  const currentModel = modelSelect.value;
+  clear(modelSelect);
+  modelsForRole(status, role).forEach(function (row) {
+    const label = row.id + (row.downloaded ? " — downloaded" : "");
+    const option = el("option", label);
+    option.value = row.id;
+    modelSelect.appendChild(option);
+  });
+  if (currentModel) modelSelect.value = currentModel;
+}
+
 function renderRoles(status) {
+  window.wingmanModelStatus = status || {};
   const note = document.getElementById("role-us-only");
   if (note) {
     note.textContent = status.us_only
@@ -1090,17 +1116,9 @@ function renderRoles(status) {
       roleSelect.appendChild(option);
     });
     if (current) roleSelect.value = current;
+    roleSelect.onchange = function () { fillRoleModels(status); };
   }
-  if (modelSelect) {
-    const currentModel = modelSelect.value;
-    clear(modelSelect);
-    (status.catalog || []).forEach(function (name) {
-      const option = el("option", name);
-      option.value = name;
-      modelSelect.appendChild(option);
-    });
-    if (currentModel) modelSelect.value = currentModel;
-  }
+  if (modelSelect) fillRoleModels(status);
   const list = document.getElementById("role-list");
   if (!list) return;
   clear(list);
@@ -1565,6 +1583,12 @@ document.getElementById("catalog-refresh").addEventListener("click", function ()
 document.getElementById("role-set").addEventListener("click", function () {
   const role = document.getElementById("role-name").value;
   const name = document.getElementById("role-model").value;
+  const rows = (window.wingmanModelStatus && window.wingmanModelStatus.options) || [];
+  const chosen = rows.find(function (row) { return row.id === name; });
+  if (chosen && chosen.roles && chosen.roles.indexOf(role) < 0) {
+    showStatus(name + " is not offered for the " + role + " role.", "bad");
+    return;
+  }
   confirmed(name, "The stable name for " + role + " stays the same. Type the model name to put " + name + " behind it.", function () {
     return call("models.set_role", { role: role, name: name, confirm: name }).then(function () {
       showStatus("That role now uses " + name + ".", "ok");

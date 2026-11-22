@@ -611,6 +611,44 @@ def alias_for(role: str) -> str:
     return f"wingman-{role}"
 
 
+PICKER_ROLES = ("main", "fast", "task", "vision", "code", "help")
+
+
+def published_chat_aliases(env: dict) -> list[str]:
+    """Chat names a non-admin may see. Empty roles are omitted."""
+    names = []
+    for role in PICKER_ROLES:
+        if str((env or {}).get(f"WINGMAN_ROLE_{role.upper()}") or "").strip():
+            names.append(alias_for(role))
+    return names
+
+
+def filter_picker(payload, *, admin: bool, published: list[str]):
+    """Hide raw tags and side models from people who are not administrators."""
+    if admin:
+        return payload
+    allowed = set(published or [])
+
+    def keep(row) -> bool:
+        if isinstance(row, str):
+            return row in allowed
+        if isinstance(row, dict):
+            ident = str(row.get("id") or row.get("name") or "")
+            return ident in allowed
+        return False
+
+    if isinstance(payload, list):
+        return [row for row in payload if keep(row)]
+    if isinstance(payload, dict):
+        updated = dict(payload)
+        for key in ("data", "models", "items"):
+            rows = updated.get(key)
+            if isinstance(rows, list):
+                updated[key] = [row for row in rows if keep(row)]
+        return updated
+    return payload
+
+
 def country_name(code: str) -> str:
     return COUNTRY_NAMES.get((code or "").upper(), code or "unknown")
 
@@ -974,7 +1012,8 @@ def pins_for(candidate: Candidate, engine: str) -> tuple[tuple[str, str], ...]:
     if engine == "ollama":
         rows = tuple(pair for pair in candidate.files if pair[0] == "ollama-model")
     elif engine in {"vllm", "hf"}:
-        rows = tuple(pair for pair in candidate.files if pair[0] != "ollama-model")
+        # Ollama template, system, and projector pins are not weight files.
+        rows = tuple(pair for pair in candidate.files if not str(pair[0]).startswith("ollama-"))
     else:
         raise MismatchError(f"Unknown engine {engine}.")
     if not rows:
@@ -987,14 +1026,93 @@ def verify_pull(candidate: Candidate, engine: str, actual: dict[str, str]) -> No
         verify_sha256(expected, (actual or {}).get(name, ""), label=f"{candidate.id} {name}")
 
 
+# Registry manifests for this catalog use model, template, license, system,
+# and params. Params is what Ollama runs for num_ctx and the other options,
+# so a layer with no catalog pin is refused. Messages are pre-written chat
+# turns; the loader copies them into the transcript, so they are recognized
+# only when this catalog pins them. None of the pinned tags ship messages.
+# The loader has no case for the docker manifest type: after a pull, the
+# local manifest stores the upstream manifest bytes as one layer of that
+# type. That layer is a document, not a weight, and this check never hashes
+# it as one. Adapter and projector are GGUF sidecars the loader maps onto
+# the running model, so they are recognized only when this catalog pins them.
+_OLLAMA_MANIFEST_LAYER = "application/vnd.docker.distribution.manifest.v2+json"
+_OLLAMA_MANIFEST_LAYER_MAX = 1_000_000
+_OLLAMA_LAYER_ALLOWED = {
+    "application/vnd.ollama.image.model",
+    "application/vnd.ollama.image.template",
+    "application/vnd.ollama.image.params",
+    "application/vnd.ollama.image.license",
+    "application/vnd.ollama.image.system",
+    _OLLAMA_MANIFEST_LAYER,
+}
+_OLLAMA_LAYER_PINS = {
+    "application/vnd.ollama.image.model": "ollama-model",
+    "application/vnd.ollama.image.template": "ollama-template",
+    "application/vnd.ollama.image.system": "ollama-system",
+    "application/vnd.ollama.image.params": "ollama-params",
+    "application/vnd.ollama.image.messages": "ollama-messages",
+    "application/vnd.ollama.image.projector": "ollama-projector",
+    "application/vnd.ollama.image.adapter": "ollama-adapter",
+}
+_OLLAMA_PIN_WHEN_PRESENT = (
+    "ollama-template",
+    "ollama-system",
+    "ollama-params",
+    "ollama-messages",
+    "ollama-projector",
+    "ollama-adapter",
+)
+
+
 def verify_ollama_manifest(candidate: Candidate, manifest: dict, blob_sha256: str) -> None:
     layers = manifest.get("layers") or []
-    model_layers = [layer for layer in layers if "image.model" in str(layer.get("mediaType") or "")]
+    pins = dict(candidate.files)
+    seen: dict[str, list[str]] = {name: [] for name in _OLLAMA_LAYER_PINS.values()}
+    manifest_layers = 0
+    for layer in layers:
+        media = str(layer.get("mediaType") or "")
+        if media not in _OLLAMA_LAYER_ALLOWED and media not in _OLLAMA_LAYER_PINS:
+            label = media or "empty"
+            raise DigestError(f"{candidate.id} manifest has a layer type that is not allowed ({label}).")
+        if media == _OLLAMA_MANIFEST_LAYER:
+            # The upstream manifest document. Never a weight, and never hashed as one.
+            manifest_layers += 1
+            if manifest_layers > 1:
+                raise DigestError(f"{candidate.id} manifest has more than one docker manifest layer.")
+            try:
+                size = int(layer.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            if size <= 0 or size > _OLLAMA_MANIFEST_LAYER_MAX:
+                raise DigestError(
+                    f"{candidate.id} manifest has a docker manifest layer that is not a small document."
+                )
+            continue
+        pin_name = _OLLAMA_LAYER_PINS.get(media)
+        if pin_name:
+            seen[pin_name].append(str(layer.get("digest") or ""))
+    model_layers = seen["ollama-model"]
     if len(model_layers) != 1:
         raise MismatchError(f"{candidate.id} manifest does not name one model file.")
     expected = dict(pins_for(candidate, "ollama"))["ollama-model"]
-    verify_sha256(expected, str(model_layers[0].get("digest") or ""), label=f"{candidate.id} manifest")
+    verify_sha256(expected, model_layers[0], label=f"{candidate.id} manifest")
     verify_sha256(expected, blob_sha256, label=f"{candidate.id} model file")
+    for pin_name in _OLLAMA_PIN_WHEN_PRESENT:
+        wanted = pins.get(pin_name)
+        digests = seen.get(pin_name) or []
+        if digests and not wanted:
+            kind = pin_name.removeprefix("ollama-")
+            article = "an" if kind[:1] in "aeiou" else "a"
+            raise DigestError(
+                f"{candidate.id} manifest has {article} {kind} layer and the catalog has no pin for it."
+            )
+        if not wanted:
+            continue
+        kind = pin_name.removeprefix("ollama-")
+        if len(digests) != 1:
+            raise DigestError(f"{candidate.id} manifest does not name one {kind} file.")
+        verify_sha256(wanted, digests[0], label=f"{candidate.id} {pin_name}")
 
 
 def sha256_file(path: Path) -> str:
@@ -1493,6 +1611,7 @@ def rank(
     return {
         "recommended": recommended,
         "alternatives": alternatives,
+        "fits": fits,
         "choices": fits[:6],
         "rejected": rejected,
         "embed_model": embed,
@@ -1635,7 +1754,7 @@ def _fit_side_roles(roles: dict, hardware: Hardware, catalog, *, us_only: bool) 
                 fitting = [donor]
                 break
         if fitting:
-            best = max(fitting, key=lambda candidate: (candidate.quality, candidate.params_b))
+            best = max(fitting, key=lambda candidate: (1 if us_company(candidate) else 0, candidate.quality, candidate.params_b))
             updated[role] = best.id
             continue
         updated[role] = ""
@@ -1654,6 +1773,60 @@ def _same_model(left: str, right: str) -> bool:
     return first is not None and second is not None and first.id == second.id
 
 
+def _prefer_us_defaults(answers: dict) -> bool:
+    """No preset and no explicit role map. A US model is used when one fits."""
+    if str((answers or {}).get("preset") or "").strip():
+        return False
+    if (answers or {}).get("role_map"):
+        return False
+    return True
+
+
+def us_preferring_role_map(hardware: Hardware, *, us_only: bool = False, catalog=None) -> dict[str, str]:
+    """Start from the preset-free map and replace a non-US model when a US one fits.
+
+    A US model that is too big for this computer stays in the map. The side-role
+    fitter decides whether to publish it. A non-US model stays when nothing made
+    in the United States fits that role.
+    """
+    search = MODEL_CATALOG if catalog in (None, CATALOG) else catalog
+    roles = default_role_map(us_only=us_only)
+    for role in ROLES:
+        current = find_candidate(roles.get(role, ""), search) or find_candidate(roles.get(role, ""))
+        if current is None or us_company(current):
+            continue
+        fitting = [
+            candidate
+            for candidate in search
+            if role in candidate.roles and us_company(candidate) and _model_fits_machine(candidate, hardware)
+        ]
+        if not fitting:
+            continue
+        roles[role] = max(fitting, key=lambda candidate: (candidate.quality, candidate.params_b)).id
+    return roles
+
+
+def apply_preset_roles(answers: dict) -> dict:
+    """Fill a preset's role map. An explicit model and an explicit US-only switch stay."""
+    prepared = dict(answers or {})
+    explicit = parse_flag(prepared.get("us_only")) if "us_only" in prepared else False
+    preset_name = str(prepared.get("preset") or "")
+    if preset_name in ROLE_PRESETS:
+        chosen = role_preset(preset_name)
+        us_only = chosen["us_only"] or explicit
+        base = default_role_map(us_only=True) if us_only else dict(chosen["roles"])
+        given = {key: value for key, value in (prepared.get("role_map") or {}).items() if value}
+        prepared["role_map"] = {**base, **given}
+        prepared["us_only"] = us_only
+        if prepared.get("model") and "main" not in given:
+            prepared["role_map"]["main"] = prepared["model"]
+        elif not prepared.get("model"):
+            prepared["model"] = prepared["role_map"]["main"]
+    elif "us_only" in prepared:
+        prepared["us_only"] = explicit
+    return prepared
+
+
 def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
     """Resolve the chat model, engine, and side models for one install."""
     users = max(1, int(answers.get("concurrent_users") or 4))
@@ -1663,6 +1836,7 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
         raise ValueError("engine must be ollama, vllm, or both")
     us_only = parse_flag(answers.get("us_only"))
     report = rank(hardware, users=users, vision=vision, engine=engine, catalog=catalog, us_only=us_only)
+    prefer_us = _prefer_us_defaults(answers)
     role_main = str((answers.get("role_map") or {}).get("main") or "").strip()
     model_request = str(answers.get("model") or "").strip()
     if model_request and role_main and not _same_model(model_request, role_main):
@@ -1672,6 +1846,12 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
     warning = ""
     if not requested:
         chosen = report["recommended"]
+        if prefer_us:
+            for row in report.get("fits") or []:
+                item = find_candidate(row.get("id"), catalog)
+                if item is not None and us_company(item):
+                    chosen = row
+                    break
         if not chosen:
             raise ValueError(report["empty_reason"])
     else:
@@ -1794,10 +1974,13 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
         plan["vllm_revision"] = VLLM_REVISIONS[repo]
     if warning:
         plan["model_warning"] = warning
-    roles = default_role_map(us_only=us_only)
-    if answers.get("role_map"):
-        roles.update({str(key): str(value) for key, value in answers["role_map"].items() if value})
-    roles.setdefault("task", "qwen2.5:0.5b")
+    if prefer_us:
+        roles = us_preferring_role_map(hardware, us_only=us_only, catalog=catalog)
+    else:
+        roles = default_role_map(us_only=us_only)
+        if answers.get("role_map"):
+            roles.update({str(key): str(value) for key, value in answers["role_map"].items() if value})
+        roles.setdefault("task", "qwen2.5:0.5b")
     if not hardware.pool and hardware.cpu_cores <= 2:
         roles = _fit_small_cpu_roles(
             roles,
@@ -1856,6 +2039,29 @@ def plan_install(hardware: Hardware, answers: dict, catalog=CATALOG) -> dict:
     plan["memory_budget"] = budget
     plan["memory_residents"] = [name for name, _size in residents]
     return plan
+
+
+def role_preview(hardware: Hardware, answers: dict) -> list[dict]:
+    """The role map an install will pull, with the maker and country of each model."""
+    prepared = apply_preset_roles(dict(answers or {}))
+    plan = plan_install(hardware, prepared)
+    rows = []
+    for role in ROLES:
+        model_id = str((plan.get("role_map") or {}).get(role) or "")
+        item = find_candidate(model_id) if model_id else None
+        country = country_name(item.hq_country) if item else ""
+        foreign = bool(item and item.hq_country and not us_company(item))
+        rows.append(
+            {
+                "role": role,
+                "model": model_id,
+                "maker": item.maker if item else "",
+                "country": country,
+                "hq_country": item.hq_country if item else "",
+                "origin": f"Made in {country}" if foreign else "",
+            }
+        )
+    return rows
 
 
 def hardware_from_json(payload: dict) -> Hardware:

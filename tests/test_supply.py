@@ -73,7 +73,7 @@ class SupplyTests(unittest.TestCase):
 
     def test_vllm_revision_is_pinned_and_publishers_are_limited(self):
         hardware = Hardware(64, 16, 200, (Gpu("NVIDIA", 24, 8.9),))
-        plan = plan_install(hardware, {"concurrent_users": 4})
+        plan = plan_install(hardware, {"concurrent_users": 4, "engine": "vllm", "model": "qwen2.5:7b"})
         self.assertEqual(plan["engine"], "vllm")
         self.assertEqual(len(plan["vllm_revision"]), 40)
         self.assertEqual(vllm_revision("Qwen/Qwen2.5-7B-Instruct-AWQ"), plan["vllm_revision"])

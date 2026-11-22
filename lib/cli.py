@@ -19,7 +19,7 @@ from lib.guide import render_index, render_topic
 from lib.models import engine_status_lines, format_report, mapped_model_id, parse_flag, rank, try_refresh
 from lib.models import detect_hardware
 from lib.render_env import parse_env
-from lib.webui import WebUI, join_default_chat_group
+from lib.webui import WebUI, WebUIError, join_default_chat_group
 
 
 class _SplitTty:
@@ -216,6 +216,11 @@ def _compose(*args: str) -> None:
     for name in setup.profiles_for(values):
         command.extend(["--profile", name])
     command.extend(args)
+    if args and args[0] == "up":
+        from lib.compose_mounts import assert_readonly_binds
+
+        assert_readonly_binds()
+        setup.ensure_egress_network(print)
     subprocess.run(command, check=True, cwd=setup.ROOT / "compose")
 
 
@@ -329,6 +334,8 @@ def cmd_update(args) -> None:
 
     ensure_service_env_dir(setup.STATE / "env")
     _compose("pull")
+    _compose("stop")
+    setup.refresh_ollama_network(print)
     _compose("up", "-d")
     print("Updated to the pinned versions in VERSIONS. Containers were not floated to latest.")
 
@@ -408,23 +415,106 @@ def _toggle(addon: str, enabled: bool) -> None:
     setup.apply(answers)
 
 
+def _auth_detail(exc: WebUIError) -> str:
+    try:
+        payload = json.loads(exc.body or "{}")
+    except json.JSONDecodeError:
+        return exc.body
+    if isinstance(payload, dict) and payload.get("detail"):
+        return str(payload["detail"])
+    return exc.body
+
+
+def _rollback_added_user(client, user_id: str, email: str) -> None:
+    from lib.retrieval import remove_totp
+
+    if not user_id:
+        return
+    try:
+        client.request("DELETE", f"/api/v1/users/{user_id}", ok=(200, 204))
+    except Exception as exc:
+        print(f"Could not remove {email} after the failure: {exc}")
+    remove_totp(setup.STATE / "secrets", email)
+
+
 def cmd_add_user(args) -> None:
+    from lib.retrieval import enroll_totp
+
     env = parse_env((setup.STATE / "env").read_text())
-    client = WebUI("http://127.0.0.1", env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
-    client.signin()
-    password = os.urandom(9).hex()
-    client.request(
-        "POST",
-        "/api/v1/auths/add",
-        {"name": args.name or args.email.split("@")[0], "email": args.email, "password": password, "role": "user"},
+    client = WebUI(
+        "http://127.0.0.1",
+        env["WEBUI_ADMIN_EMAIL"],
+        env["WEBUI_ADMIN_PASSWORD"],
     )
-    group = join_default_chat_group(client, env, args.email)
+    user_id = ""
+    try:
+        client.signin()
+        password = os.urandom(9).hex()
+        created = client.request(
+            "POST",
+            "/api/v1/auths/add",
+            {"name": args.name or args.email.split("@")[0], "email": args.email, "password": password, "role": "user"},
+        )
+        created = created if isinstance(created, dict) else {}
+        user_id = str(created.get("id") or "")
+        role = str(created.get("role") or "")
+        if role != "user":
+            if not user_id:
+                raise SystemExit(f"{args.email} was not created as a user, and the chat service did not return an id.")
+            client.request(
+                "POST",
+                f"/api/v1/users/{user_id}/update",
+                {
+                    "role": "user",
+                    "name": created.get("name") or args.email.split("@")[0],
+                    "email": created.get("email") or args.email,
+                    "password": password,
+                },
+            )
+        group = join_default_chat_group(client, env, args.email)
+        secret = enroll_totp(setup.STATE / "secrets", args.email)
+    except WebUIError as exc:
+        _rollback_added_user(client, user_id, args.email)
+        if exc.status == 401:
+            print(_auth_detail(exc))
+        raise SystemExit(str(exc)) from exc
+    except Exception:
+        _rollback_added_user(client, user_id, args.email)
+        raise
     print(f"Created {args.email}")
     print(f"One-time password (shown once): {password}")
+    print(f"Authenticator secret (shown once): {secret}")
+    print("Put the secret in an authenticator app before the first sign-in. Password sign-in requires that code.")
     if group:
         print(f"Placed in {group}, which can use the default chat model. An admin can remove them from that group.")
     else:
         print("No default chat group is configured, so this person will not see a model until an admin adds them to one.")
+
+
+def cmd_reset_totp(args) -> None:
+    email = str(args.email or "").strip()
+    if "@" not in email:
+        raise SystemExit("Give the person's email address.")
+    env = parse_env((setup.STATE / "env").read_text())
+    admin = str(env.get("WEBUI_ADMIN_EMAIL") or "").strip().lower()
+    if admin and email.lower() == admin:
+        raise SystemExit(f"{email} is the break-glass admin. This command does not reset that authenticator.")
+    from lib.webui import WebUIError, _user_rows
+
+    client = WebUI("http://127.0.0.1", env.get("WEBUI_ADMIN_EMAIL", ""), env.get("WEBUI_ADMIN_PASSWORD", ""))
+    client.signin()
+    try:
+        payload = client.request("GET", "/api/v1/users/all")
+    except WebUIError:
+        payload = client.request("GET", "/api/v1/users/")
+    known = any(str(row.get("email") or "").strip().lower() == email.lower() for row in _user_rows(payload))
+    if not known:
+        raise SystemExit(f"No chat account is named {email}. The authenticator was not changed.")
+    from lib.retrieval import enroll_totp
+
+    secret = enroll_totp(setup.STATE / "secrets", email)
+    print(f"Authenticator secret for {email} (shown once): {secret}")
+    print("The previous code no longer works. Put this secret in an authenticator app.")
 
 
 def cmd_group(args) -> None:
@@ -619,10 +709,10 @@ def _models_env() -> dict:
 
 
 def _refuse_origin(name: str, env: dict) -> None:
-    from lib.models import OriginError, ensure_allowed
+    from lib.models import OriginError, ensure_allowed, parse_flag
 
     try:
-        ensure_allowed(name, us_only=env.get("WINGMAN_US_ONLY") == "1")
+        ensure_allowed(name, us_only=parse_flag(env.get("WINGMAN_US_ONLY")))
     except (OriginError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
 
@@ -754,8 +844,11 @@ def _ollama_pull_in_use(env: dict, pull_name: str) -> bool:
 
 
 def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
-    """Download and hash-check a role model before its alias is saved."""
-    _refuse_model_download()
+    """Download and hash-check a role model before its alias is saved.
+
+    A model that is already in use is checked on disk and returned. The
+    air-gap refusal applies only to a real download, after that branch.
+    """
     from lib.models import DigestError, HF_DIR, download_hf_snapshot, ensure_allowed, find_candidate, install_snapshot, parse_flag
     from lib.render_env import pin_embed
 
@@ -765,6 +858,7 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
     if parse_flag(env.get("WINGMAN_US_ONLY")):
         ensure_allowed(model_id, us_only=True)
     if not item.ollama_tag:
+        _refuse_model_download()
         dest = HF_DIR() / model_id.replace("/", "--")
         try:
             install_snapshot(item, dest, download_hf_snapshot, environ=env)
@@ -772,6 +866,12 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
             raise SystemExit(str(exc)) from exc
         return item.id
     pull_name = pin_embed(item.ollama_tag)
+    if _ollama_pull_in_use(env, pull_name):
+        print(f"{pull_name} is already in use. Checking the copy on disk instead of downloading it again.")
+        setup._verify_ollama_model(env, print, pull_name, remove_on_failure=False)
+        return pull_name
+    _refuse_model_download()
+    print(f"Downloading {pull_name}.")
     subprocess.run(
         [
             "docker",
@@ -792,13 +892,12 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
         check=True,
         cwd=setup.ROOT / "compose",
     )
-    setup._verify_ollama_model(env, print, pull_name, remove_on_failure=not _ollama_pull_in_use(env, pull_name))
+    setup._verify_ollama_model(env, print, pull_name, remove_on_failure=True)
     return pull_name
 
 
 def cmd_models_set(args) -> None:
     _require_root("models set")
-    _refuse_model_download()
     from lib.models import ROLES, DigestError, alias_for, assign_role, save_role_assignment
     from lib.render_env import quote_env
 
@@ -852,10 +951,15 @@ def cmd_models_set(args) -> None:
         if item is None:
             raise SystemExit(f"{updated[role]} is not in the Wingman catalog.")
         if item.ollama_tag:
-            _compose("exec", "-T", "ollama", "ollama", "pull", item.ollama_tag)
+            from lib.render_env import pin_embed
             from lib.setup import _verify_ollama_model
 
-            _verify_ollama_model(env, print, item.ollama_tag)
+            pull_name = pin_embed(item.ollama_tag)
+            if _ollama_pull_in_use(env, pull_name):
+                _verify_ollama_model(env, print, pull_name, remove_on_failure=False)
+                return
+            _compose("exec", "-T", "ollama", "ollama", "pull", pull_name)
+            _verify_ollama_model(env, print, pull_name)
             return
         if item.files:
             from lib.catalog_feed import hash_downloaded
@@ -908,6 +1012,11 @@ def cmd_models_set(args) -> None:
         raise SystemExit("Open WebUI did not accept the alias. The role was not saved.") from exc
     for row in synced:
         print(f"{row['id']} {row['action']} -> {row['base_model_id']}")
+    try:
+        client.signin()
+        client.request("GET", "/api/models")
+    except Exception as exc:
+        print(f"The alias was saved. The chat model list will refresh when the chat service answers: {exc}")
     _compose("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change(role))
     print(f"{alias_for(role)} now points at {updated[role]}. The alias name did not change.")
 
@@ -972,8 +1081,8 @@ def cmd_models_install(args) -> None:
         check=True,
         cwd=setup.ROOT / "compose",
     )
-    setup._verify_ollama_model(env, print, args.name)
-    print(f"Downloaded {args.name} into Ollama. Chats and the database were left as they are.")
+    setup._verify_ollama_model(env, print, pull_name)
+    print(f"Downloaded {pull_name} into Ollama. Chats and the database were left as they are.")
 
 
 def cmd_models_test(_args) -> None:
@@ -1364,6 +1473,9 @@ def main() -> None:
     add_user.add_argument("email")
     add_user.add_argument("name", nargs="?")
     add_user.set_defaults(func=cmd_add_user)
+    reset_totp = sub.add_parser("reset-totp")
+    reset_totp.add_argument("email")
+    reset_totp.set_defaults(func=cmd_reset_totp)
     invite = sub.add_parser("invite")
     invite.add_argument("email")
     invite.add_argument("name", nargs="?")

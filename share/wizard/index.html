@@ -213,6 +213,7 @@
         <label class="check"><input type="radio" name="us-only" value="on"> US companies only. The server refuses every other model, including on the command line.</label>
         <label class="check"><input type="radio" name="us-only" value="off" checked> All catalog models, including makers outside the United States.</label>
       </fieldset>
+      <p id="us-only-source" class="note" hidden></p>
       <p id="role-map" class="role-map"></p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
@@ -871,7 +872,8 @@
       if (radio) radio.checked = true;
       if (hardware.concurrent_users) $("users").value = hardware.concurrent_users;
       modelChoices = hardware.choices || [];
-      paintModels(hardware.recommended_model, hardware.note, hardware.alternatives || []);
+      const preferred = modelChosenByAdmin ? $("model").value : (hardware.install_model || hardware.recommended_model);
+      paintModels(preferred, hardware.note, hardware.alternatives || []);
       const embed = hardware.embed_model || "nomic-embed-text";
       const rerank = hardware.reranker
         ? " Reranker: " + hardware.reranker + "."
@@ -942,48 +944,55 @@
       $("smtp-fields").hidden = picked("alerts") !== "smtp";
     }
 
-    const ROLE_MAPS = {
-      finance: [
-        ["main", "llama3.1:8b"],
-        ["fast", "gemma2:2b"],
-        ["task", "gemma2:2b"],
-        ["embed", "nomic-embed-text"],
-        ["rerank", "ibm-granite/granite-embedding-reranker-english-r2"],
-        ["vision", "llama3.2-vision:11b"],
-        ["guard", "granite3-guardian:2b"],
-        ["code", "granite-code:3b"],
-        ["speech", "openai/whisper-base"],
-        ["help", "phi3.5:3.8b"]
-      ],
-      open: [
-        ["main", "qwen2.5:7b"],
-        ["fast", "qwen2.5:1.5b"],
-        ["task", "qwen2.5:0.5b"],
-        ["embed", "nomic-embed-text"],
-        ["rerank", "ibm-granite/granite-embedding-reranker-english-r2"],
-        ["vision", "qwen2.5vl:7b"],
-        ["guard", "granite3-guardian:2b"],
-        ["code", "qwen2.5:7b"],
-        ["speech", "openai/whisper-base"],
-        ["help", "gemma2:2b"]
-      ]
-    };
+    let modelChosenByAdmin = false;
+    let usOnlyChosenByAdmin = false;
 
     function syncRoleMap() {
       const finance = picked("preset") === "finance";
-      if (finance) {
+      const note = $("us-only-source");
+      if (!usOnlyChosenByAdmin) {
         const on = document.querySelector('input[name="us-only"][value="on"]');
-        if (on) on.checked = true;
+        const off = document.querySelector('input[name="us-only"][value="off"]');
+        if (finance && on) on.checked = true;
+        if (!finance && off) off.checked = true;
+        if (note) {
+          note.hidden = !finance;
+          note.textContent = finance ? "Finance turned this on" : "";
+        }
+      } else if (note) {
+        note.hidden = true;
       }
+      refreshRolePreview();
       const preset = picked("preset");
       const networkValue = preset === "small-business" ? "online" : "airgap";
       if (preset === "finance" || preset === "schools" || preset === "small-business" || preset === "email-contract") {
         const network = document.querySelector('input[name="network"][value="' + networkValue + '"]');
         if (network) network.checked = true;
       }
-      const rows = finance ? ROLE_MAPS.finance : ROLE_MAPS.open;
-      const title = finance ? "Finance role map (US companies only)" : "Role map";
-      $("role-map").textContent = title + "\n" + rows.map((row) => row[0] + "    " + row[1]).join("\n");
+    }
+
+    function refreshRolePreview() {
+      const box = $("role-map");
+      if (!box) return;
+      api("/api/role-preview", {
+        engine: engineMode(),
+        concurrent_users: Number($("users").value || "4"),
+        vision: $("vision").checked,
+        preset: picked("preset"),
+        us_only: picked("us-only") === "on",
+        model: modelChosenByAdmin ? $("model").value : ""
+      }).then((payload) => {
+        const rows = payload.roles || [];
+        const lines = rows.map((row) => {
+          const who = [row.maker, row.country].filter(Boolean).join(", ");
+          const origin = row.origin ? " — " + row.origin : "";
+          return row.role + "    " + (row.model || "not published") + (who ? "    " + who : "") + origin;
+        });
+        const finance = picked("preset") === "finance";
+        box.textContent = (finance ? "Finance role map (US companies only)" : "Role map") + "\n" + lines.join("\n");
+      }).catch((error) => {
+        box.textContent = error.message;
+      });
     }
 
     function picked(name) {
@@ -1017,7 +1026,7 @@
         ms365_tenant_id: $("m365-tenant").value.trim(),
         ms365_client_secret: $("m365-secret").value,
         tool_groups: $("m365-groups").value.split(",").map((part) => part.trim()).filter(Boolean),
-        model: $("model").value,
+        model: modelChosenByAdmin ? $("model").value : "",
         engine: engineMode(),
         preset: picked("preset"),
         network_mode: picked("network") || "airgap",
@@ -1360,11 +1369,18 @@
     document.querySelectorAll("[data-back]").forEach((button) => button.addEventListener("click", () => go(index - 1)));
     document.querySelectorAll('input[name="auth"]').forEach((input) => input.addEventListener("change", syncAuth));
     document.querySelectorAll('input[name="preset"]').forEach((input) => input.addEventListener("change", syncRoleMap));
-    document.querySelectorAll('input[name="us-only"]').forEach((input) => input.addEventListener("change", syncRoleMap));
+    document.querySelectorAll('input[name="us-only"]').forEach((input) => input.addEventListener("change", () => {
+      usOnlyChosenByAdmin = true;
+      syncRoleMap();
+    }));
     document.querySelectorAll('input[name="alerts"]').forEach((input) => input.addEventListener("change", syncAlerts));
     document.querySelectorAll('input[name="engine"]').forEach((input) => input.addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; })));
     $("users").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
-    $("model").addEventListener("change", paintModelTradeoff);
+    $("model").addEventListener("change", () => {
+      modelChosenByAdmin = true;
+      paintModelTradeoff();
+      syncRoleMap();
+    });
     $("vision").addEventListener("change", () => refreshModels().catch((error) => { $("model-note").textContent = error.message; }));
     $("ldap-port").value = "636";
 

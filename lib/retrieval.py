@@ -169,12 +169,20 @@ def enroll_totp(secrets_dir: Path, email: str) -> str:
         pass
     safe = email.strip().lower().replace("/", "_")
     path = folder / safe
-    path.write_text(secret + "\n")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    from lib.env_scope import _write_private
+
+    _write_private(path, secret + "\n")
     return secret
+
+
+def remove_totp(secrets_dir: Path, email: str) -> None:
+    """Delete a per-user authenticator secret. A missing file is fine."""
+    safe = email.strip().lower().replace("/", "_")
+    path = secrets_dir / "totp" / safe
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
 
 
 def totp_secret(secrets_dir: Path, email: str, admin_email: str = "") -> str:

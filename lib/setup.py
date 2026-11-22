@@ -100,27 +100,14 @@ def normalize(raw: dict) -> dict:
         if engine not in {"ollama", "vllm", "both"}:
             raise ValueError("engine must be ollama, vllm, or both")
         answers["engine"] = engine
-    from lib.models import ROLE_PRESETS, default_role_map, parse_flag, role_preset
+    from lib.models import ROLE_PRESETS, apply_preset_roles
 
     # A preset fills in gaps. An explicit US-only switch and a supplied role
     # map stay. Finance does not replace a model the admin already chose.
-    explicit = parse_flag(answers.get("us_only")) if "us_only" in answers else False
-    preset_name = str(answers.get("preset") or "")
-    if preset_name in ROLE_PRESETS:
-        chosen = role_preset(preset_name)
-        us_only = chosen["us_only"] or explicit
-        base = default_role_map(us_only=True) if us_only else dict(chosen["roles"])
-        given = {key: value for key, value in (answers.get("role_map") or {}).items() if value}
-        answers["role_map"] = {**base, **given}
-        answers["us_only"] = us_only
-        if answers.get("model") and "main" not in given:
-            answers["role_map"]["main"] = answers["model"]
-        elif not answers.get("model"):
-            answers["model"] = answers["role_map"]["main"]
-    elif "us_only" in answers:
-        answers["us_only"] = explicit
+    answers.update(apply_preset_roles(answers))
     from lib.network import mode_for_preset
 
+    preset_name = str(answers.get("preset") or "")
     if answers.get("network_mode"):
         answers["network_mode"] = mode_for_preset(str(answers.get("network_mode")))
     else:
@@ -538,6 +525,95 @@ def write_model_proxy_file(state: Path, use_proxy: bool) -> None:
     path.chmod(0o644)
 
 
+def ensure_egress_network(log=log_print, runner=None) -> None:
+    """Create localdesk_egress when compose is about to use it.
+
+    scripts/egress.sh creates the same bridge so the proxy can bind the
+    gateway before containers start. Compose marks the network external and
+    does not create it. An end-to-end install and an update do not always run
+    that script first, so this call makes the same network. A network that
+    already has the pinned subnet is left alone. A busy network on another
+    subnet is left alone. A failed create stops the start.
+    """
+    from lib.network import CONTAINER_SUBNET
+
+    name = "localdesk_egress"
+    gateway = "172.30.80.1"
+
+    def run(argv: list[str]):
+        if runner is not None:
+            return runner(argv)
+        if shutil.which("docker") is None:
+            return None
+        return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+    def say(message: str) -> None:
+        if log is not None:
+            log(message)
+
+    def create() -> None:
+        created = run(
+            [
+                "docker",
+                "network",
+                "create",
+                "--driver",
+                "bridge",
+                "--subnet",
+                CONTAINER_SUBNET,
+                "--gateway",
+                gateway,
+                name,
+            ]
+        )
+        if _command_ok(created):
+            say(f"Created {name} on {CONTAINER_SUBNET}.")
+            return
+        detail = ""
+        if created is not None and not isinstance(created, str):
+            detail = str(getattr(created, "stderr", "") or getattr(created, "stdout", "") or "").strip()
+        raise RuntimeError(
+            f"Could not create {name} on {CONTAINER_SUBNET}. "
+            "Compose uses this network and does not create it. " + detail
+        )
+
+    try:
+        inspected = run(["docker", "network", "inspect", name])
+    except OSError as exc:
+        say(f"Could not inspect {name}: {exc}")
+        return
+    if inspected is None:
+        return
+    if not _command_ok(inspected):
+        create()
+        return
+    text = inspected if isinstance(inspected, str) else str(getattr(inspected, "stdout", "") or "")
+    try:
+        payload = json.loads(text or "[]")
+    except json.JSONDecodeError:
+        say(f"Could not read {name}. It was left in place.")
+        return
+    row = payload[0] if isinstance(payload, list) and payload else payload if isinstance(payload, dict) else {}
+    configs = ((row or {}).get("IPAM") or {}).get("Config") or []
+    subnet = str(configs[0].get("Subnet") or "") if configs and isinstance(configs[0], dict) else ""
+    if subnet == CONTAINER_SUBNET:
+        return
+    containers = (row or {}).get("Containers") or {}
+    if isinstance(containers, dict) and containers:
+        say(f"{name} is on {subnet or 'an unknown subnet'} and has containers attached, so it was left in place.")
+        return
+    try:
+        removed = run(["docker", "network", "rm", name])
+    except OSError as exc:
+        raise RuntimeError(f"Could not remove {name} before recreating it on {CONTAINER_SUBNET}: {exc}") from exc
+    if not _command_ok(removed):
+        raise RuntimeError(
+            f"Could not remove {name}. It is still on {subnet or 'an unknown subnet'}. "
+            "Compose was not started."
+        )
+    create()
+
+
 def _compose(
     env: dict,
     log,
@@ -572,6 +648,11 @@ def _compose(
     for name in profiles:
         command.extend(["--profile", name])
     command.extend(args)
+    if args and args[0] == "up":
+        from lib.compose_mounts import assert_readonly_binds
+
+        assert_readonly_binds()
+        ensure_egress_network(log)
     extra = {"return_output": True} if return_output else {}
     return _run(command, log, cwd=ROOT / "compose", check=check, input_text=input_text, **extra)
 
@@ -1649,6 +1730,71 @@ def _compose_project_rows(text: str) -> list:
     return list(parsed)
 
 
+OLLAMA_NET_SUBNET = "172.30.81.0/24"
+
+
+def compose_project_name() -> str:
+    """The compose project. Existing volumes stay on this name."""
+    for line in COMPOSE.read_text().splitlines():
+        if line.startswith("name:"):
+            return line.split(":", 1)[1].strip()
+    return "localdesk"
+
+
+def refresh_ollama_network(log=log_print, runner=None) -> bool:
+    """Drop ollama_net when an older install created it on another subnet.
+
+    Call this after the stack is stopped. Compose recreates the network on the
+    next start. A missing network and the pinned subnet are left alone. No
+    other network is removed. A failed removal stops the update before the
+    stack is started again.
+    """
+    name = f"{compose_project_name()}_ollama_net"
+
+    def run(argv):
+        if runner is not None:
+            return runner(argv)
+        return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+    try:
+        inspected = run(["docker", "network", "inspect", name])
+    except OSError as exc:
+        log(f"Could not inspect {name}: {exc}")
+        return False
+    if not _command_ok(inspected):
+        return False
+    text = inspected if isinstance(inspected, str) else str(getattr(inspected, "stdout", "") or "")
+    try:
+        payload = json.loads(text or "[]")
+    except json.JSONDecodeError:
+        log(f"Could not read {name}. It was left in place.")
+        return False
+    if isinstance(payload, list) and payload:
+        row = payload[0]
+    elif isinstance(payload, dict):
+        row = payload
+    else:
+        row = {}
+    configs = ((row or {}).get("IPAM") or {}).get("Config") or []
+    subnet = ""
+    if configs and isinstance(configs[0], dict):
+        subnet = str(configs[0].get("Subnet") or "")
+    if subnet == OLLAMA_NET_SUBNET:
+        return False
+    try:
+        removed = run(["docker", "network", "rm", name])
+    except OSError as exc:
+        log(f"Could not remove {name}: {exc}")
+        return False
+    if _command_ok(removed):
+        log(f"Removed {name} so it can be recreated on {OLLAMA_NET_SUBNET}.")
+        return True
+    raise SystemExit(
+        f"Could not remove {name}. It is still on {subnet or 'an unknown subnet'}. "
+        "The update stopped before starting the stack."
+    )
+
+
 def _command_ok(result) -> bool:
     """A string or a zero exit is success. A failed compose down is not."""
     if result is None or isinstance(result, str):
@@ -2072,6 +2218,7 @@ def _verify_ollama_model(env: dict, log, model: str, *, remove_on_failure: bool 
             message = message.replace("The download was removed.", "The existing copy was kept.")
             message = message.replace("was removed because", "was kept because")
             message = message.replace("The file was refused.", "The existing copy was kept.")
+            message = f"{message} The copy already in use was left on disk, and this role was not changed."
         raise type(error)(message) from (cause if cause is not None else error)
 
     item = find_candidate(model)

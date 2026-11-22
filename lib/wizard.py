@@ -26,6 +26,36 @@ STATE_DIR = Path(env_get("WINGMAN_STATE_DIR", "/etc/wingman"))
 WAITING_NOTE = "The setup wizard is still waiting on port 8790."
 
 
+def _role_preview(data: dict) -> list:
+    from lib.models import detect_hardware, role_preview
+
+    engine = data.get("engine") or None
+    if engine == "":
+        engine = None
+    answers = {
+        "preset": str(data.get("preset") or ""),
+        "us_only": bool(data.get("us_only")),
+        "engine": engine,
+        "concurrent_users": int(data.get("concurrent_users") or data.get("users") or 4),
+        "vision": bool(data.get("vision")),
+        "model": str(data.get("model") or ""),
+    }
+    return role_preview(detect_hardware(), answers)
+
+
+def _install_model(users: int, vision: bool, engine: str | None) -> str:
+    try:
+        rows = _role_preview(
+            {"concurrent_users": users, "vision": vision, "engine": engine or "", "us_only": False}
+        )
+    except (ValueError, OSError):
+        return ""
+    for row in rows:
+        if row.get("role") == "main":
+            return str(row.get("model") or "")
+    return ""
+
+
 def setup_failure_message(text: str) -> str:
     """A failed install leaves the listener up. Say that, instead of looking stuck."""
     body = (text or "Install did not finish.").rstrip()
@@ -245,10 +275,12 @@ class Handler(BaseHTTPRequestHandler):
             engine = data.get("engine") or None
             if engine == "":
                 engine = None
-            self._json(
-                200,
-                setup.hardware(users=users, vision=bool(data.get("vision")), engine=engine),
-            )
+            info = setup.hardware(users=users, vision=bool(data.get("vision")), engine=engine)
+            info["install_model"] = _install_model(users, bool(data.get("vision")), engine)
+            self._json(200, info)
+            return
+        if path == "/api/role-preview":
+            self._json(200, {"roles": _role_preview(data)})
             return
         if path == "/api/install":
             self._start_install(data)

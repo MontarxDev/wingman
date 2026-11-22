@@ -207,7 +207,7 @@ class InstallWindowProxyTests(unittest.TestCase):
                         "lib.cli._compose", side_effect=lambda *args: pulled.append(args)
                     ):
                         cmd_update(argparse.Namespace(yes=True, check=False))
-                    self.assertEqual(pulled, [("pull",), ("up", "-d")])
+                    self.assertEqual(pulled, [("pull",), ("stop",), ("up", "-d")])
                 self.assertEqual(_verdict(port, "registry.ollama.ai", err_path), "allowed")
                 self.assertEqual(
                     _verdict(port, "dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com", err_path),

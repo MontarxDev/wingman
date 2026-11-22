@@ -162,7 +162,14 @@ class DigestTests(unittest.TestCase):
         verify_pull(item, "ollama", {"ollama-model": pin})
         with self.assertRaises(DigestError):
             verify_pull(item, "ollama", {"ollama-model": "ab" * 32})
-        manifest = {"layers": [{"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + pin}]}
+        pins = dict(item.files)
+        manifest = {
+            "layers": [
+                {"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + pins["ollama-model"]},
+                {"mediaType": "application/vnd.ollama.image.template", "digest": "sha256:" + pins["ollama-template"]},
+                {"mediaType": "application/vnd.ollama.image.system", "digest": "sha256:" + pins["ollama-system"]},
+            ]
+        }
         verify_ollama_manifest(item, manifest, pin)
         with self.assertRaises(DigestError):
             verify_ollama_manifest(item, manifest, "0" * 64)
@@ -532,7 +539,7 @@ class ReviewFixTests(unittest.TestCase):
         page = (ROOT / "share" / "wizard" / "index.html").read_text()
         self.assertIn('name="us-only"', page)
         self.assertIn("role-map", page)
-        self.assertIn("llama3.1:8b", page)
+        self.assertIn("/api/role-preview", page)
 
     def test_proxy_blocks_pull_and_copy(self):
         import importlib.util
@@ -714,7 +721,13 @@ class ReviewFixTests(unittest.TestCase):
         cards = Hardware(128, 16, 400, (Gpu("a", 24, 8.9), Gpu("b", 24, 8.9)))
         plan = plan_install(
             cards,
-            {"engine": "vllm", "concurrent_users": 1, "model": "llama3.1:70b", "hybrid_search": False},
+            {
+                "engine": "vllm",
+                "concurrent_users": 1,
+                "model": "llama3.1:70b",
+                "hybrid_search": False,
+                "role_map": {"main": "llama3.1:70b"},
+            },
             catalog=(wide_model,),
         )
         self.assertEqual(plan["tensor_parallel"], 2)
@@ -726,7 +739,13 @@ class ReviewFixTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan_install(
                 one,
-                {"engine": "vllm", "concurrent_users": 1, "model": "llama3.1:70b", "hybrid_search": False},
+                {
+                    "engine": "vllm",
+                    "concurrent_users": 1,
+                    "model": "llama3.1:70b",
+                    "hybrid_search": False,
+                    "role_map": {"main": "llama3.1:70b"},
+                },
                 catalog=(wide_model,),
             )
 
@@ -827,7 +846,7 @@ class ReviewFixTests(unittest.TestCase):
             text = proxy.read_text()
             self.assertIn("WINGMAN_ALIAS_MAIN=wingman-main", text)
             self.assertIn("WINGMAN_ROLE_MAIN=llama3.1:8b", text)
-            self.assertEqual(calls, [("pull",), ("up", "-d")])
+            self.assertEqual(calls, [("pull",), ("stop",), ("up", "-d")])
 
             root = Path(tmp) / "root"
             etc = root / "etc" / "wingman"
@@ -962,7 +981,10 @@ class ReviewFixTests(unittest.TestCase):
             "empty_reason": "",
         }
         with patch("lib.models.rank", return_value=fake):
-            plan = plan_install(hardware, {"engine": "ollama", "concurrent_users": 1, "hybrid_search": False})
+            plan = plan_install(
+                hardware,
+                {"engine": "ollama", "concurrent_users": 1, "hybrid_search": False, "role_map": {"fast": "qwen2.5:1.5b"}},
+            )
         self.assertEqual(plan["tensor_parallel"], 2)
         self.assertGreater(plan["memory_budget"]["used_gb"], 15)
         self.assertLess(plan["memory_budget"]["used_gb"], 25)

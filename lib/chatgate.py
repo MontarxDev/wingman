@@ -11,6 +11,7 @@ from lib.compat import env_get
 
 import json
 import os
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
@@ -38,15 +39,16 @@ from lib.skills import SkillError, create as create_skill
 from lib.skills import list_visible, submit as submit_skill, update as update_skill, use as use_skill, write_notice
 from lib.skillspector import audit_fields
 from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
-from lib.security.lockout import internal_client, locked, note_failure, note_success
+from lib.security.lockout import locked, note_failure, note_success
 from lib.security.gate_secret import load_secret, stamp
 from lib.security.ratelimit import RateWindow
 from lib.sessions import SessionBook, SessionError, client_ip, device_label
 
 DENIED_KNOWLEDGE = "You are not allowed to open this knowledge base."
 DENIED_FILE = "You are not allowed to open this file."
-NEED_CODE = "That sign-in was not accepted."
-BAD_CODE = "That sign-in was not accepted."
+NEED_CODE = "That sign-in was not accepted. An authenticator code is required."
+BAD_CODE = "That sign-in was not accepted. The authenticator code was rejected."
+PASSWORD_REJECTED = "That sign-in was not accepted. The email or password was rejected."
 NEED_MFA = "Microsoft sign-in needs multi-factor authentication."
 NEED_SESSION = "Sign-in needs a second factor."
 PAUSED = "The directory could not be reached. Chat is paused until it answers. You stay signed in."
@@ -54,6 +56,11 @@ DIRECTORY_END = "The directory rejected this account. Sign in again if it is sti
 DISABLED_ACCOUNT = "An administrator has disabled this account. Sign-in stays off until they enable it."
 REVOKED_SESSION = "An administrator signed this session out."
 IDLE_SESSION = "This session was idle too long. Sign in again."
+
+
+def _model_catalog_path(target: str) -> bool:
+    bare = target.split("?", 1)[0].rstrip("/")
+    return bare in {"/api/models", "/api/v1/models"}
 
 
 def counts_as_activity(method: str, target: str) -> bool:
@@ -170,17 +177,56 @@ def _websocket_path(path: str) -> bool:
     return decoded.startswith("/ws/socket.io")
 
 
+def _totp_mark_step(mark: str) -> int | None:
+    _email, sep, raw = mark.rpartition(":")
+    if not sep:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
 def _lock_key(email: str, client: str) -> str:
     return f"{email.strip().lower()}|{client.strip() or 'unknown'}"
 
 
-def _setup_retry(headers: dict, client: str) -> bool:
-    if not internal_client(client):
-        return False
-    for key, value in headers.items():
-        if str(key).lower() == "x-wingman-setup" and str(value).strip() == "1":
-            return True
-    return False
+def _gate_file_env() -> dict | None:
+    """Role lines for the chat gate. None when the file cannot be read."""
+    path = os.environ.get("WINGMAN_GATE_ENV", "/run/wingman/chat-gate.env")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        found = {}
+        for line in text.splitlines():
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            found[key.strip()] = value.strip().strip('"').strip("'")
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return found
+
+
+def _gate_role_env() -> dict:
+    """Role and alias keys come from the env file when it can be read.
+
+    A cleared role is absent from that file. It must not come back from the
+    environment this process was started with. A missing file still uses that
+    environment.
+    """
+    file_env = _gate_file_env()
+    if file_env is None:
+        return dict(os.environ)
+    merged = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("WINGMAN_ROLE_") and not key.startswith("WINGMAN_ALIAS_")
+    }
+    for key, value in file_env.items():
+        if key.startswith("WINGMAN_ROLE_") or key.startswith("WINGMAN_ALIAS_"):
+            merged[key] = value
+    return merged
 
 
 class _LiveStream:
@@ -295,6 +341,8 @@ class Gate:
         self.upstream_attempts = 0
         self.signin_rates = RateWindow(limit=10, window_seconds=900)
         self._used_totp: set[str] = set()
+        self._totp_lock = threading.Lock()
+        self._chat_roles: dict[str, tuple[str, float]] = {}
         self.book = SessionBook(self.sessions_path)
         self.sessions: dict[str, str] = {}
 
@@ -557,6 +605,8 @@ class Gate:
         self._end_model_turn(ticket)
         if status >= 400 or not raw:
             return status, response_headers, raw
+        if method == "GET" and _model_catalog_path(target):
+            return status, response_headers, self._filter_model_list(raw, email, headers)
         if not self._content_path(target):
             return status, response_headers, raw
         try:
@@ -567,6 +617,41 @@ class Gate:
         cleaned = annotate_citations(cleaned, self._catalog())
         encoded = json.dumps(cleaned).encode()
         return self._with_dlp(email, status, [("Content-Type", "application/json")], encoded)
+
+    def _chat_admin(self, email: str, headers: dict) -> bool:
+        if self._break_glass(email):
+            return True
+        now = float(self.clock().timestamp())
+        cached = self._chat_roles.get(email)
+        if cached is not None:
+            role, seen = cached
+            if role and now - seen < 300:
+                return role == "admin"
+        status, _headers, raw = self._proxy("GET", "/api/v1/auths/", headers, b"")
+        role = ""
+        if status == 200 and raw:
+            try:
+                payload = json.loads(raw.decode() or "{}")
+            except json.JSONDecodeError:
+                payload = {}
+            if isinstance(payload, dict):
+                role = str(payload.get("role") or "").strip()
+        if role:
+            self._chat_roles[email] = (role, now)
+        else:
+            self._chat_roles.pop(email, None)
+        return role == "admin"
+
+    def _filter_model_list(self, raw: bytes, email: str, headers: dict) -> bytes:
+        from lib.models import filter_picker, published_chat_aliases
+
+        try:
+            payload = json.loads(raw.decode() or "{}")
+        except json.JSONDecodeError:
+            return raw
+        published = published_chat_aliases(_gate_role_env())
+        filtered = filter_picker(payload, admin=self._chat_admin(email, headers), published=published)
+        return json.dumps(filtered).encode()
 
     def _content_path(self, target: str) -> bool:
         return (
@@ -795,17 +880,13 @@ class Gate:
             return self._json(400, {"detail": "Sign-in needs an email and a password."})
         email = str(payload.get("email") or "").strip()
         code = str(payload.get("totp") or "").strip()
-        # The installer signs in from this host, often several times while a step
-        # is retried. Those attempts must not lock the break-glass admin.
         # A lock on the email alone lets anyone who can guess the address
         # freeze that person out. Count this address together with the email.
-        # The installer sends X-Wingman-Setup from localhost and is not counted.
-        setup_retry = _setup_retry(headers, client)
         lock = _lock_key(email, client)
-        if client and not setup_retry and not self.signin_rates.allow(client, self.clock()):
+        if client and not self.signin_rates.allow(client, self.clock()):
             self._note("refused sign-in: too many attempts from this address")
             return self._json(429, {"detail": "Too many sign-in attempts from this address. Wait and try again."})
-        if email and not setup_retry and locked(self.lockouts, lock, self.clock()):
+        if email and locked(self.lockouts, lock, self.clock()):
             self._note("refused sign-in: account locked")
             return self._json(429, {"detail": LOCKED_ACCOUNT})
         if email and self._locked_down() and not self._break_glass(email):
@@ -813,10 +894,10 @@ class Gate:
             return self._json(403, {"detail": LOCKDOWN})
         if not email or not code:
             self._note("refused sign-in: authenticator code missing")
-            return self._json(401, {"detail": BAD_CODE})
+            return self._json(401, {"detail": NEED_CODE})
         secret = totp_secret(self.secrets_dir, email, self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", ""))
         if not secret or not self._code_ok(secret, email, code):
-            if email and not setup_retry:
+            if email:
                 note_failure(self.lockouts, lock, self.clock())
             self._note("refused sign-in: authenticator code rejected")
             return self._json(401, {"detail": BAD_CODE})
@@ -826,10 +907,17 @@ class Gate:
         forward = {key: value for key, value in payload.items() if key != "totp"}
         status, _headers, raw = self._proxy("POST", "/api/v1/auths/signin", {}, json.dumps(forward).encode())
         if status != 200:
-            if not setup_retry:
-                note_failure(self.lockouts, lock, self.clock())
+            note_failure(self.lockouts, lock, self.clock())
             self._note("refused sign-in: directory rejected the password")
-            return self._json(401, {"detail": BAD_CODE})
+            detail = PASSWORD_REJECTED
+            try:
+                upstream = json.loads(raw.decode() or "{}")
+                reason = str(upstream.get("detail") or "") if isinstance(upstream, dict) else ""
+            except json.JSONDecodeError:
+                reason = ""
+            if reason:
+                detail = f"{PASSWORD_REJECTED} {reason}"
+            return self._json(401, {"detail": detail})
         try:
             parsed = json.loads(raw.decode() or "{}")
         except json.JSONDecodeError:
@@ -862,18 +950,20 @@ class Gate:
         import hmac
 
         moment = int(self.clock().timestamp())
-        for offset in (0, -30, 30):
-            if not hmac.compare_digest(code, totp_code(secret, moment + offset)):
-                continue
-            step = (moment + offset) // 30
-            mark = f"{email.strip().lower()}:{step}"
-            if mark in self._used_totp:
-                return False
-            self._used_totp.add(mark)
-            if len(self._used_totp) > 256:
-                self._used_totp = set(list(self._used_totp)[-128:])
-            return True
-        return False
+        current = moment // 30
+        with self._totp_lock:
+            for offset in (0, -30, 30):
+                if not hmac.compare_digest(code, totp_code(secret, moment + offset)):
+                    continue
+                step = (moment + offset) // 30
+                mark = f"{email.strip().lower()}:{step}"
+                if mark in self._used_totp:
+                    return False
+                self._used_totp.add(mark)
+                window = {current - 1, current, current + 1}
+                self._used_totp = {item for item in self._used_totp if _totp_mark_step(item) in window}
+                return True
+            return False
 
     def _cookie_flags(self, headers: dict) -> str:
         proto = self._header(headers, "x-forwarded-proto").split(",")[0].strip().lower()

@@ -41,6 +41,7 @@ WINGMAN_FORBID_WHEEL_FETCH=1
 EOF
 chmod 600 /etc/wingman/setup.env
 
+bash "${ROOT}/scripts/preflight_compose_mounts.sh"
 if ! bash "${ROOT}/scripts/preflight_skillspector_wheelhouse.sh"; then
   echo "Staging the locked SkillSpector wheelhouse before the package build."
   if ! python3 -m pip --version >/dev/null 2>&1; then
