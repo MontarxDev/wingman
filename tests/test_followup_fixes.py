@@ -213,8 +213,9 @@ class HuggingFacePinTests(unittest.TestCase):
         self.assertNotIn("hash check", str(missing.exception).lower())
 
     def test_the_hugging_face_fetch_runs_as_uid_997(self):
-        from lib.models import download_hf_snapshot, find_candidate
+        from lib.models import HF_LIB, download_hf_snapshot, find_candidate
         from lib.network import DOWNLOAD_USER, render_rules
+        self.assertEqual(HF_LIB, Path("/usr/lib/wingman/hf-lib"))
 
         item = find_candidate("ibm-granite/granite-embedding-reranker-english-r2")
         root = Path(tempfile.mkdtemp())
@@ -249,7 +250,7 @@ class HuggingFacePinTests(unittest.TestCase):
 
         with patch("lib.models.subprocess.run", capture), patch("pwd.getpwnam", return_value=Account()), patch(
             "os.chown", record_chown
-        ), patch("lib.models.ensure_hf_library", return_value="/opt/wingman/hf-lib"):
+        ), patch("lib.models.ensure_hf_library", return_value=str(HF_LIB)):
             download_hf_snapshot(item, dest, item.revision)
         self.assertEqual(seen["user"], 997)
         self.assertEqual(seen["group"], 997)
@@ -259,7 +260,7 @@ class HuggingFacePinTests(unittest.TestCase):
         self.assertEqual(env.get("HF_HUB_ETAG_TIMEOUT"), "30")
         self.assertEqual(env.get("HF_HUB_DOWNLOAD_TIMEOUT"), "30")
         self.assertEqual(env.get("HF_HUB_DISABLE_XET"), "1")
-        self.assertEqual(env.get("PYTHONPATH"), "/opt/wingman/hf-lib")
+        self.assertEqual(env.get("PYTHONPATH"), "/usr/lib/wingman/hf-lib")
         home = Path(env.get("HF_HOME") or "")
         self.assertTrue(env.get("HF_HOME"))
         self.assertNotEqual(home, dest)
@@ -460,6 +461,199 @@ class HuggingFacePinTests(unittest.TestCase):
         self.assertIn("can't reach the model hub", str(caught.exception))
         self.assertIn("online window", str(caught.exception))
         self.assertNotIn("file hash check failed", str(caught.exception))
+
+
+class HubLibraryTests(unittest.TestCase):
+    def test_the_hub_library_is_other_traversable_and_not_writable(self):
+        from lib.models import HF_LIB, ensure_hf_library
+
+        self.assertEqual(HF_LIB, Path("/usr/lib/wingman/hf-lib"))
+        postinst = (ROOT / "packaging" / "postinst").read_text()
+        self.assertIn("/usr/lib/wingman/hf-lib", postinst)
+        self.assertNotIn('Path("/opt/wingman/hf-lib")', postinst)
+        postrm = (ROOT / "packaging" / "postrm").read_text()
+        self.assertIn("/usr/lib/wingman", postrm)
+        parent = Path("/usr/lib")
+        while True:
+            self.assertTrue(parent.stat().st_mode & stat.S_IXOTH, str(parent))
+            if parent == Path("/"):
+                break
+            parent = parent.parent
+        dest = Path(tempfile.mkdtemp()) / "hf-lib"
+        self.addCleanup(shutil.rmtree, dest.parent, True)
+        self.assertTrue(ensure_hf_library(dest))
+        sample = next(dest.rglob("*.py"))
+        os.chmod(sample, 0o666)
+        os.chmod(dest, 0o700)
+        self.assertTrue(ensure_hf_library(dest))
+        os.chmod(dest.parent, 0o755)
+        cursor = dest
+        while True:
+            self.assertTrue(cursor.stat().st_mode & stat.S_IXOTH, str(cursor))
+            if cursor == cursor.parent:
+                break
+            cursor = cursor.parent
+        for item in [dest, *dest.rglob("*")]:
+            if item.is_symlink():
+                continue
+            mode = stat.S_IMODE(item.stat().st_mode)
+            self.assertEqual(mode & 0o022, 0, str(item))
+            if item.is_dir():
+                self.assertEqual(mode, 0o755, str(item))
+            else:
+                self.assertEqual(mode, 0o644, str(item))
+
+    def test_an_unreadable_library_is_not_called_missing(self):
+        import ast
+        import subprocess
+        import sys
+
+        source = (ROOT / "lib" / "models.py").read_text()
+        tree = ast.parse(source)
+        script = ""
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "download_hf_snapshot":
+                for child in ast.walk(node):
+                    if isinstance(child, ast.Assign):
+                        for target in child.targets:
+                            if isinstance(target, ast.Name) and target.id == "script" and isinstance(child.value, ast.Constant):
+                                script = child.value.value
+        self.assertIn("huggingface_hub", script)
+        blocked = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, blocked, True)
+        library = blocked / "hf-lib"
+        package = library / "huggingface_hub"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("")
+        os.chmod(library, 0o000)
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-P", "-c", script, "openai/whisper-base", "", str(blocked / "out"), "config.json"],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={
+                    "PATH": os.environ.get("PATH", ""),
+                    "PYTHONPATH": str(library),
+                    "PYTHONNOUSERSITE": "1",
+                    "HF_HUB_DISABLE_XET": "1",
+                },
+            )
+        finally:
+            os.chmod(library, 0o755)
+        detail = completed.stderr + completed.stdout
+        self.assertIn("can't read the Hugging Face library", detail)
+        self.assertIn(str(library), detail)
+        self.assertNotIn("not installed for this server", detail)
+
+        missing = blocked / "absent"
+        completed = subprocess.run(
+            [sys.executable, "-P", "-c", script, "openai/whisper-base", "", str(blocked / "out"), "config.json"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={
+                "PATH": os.environ.get("PATH", ""),
+                "PYTHONPATH": str(missing),
+                "PYTHONNOUSERSITE": "1",
+                "HF_HUB_DISABLE_XET": "1",
+            },
+        )
+        detail = completed.stderr + completed.stdout
+        self.assertIn("not installed for this server", detail)
+        self.assertNotIn("can't read the Hugging Face library", detail)
+
+
+class SnapshotCheckTests(unittest.TestCase):
+    def _state(self, root: Path, mode: str) -> None:
+        _installed(root, mode)
+        env = root / "env"
+        env.write_text(env.read_text() + "WINGMAN_US_ONLY=0\nWINGMAN_OLLAMA_PULL=1\nWINGMAN_ENGINE=ollama\n")
+
+    def test_an_empty_snapshot_fails_the_digest_check_while_downloads_are_open(self):
+        from lib import cli
+        from lib.network import download_refusal
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        self._state(root, "online")
+        self.assertEqual(download_refusal(root), "")
+        empty = root / "empty-snapshot"
+        empty.mkdir()
+        original = cli.setup.STATE
+        cli.setup.STATE = root
+        try:
+            with patch("os.geteuid", return_value=0), patch("os.lchown", lambda *_args, **_kwargs: None):
+                with self.assertRaises(SystemExit) as caught:
+                    cli.cmd_models_install(
+                        type("A", (), {"name": "openai/whisper-base", "engine": "ollama", "snapshot": str(empty)})()
+                    )
+        finally:
+            cli.setup.STATE = original
+        message = str(caught.exception)
+        self.assertIn("file hash check failed", message)
+        self.assertIn("missing", message)
+        self.assertNotIn("air-gapped", message)
+        self.assertNotIn("online window", message)
+        self.assertTrue(empty.is_dir())
+
+        closed = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, closed, True)
+        self._state(closed, "airgap")
+        self.assertIn("air-gapped", download_refusal(closed))
+        blank = closed / "blank"
+        blank.mkdir()
+        cli.setup.STATE = closed
+        try:
+            with patch("os.geteuid", return_value=0), patch("os.lchown", lambda *_args, **_kwargs: None):
+                with self.assertRaises(SystemExit) as closed_exit:
+                    cli.cmd_models_install(
+                        type("A", (), {"name": "openai/whisper-base", "engine": "ollama", "snapshot": str(blank)})()
+                    )
+        finally:
+            cli.setup.STATE = original
+        closed_message = str(closed_exit.exception)
+        self.assertIn("file hash check failed", closed_message)
+        self.assertNotIn("air-gapped", closed_message)
+
+    def test_a_pinned_snapshot_is_accepted(self):
+        import hashlib
+        from dataclasses import replace
+
+        from lib import cli
+        from lib.models import find_candidate, pins_for
+        from lib.network import download_refusal
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        self._state(root, "online")
+        self.assertEqual(download_refusal(root), "")
+        item = find_candidate("openai/whisper-base")
+        folder = root / "snapshot"
+        folder.mkdir()
+        body = b"pinned-weight\n"
+        digest = hashlib.sha256(body).hexdigest()
+        files = []
+        for name, old in item.files:
+            if str(name).startswith("ollama-"):
+                files.append((name, old))
+                continue
+            (folder / name).write_bytes(body)
+            files.append((name, digest))
+        shaped = replace(item, files=tuple(files))
+        self.assertTrue(pins_for(shaped, "vllm"))
+        original = cli.setup.STATE
+        cli.setup.STATE = root
+        try:
+            with patch("os.geteuid", return_value=0), patch("os.lchown", lambda *_args, **_kwargs: None), patch(
+                "lib.models.find_candidate", return_value=shaped
+            ):
+                cli.cmd_models_install(
+                    type("A", (), {"name": "openai/whisper-base", "engine": "ollama", "snapshot": str(folder)})()
+                )
+        finally:
+            cli.setup.STATE = original
+        self.assertTrue((folder / "config.json").is_file())
 
 
 class ProxyAndCatalogTests(unittest.TestCase):

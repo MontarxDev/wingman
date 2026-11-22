@@ -1046,7 +1046,9 @@ def cmd_models_set(args) -> None:
 
 def cmd_models_install(args) -> None:
     _require_root("models install")
-    _refuse_model_download()
+    snapshot = str(getattr(args, "snapshot", "") or "")
+    if not snapshot:
+        _refuse_model_download()
     env_path = setup.STATE / "env"
     if not env_path.exists():
         raise SystemExit(
@@ -1060,20 +1062,30 @@ def cmd_models_install(args) -> None:
         raise SystemExit(f"{args.name} is not in the Wingman catalog.")
     env = parse_env(env_path.read_text())
     _refuse_origin(args.name, env)
+    if snapshot:
+        dest = Path(snapshot)
+        if not dest.is_dir():
+            raise SystemExit(f"{dest} is not a directory of model files.")
+        from lib.models import _reclaim_root, verify_vllm_directory
+
+        try:
+            _reclaim_root(dest)
+            verify_vllm_directory(item, dest)
+        except DigestError as exc:
+            raise SystemExit(f"The file hash check failed: {exc}") from exc
+        print(f"Checked the file hashes in {dest}.")
+        return
     engine = getattr(args, "engine", None) or "ollama"
     try:
         plan = plan_model_fetch(args.name, engine, four_bit=True, preference="awq")
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    snapshot = getattr(args, "snapshot", "") or ""
     if engine == "vllm" or not item.ollama_tag:
         from lib.models import HF_DIR
 
-        dest = Path(snapshot) if snapshot else HF_DIR() / args.name.replace("/", "--")
+        dest = HF_DIR() / args.name.replace("/", "--")
 
         def fetch(candidate, folder, revision):
-            if snapshot:
-                return
             download_hf_snapshot(candidate, folder, revision)
 
         try:

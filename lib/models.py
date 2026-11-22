@@ -1356,17 +1356,36 @@ def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = N
     return revision
 
 
+# Outside /opt/wingman. That tree is mode 0750, and the download account has
+# no supplementary groups, so it cannot traverse it. This directory is
+# root:root, mode 0755, and the files are mode 0644.
+HF_LIB = Path("/usr/lib/wingman/hf-lib")
+
+
+def _publish_hf_modes(target: Path) -> None:
+    """Directories 0755 and files 0644, owned by root when this process is root."""
+    for item in [target, *list(target.rglob("*"))]:
+        info = item.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            continue
+        os.chmod(item, 0o755 if stat.S_ISDIR(info.st_mode) else 0o644)
+        if os.geteuid() == 0:
+            os.lchown(item, 0, 0)
+
+
 def ensure_hf_library(dest: Path | None = None) -> str:
     """Unpack the pinned Hugging Face wheels for the system Python the deb runs.
 
     /usr/bin/wingman execs system python3. That interpreter has no
     huggingface_hub, and the distro does not package it. The wheels under
     supply/hf-wheels are the pin. hf-xet is not included; downloads disable it.
+    The unpacked tree is world-traversable and not writable except by root,
+    so the download account can import it without joining group wingman.
     """
     import zipfile
 
     root = Path(__file__).resolve().parents[1]
-    target = Path(dest) if dest is not None else Path(os.environ.get("WINGMAN_HF_LIB", "/opt/wingman/hf-lib"))
+    target = Path(dest) if dest is not None else Path(os.environ.get("WINGMAN_HF_LIB") or HF_LIB)
     lock_path = root / "supply" / "hf-hub.lock.json"
     house = root / "supply" / "hf-wheels"
     marker = target / ".complete"
@@ -1375,6 +1394,10 @@ def ensure_hf_library(dest: Path | None = None) -> str:
     except OSError:
         return ""
     if marker.is_file() and marker.read_text() == expected and (target / "huggingface_hub" / "__init__.py").is_file():
+        try:
+            _publish_hf_modes(target)
+        except OSError:
+            return ""
         return str(target)
     try:
         target.mkdir(parents=True, exist_ok=True)
@@ -1382,6 +1405,7 @@ def ensure_hf_library(dest: Path | None = None) -> str:
             with zipfile.ZipFile(wheel) as archive:
                 archive.extractall(target)
         marker.write_text(expected)
+        _publish_hf_modes(target)
     except OSError:
         return ""
     if (target / "huggingface_hub" / "__init__.py").is_file():
@@ -1500,9 +1524,22 @@ def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
     # no timeout, so a blocked SYN would otherwise sit forever. Force 30s on
     # those calls. File reads still use HF_HUB_DOWNLOAD_TIMEOUT.
     script = (
-        "import sys\n"
-        "from huggingface_hub import HfApi, snapshot_download\n"
-        "import huggingface_hub.utils._pagination as _pages\n"
+        "import os, sys\n"
+        "lib = os.environ.get('PYTHONPATH', '')\n"
+        "try:\n"
+        "    from huggingface_hub import HfApi, snapshot_download\n"
+        "    import huggingface_hub.utils._pagination as _pages\n"
+        "except (ModuleNotFoundError, PermissionError):\n"
+        "    if lib:\n"
+        "        try:\n"
+        "            os.listdir(lib)\n"
+        "        except PermissionError:\n"
+        "            sys.stderr.write('the download account can\\'t read the Hugging Face library at %s\\n' % lib)\n"
+        "            raise SystemExit(1)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "    sys.stderr.write('A required component is missing. The Hugging Face download tool is not installed for this server.\\n')\n"
+        "    raise SystemExit(1)\n"
         "_orig_info = HfApi.repo_info\n"
         "def _info(self, *args, **kwargs):\n"
         "    if kwargs.get('timeout') is None:\n"
@@ -1530,6 +1567,7 @@ def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
     env["HF_HOME"] = str(home)
     env["HOME"] = str(home)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONNOUSERSITE"] = "1"
     if library:
         env["PYTHONPATH"] = library
     try:
@@ -1553,7 +1591,12 @@ def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
         shutil.rmtree(home, ignore_errors=True)
     if completed.returncode != 0:
         detail = f"{completed.stderr or ''}{completed.stdout or ''}"
-        if "No module named" in detail or "ModuleNotFoundError" in detail:
+        if "can't read the Hugging Face library" in detail:
+            shown = library or str(HF_LIB)
+            raise RuntimeError(
+                f"A required component is missing. The download account can't read the Hugging Face library at {shown}."
+            )
+        if "No module named" in detail or "ModuleNotFoundError" in detail or "not installed for this server" in detail:
             raise RuntimeError(
                 "A required component is missing. The Hugging Face download tool is not installed for this server."
             )
