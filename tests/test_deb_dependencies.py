@@ -25,6 +25,8 @@ BINARY_PACKAGES = {
     "ip6tables": "iptables",
     "ip6tables-restore": "iptables",
     "python3": "python3",
+    "pip": "python3-pip",
+    "pip3": "python3-pip",
     "curl": "curl",
     "gpg": "gnupg",
     "gpgv": "gnupg",
@@ -33,6 +35,7 @@ BINARY_PACKAGES = {
 # Tools the package runs that are not installed by this deb, and why.
 ALLOWLIST = {
     "bash": "Essential on Debian. The package does not depend on it by name.",
+    "apt-get": "apt is Essential. Setup uses it to install missing packages before it writes network state.",
     "git": "Used only while reading a checkout's commit. An installed server reads the packaged stamp.",
     "sudo": "Optional desktop helper so the wizard can open a browser as the signed-in user.",
     "umount": "util-linux is Essential. Share mounts are detached with it when a source is removed.",

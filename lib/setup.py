@@ -324,8 +324,20 @@ def _run(
 
 
 def prepare_host(answers: dict, log=log_print) -> None:
-    from lib.network import seed_installed_mode
+    from lib.network import UPDATES_WINDOW, NetworkError, enforced_airgap, ensure_setup_packages, seed_installed_mode
 
+    # Packages first. A failed apt must not leave network-mode.json behind.
+    try:
+        ensure_setup_packages(STATE)
+    except NetworkError as exc:
+        raise SystemExit(str(exc)) from None
+    offline = _previous_install(STATE) and enforced_airgap(STATE)
+    if offline:
+        from lib.network import supply_binaries_ready, supply_names_from_lock
+
+        names = supply_names_from_lock((ROOT / "supply" / "binaries.lock").read_text())
+        if not supply_binaries_ready(Path("/usr/local/bin"), names):
+            raise SystemExit(UPDATES_WINDOW)
     # Before any package download or unit. The boot service is for the next
     # boot, and a missing mode file must not become air-gap in the middle of setup.
     seed_installed_mode(STATE, str(answers.get("network_mode") or "airgap"))
@@ -340,6 +352,8 @@ def prepare_host(answers: dict, log=log_print) -> None:
     if answers.get("e2e"):
         env["WINGMAN_SKIP_SUPPLY"] = "1"
         env["WINGMAN_SKIP_EGRESS"] = "1"
+    if offline:
+        env["WINGMAN_OFFLINE_HOST"] = "1"
     env["WINGMAN_SETUP_PORT"] = str(setup_port())
     _run(["bash", str(ROOT / "scripts" / "host_setup.sh")], log, env=env)
 
@@ -876,6 +890,10 @@ def ensure_scanner_wheelhouse(base: Path, answers: dict, log, stage=None, update
     try:
         require_locked_wheelhouse(folder, lock)
     except WheelhouseError as missing:
+        if _airgap_reuses_images() and not answers.get("e2e") and not answers.get("skip_supply"):
+            from lib.network import UPDATES_WINDOW
+
+            raise RuntimeError(UPDATES_WINDOW) from missing
         if missing.closed or answers.get("e2e") or answers.get("skip_supply"):
             raise RuntimeError(wheelhouse_failure(missing, closed=missing.closed)) from missing
         log("The bundled SkillSpector wheelhouse is missing. Staging it needs python3-pip and the package index.")
@@ -897,7 +915,7 @@ def ensure_scanner_wheelhouse(base: Path, answers: dict, log, stage=None, update
     if update is not None:
         update()
         return
-    if answers.get("e2e") or answers.get("skip_supply"):
+    if answers.get("e2e") or answers.get("skip_supply") or _airgap_reuses_images():
         return
     from lib.wheel_update import INSTALL_BUDGET_SECONDS, refresh_signed_wheelhouse
 
@@ -910,6 +928,20 @@ def install_skillspector(answers: dict, log, run=None) -> bool:
         log("SkillSpector download skipped for this run.")
         return False
     script = ROOT / "scripts" / "install_skillspector.sh"
+    if run is None and _airgap_reuses_images():
+        from lib.network import UPDATES_WINDOW
+        from lib.skillspector import WheelhouseError, require_locked_wheelhouse
+
+        lock = json.loads((ROOT / "supply" / "skillspector.lock.json").read_text())
+        try:
+            require_locked_wheelhouse(ROOT / "supply" / "wheels", lock)
+        except WheelhouseError as exc:
+            raise RuntimeError(UPDATES_WINDOW) from exc
+        log("Air-gap is on. SkillSpector uses the wheelhouse already on this server.")
+        env = os.environ.copy()
+        env["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(ROOT / "supply" / "wheels")
+        _run(["bash", str(script)], log, env=env)
+        return True
     if run is None:
         from lib.skillspector import stage_locked_wheelhouse
 

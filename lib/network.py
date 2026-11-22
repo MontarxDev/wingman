@@ -99,6 +99,95 @@ def require_netfilter() -> None:
         raise NetworkError(NEED_NETFILTER)
 
 
+UPDATES_WINDOW = "needs the updates window: run wingman network window open"
+
+
+def setup_package_line(missing: list[str]) -> str:
+    """One sentence naming every missing package and the apt command."""
+    if list(missing) == ["ipset", "iptables"]:
+        return NEED_NETFILTER
+    if len(missing) == 1:
+        named = f"the {missing[0]} package"
+    elif len(missing) == 2:
+        named = f"the {missing[0]} and {missing[1]} packages"
+    else:
+        named = "the " + ", ".join(missing[:-1]) + ", and " + missing[-1] + " packages"
+    return f"Wingman needs {named}. Run: sudo apt install {' '.join(missing)}"
+
+
+def missing_setup_packages() -> list[str]:
+    """python3-pip, then ipset, then iptables. Empty means setup can continue."""
+    missing = []
+    if shutil.which("pip3") is None and shutil.which("pip") is None:
+        missing.append("python3-pip")
+    if shutil.which("ipset") is None:
+        missing.append("ipset")
+    if any(shutil.which(name) is None for name in NETFILTER_BINARIES if name != "ipset"):
+        missing.append("iptables")
+    return missing
+
+
+def _apt_install(packages: list[str]) -> bool:
+    import subprocess
+
+    if shutil.which("apt-get") is None:
+        return False
+    completed = subprocess.run(
+        ["apt-get", "install", "-y", *packages],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return completed.returncode == 0
+
+
+def supply_names_from_lock(text: str) -> tuple[str, ...]:
+    """Executables a binaries.lock leaves on disk. gVisor installs runsc."""
+    names = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        name = line.split()[0]
+        names.append("runsc" if name == "gvisor" else name)
+    return tuple(names)
+
+
+def supply_binaries_ready(dest: Path, names: tuple[str, ...] | list[str]) -> bool:
+    """True when every named supply tool is already an executable."""
+    if not names:
+        return False
+    folder = Path(dest)
+    for name in names:
+        path = folder / name
+        if not path.is_file() or path.stat().st_size == 0 or not os.access(path, os.X_OK):
+            return False
+    return True
+
+
+def ensure_setup_packages(root: Path | None = None, install=None) -> None:
+    """Refuse before a mode file is written when a setup package is missing.
+
+    An installed air-gapped server does not call apt. That fails on DNS in the
+    middle of the command. The operator opens the updates window instead.
+    """
+    missing = missing_setup_packages()
+    if not missing:
+        return
+    state = Path(root) if root is not None else Path(os.environ.get("WINGMAN_STATE_DIR") or "/etc/wingman")
+    if _server_installed(state) and enforced_airgap(state):
+        raise NetworkError(UPDATES_WINDOW)
+    # Arch installs these with pacman inside host setup. There is no apt to ask.
+    if install is None and shutil.which("apt-get") is None:
+        return
+    installer = _apt_install if install is None else install
+    if installer(list(missing)):
+        missing = missing_setup_packages()
+        if not missing:
+            return
+    raise NetworkError(setup_package_line(missing))
+
+
 def mode_for_preset(name: str) -> str:
     """Finance and schools start air-gapped. Small business starts on the allowlist."""
     key = (name or "").strip().lower().replace("_", "-")
@@ -1565,6 +1654,12 @@ def migrate_installed_mode(
 
     applied is true, so the install window does not open. A preset that cannot
     be read is air-gap. A later call leaves the file that this one wrote.
+
+    Deleting the file on an installed server is the same case. This function
+    recreates it when the boot program or the reconcile timer actually runs.
+    The boot unit stays active after it exits, so `systemctl start` does not
+    run it again. The command is `systemctl restart wingman-network-boot.service`.
+    A server that was never installed does not get a file.
     """
     root = Path(root)
     moment = _now(now)

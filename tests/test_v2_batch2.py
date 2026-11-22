@@ -1747,7 +1747,9 @@ class Round4Tests(unittest.TestCase):
                 seen["argv"] = list(argv)
                 seen["state"] = json.loads((root / "network-mode.json").read_text())
 
-            with patch("lib.setup.STATE", root), patch("lib.setup._run", side_effect=run):
+            with patch("lib.setup.STATE", root), patch("lib.network.ensure_setup_packages"), patch(
+                "lib.setup._run", side_effect=run
+            ):
                 prepare_host({"network_mode": "airgap"}, log=lambda _line: None)
             self.assertTrue(str(seen["argv"][-1]).endswith("host_setup.sh"))
             state = seen["state"]

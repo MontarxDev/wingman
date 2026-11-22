@@ -494,6 +494,26 @@ wingman_nvidia_list() {
   sed -e "${expression}"
 }
 
+wingman_need_window() {
+  echo "needs the updates window: run wingman network window open" >&2
+  exit 1
+}
+
+# Packages before any download. The same sentence is what Python prints.
+wingman_require_packages() {
+  local root
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  PYTHONPATH="${root}${PYTHONPATH:+:${PYTHONPATH}}" python3 - <<'PY'
+import sys
+from lib.network import NetworkError, ensure_setup_packages
+try:
+    ensure_setup_packages()
+except NetworkError as exc:
+    print(exc, file=sys.stderr)
+    raise SystemExit(1)
+PY
+}
+
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
   return 0
 fi
@@ -502,6 +522,8 @@ if [[ "$(id -u)" -ne 0 ]]; then
   echo "Wingman setup must run as root." >&2
   exit 1
 fi
+
+wingman_require_packages
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -515,7 +537,14 @@ wingman_run_arch() {
     fi
     names+=("${name}")
   done < <(wingman_package_plan)
-  pacman -Sy --needed --noconfirm "${names[@]}"
+  if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+    if ! command -v docker >/dev/null 2>&1; then
+      wingman_need_window
+    fi
+    echo "Air-gap is on. Package downloads are skipped."
+  else
+    pacman -Sy --needed --noconfirm "${names[@]}"
+  fi
   systemctl enable --now docker.service || true
   if ! docker info >/dev/null 2>&1; then
     echo "Docker did not start. On Arch, enable the docker service and run setup again." >&2
@@ -531,7 +560,13 @@ wingman_run_arch() {
     fi
     wingman_gpu_plan arch "${devices}" "${have_smi}"
     if [[ "${have_smi}" == "1" ]]; then
-      pacman -S --needed --noconfirm nvidia-container-toolkit
+      if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+        if ! command -v nvidia-ctk >/dev/null 2>&1; then
+          wingman_need_window
+        fi
+      else
+        pacman -S --needed --noconfirm nvidia-container-toolkit
+      fi
       nvidia-ctk runtime configure --runtime=docker
       systemctl restart docker.service || true
       info="$(docker info 2>/dev/null || true)"
@@ -551,7 +586,7 @@ wingman_run_arch() {
   modprobe iptable_filter >/dev/null 2>&1 || true
   modprobe nf_tables >/dev/null 2>&1 || true
   wingman_apply_accounts
-  if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
+  if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" || "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
     wingman_apply_units
     python3 "$(dirname "$0")/install_supply.py"
   fi
@@ -572,8 +607,15 @@ if [[ -r /etc/os-release ]]; then
   fi
 fi
 
-apt-get update
-apt-get install -y ca-certificates curl gnupg ldap-utils
+if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    wingman_need_window
+  fi
+  echo "Air-gap is on. Package downloads are skipped."
+else
+  apt-get update
+  apt-get install -y ca-certificates curl gnupg ldap-utils
+fi
 
 # Published signing keys. A download that does not match is deleted.
 DOCKER_KEY_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
@@ -601,6 +643,9 @@ install_docker() {
       echo "Docker is already installed."
       return
     fi
+  fi
+  if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+    wingman_need_window
   fi
   install -m 0755 -d /etc/apt/keyrings
   if [[ -f /etc/apt/keyrings/docker.asc ]] && [[ "$(key_fingerprint /etc/apt/keyrings/docker.asc)" != "${DOCKER_KEY_FINGERPRINT}" ]]; then
@@ -656,6 +701,9 @@ install_docker
 
 if [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>&1; then
   if ! dpkg -s nvidia-container-toolkit >/dev/null 2>&1; then
+    if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+      wingman_need_window
+    fi
     nvidia_asc="$(mktemp)"
     cleanup_nvidia_asc() { rm -f "${nvidia_asc}"; }
     trap cleanup_nvidia_asc EXIT
@@ -678,7 +726,7 @@ if [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && command -v nvidia-smi >/dev/null 2>&1
       systemctl restart docker || service docker restart || true
     fi
   fi
-elif [[ "${WINGMAN_SKIP_GPU:-}" != "1" ]] && lspci 2>/dev/null | grep -qi nvidia; then
+elif [[ "${WINGMAN_SKIP_GPU:-}" != "1" && "${WINGMAN_OFFLINE_HOST:-}" != "1" ]] && lspci 2>/dev/null | grep -qi nvidia; then
   wingman_gpu_plan "$(wingman_os_family)" "$(lspci 2>/dev/null || true)" 0
   apt-get install -y ubuntu-drivers-common || true
   ubuntu-drivers install || true
@@ -689,7 +737,13 @@ fi
 if [[ "${WINGMAN_SKIP_FIREWALL:-}" == "1" || -f /.dockerenv ]]; then
   echo "Skipping the firewall."
 else
-  apt-get install -y ufw
+  if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+    if ! command -v ufw >/dev/null 2>&1; then
+      wingman_need_window
+    fi
+  else
+    apt-get install -y ufw
+  fi
   wingman_apply_firewall_rules
 fi
 
@@ -700,7 +754,10 @@ modprobe iptable_filter >/dev/null 2>&1 || true
 modprobe nf_tables >/dev/null 2>&1 || true
 
 wingman_apply_accounts
-if [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
+if [[ "${WINGMAN_OFFLINE_HOST:-}" == "1" ]]; then
+  wingman_apply_units
+  python3 "$(dirname "$0")/install_supply.py"
+elif [[ "${WINGMAN_SKIP_SUPPLY:-}" != "1" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get install -y unattended-upgrades auditd fail2ban bzip2 clamav-daemon clamav-freshclam iptables ipset build-essential python3-dev python3-cryptography libyara-dev
   install -D -m 0644 "$(dirname "$0")/../supply/host/apt/52wingman-unattended" /etc/apt/apt.conf.d/52wingman-unattended

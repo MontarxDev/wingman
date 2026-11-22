@@ -117,6 +117,16 @@ def _meta(path: str, explicit: dict, tree: tuple) -> tuple[int, str, str, str]:
     return 0o644, "root", "root", "file"
 
 
+def _others_reach(path: str, explicit: dict, tree: tuple, mode: int) -> bool:
+    """True when an account that is not root and not in the file's group can read it."""
+    for directory in _parents(path):
+        dmode, owner, group, _kind = _meta(directory, explicit, tree)
+        if not _can(dmode, owner, group, "other", set(), "exec"):
+            return False
+    _dmode, owner, group, _kind = _meta(path, explicit, tree)
+    return _can(mode, owner, group, "other", set(), "read")
+
+
 def _can(mode: int, owner: str, group: str, user: str, groups: set[str], kind: str) -> bool:
     """kind is read, write, or exec."""
     shift = {"exec": 2, "write": 1, "read": 0}[kind]
@@ -300,6 +310,69 @@ class ServicePermissionTests(unittest.TestCase):
     def test_the_mode_file_stays_group_readable(self):
         source = (ROOT / "lib" / "network.py").read_text()
         self.assertIn('mode=0o640, group="wingman"', source)
+
+    def test_secrets_are_not_world_readable_or_reachable(self):
+        """Secrets stay closed, and a 0644 file under /opt/wingman is still unreachable.
+
+        The skillspector venv and its bytecode are created at install time and
+        stay mode 0644. /opt/wingman is 0750, so other accounts cannot traverse
+        to them. This does not chmod that tree.
+        """
+        setup = (ROOT / "lib" / "setup.py").read_text()
+        cli = (ROOT / "lib" / "cli.py").read_text()
+        host = HOST.read_text()
+        for source, snippet in (
+            (setup, '(STATE / "answers.json").chmod(0o600)'),
+            (setup, "env_path.chmod(0o600)"),
+            (setup, '(STATE / "admin-credentials").chmod(0o600)'),
+            (setup, "os.chmod(key, 0o600)"),
+            (setup, "os.chmod(secret_dir, 0o700)"),
+            (setup, "totp_path.chmod(0o600)"),
+            (setup, "path.chmod(0o600)"),
+            (setup, "catalog.chmod(0o600)"),
+            (setup, "membership.chmod(0o600)"),
+            (setup, "cert.chmod(0o600)"),
+            (cli, "password_path.chmod(0o600)"),
+            (cli, "totp_path.chmod(0o600)"),
+            (cli, "os.chmod(secret_dir, 0o700)"),
+            (host, "umask 077"),
+            (host, "install -d -m 0700"),
+            (host, "/etc/wingman/secrets/admin-agent.token"),
+            (host, "/etc/wingman/secrets/webui-gate"),
+        ):
+            self.assertIn(snippet, source)
+        explicit = _explicit_paths()
+        tree = _tree_modes()
+        for directory in ("/opt/wingman", "/etc/wingman"):
+            mode, owner, group, _kind = _meta(directory, explicit, tree)
+            self.assertFalse(mode & 0o007, directory)
+            self.assertFalse(_can(mode, owner, group, "other", set(), "exec"), directory)
+        secrets = {
+            "/etc/wingman/env": 0o600,
+            "/etc/wingman/answers.json": 0o600,
+            "/etc/wingman/admin-credentials": 0o600,
+            "/etc/wingman/ldap-ca.crt": 0o600,
+            "/etc/wingman/secrets": 0o700,
+            "/etc/wingman/secrets/breakglass.totp": 0o600,
+            "/etc/wingman/secrets/breakglass.password": 0o600,
+            "/etc/wingman/secrets/admin-agent.token": 0o600,
+            "/etc/wingman/secrets/webui-gate": 0o600,
+            "/etc/wingman/runtime/retrieval-catalog.json": 0o600,
+            "/etc/wingman/network-mode.json": 0o640,
+        }
+        for path, mode in secrets.items():
+            self.assertFalse(mode & 0o004, path)
+            self.assertFalse(_others_reach(path, explicit, tree, mode))
+        venv_file = "/opt/wingman/skillspector-venv/lib/python3.12/site-packages/example.pyc"
+        self.assertTrue(0o644 & 0o004)
+        self.assertFalse(_others_reach(venv_file, explicit, tree, 0o644))
+        supply = ROOT / "supply"
+        for path in supply.rglob("*"):
+            name = path.name.lower()
+            self.assertNotIn("seckey", name)
+            self.assertNotIn("private", name)
+        self.assertTrue((supply / "catalog-pubkey.asc").is_file())
+        self.assertTrue((supply / "catalog-fingerprint.txt").is_file())
 
 
 if __name__ == "__main__":

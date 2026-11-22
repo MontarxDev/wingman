@@ -137,6 +137,38 @@ def _extract_gvisor(archive: tarfile.TarFile, dest: Path) -> None:
         raise ValueError("The gVisor archive did not contain runsc.")
 
 
+def installed_names(row: dict) -> tuple[str, ...]:
+    """Files this row leaves in /usr/local/bin. gVisor extracts runsc, not a file named gvisor."""
+    if row["name"] == "gvisor":
+        return ("runsc",)
+    return (row["name"],)
+
+
+def supply_ready(rows: list[dict], dest: Path) -> bool:
+    """True when every pinned tool is already an executable on this machine."""
+    from lib.network import supply_binaries_ready
+
+    names = [name for row in rows for name in installed_names(row)]
+    return supply_binaries_ready(dest, names)
+
+
+def install_rows(rows: list[dict], dest: Path, fetch, *, closed: bool) -> None:
+    """Download each row. An air-gapped server reuses the local files or stops first."""
+    if closed:
+        if supply_ready(rows, dest):
+            print("Pinned supply tools are already installed. Nothing was downloaded.")
+            return
+        from lib.network import UPDATES_WINDOW
+
+        raise SystemExit(UPDATES_WINDOW)
+    for row in rows:
+        print(f"Downloading {row['name']}")
+        payload = fetch(row["url"])
+        verify_bytes(payload, row["sha256"])
+        install_payload(row["name"], row["kind"], payload, dest)
+        print(f"Installed {row['name']}")
+
+
 def download(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "wingman-supply"})
     with urllib.request.urlopen(request, timeout=120) as response:
@@ -185,12 +217,11 @@ def main() -> None:
     if env_get("WINGMAN_SKIP_SUPPLY") == "1":
         print("Skipping pinned supply tools.")
         return
-    for row in parse_lock(LOCK.read_text()):
-        print(f"Downloading {row['name']}")
-        payload = download(row["url"])
-        verify_bytes(payload, row["sha256"])
-        install_payload(row["name"], row["kind"], payload, DEST)
-        print(f"Installed {row['name']}")
+    from lib.network import enforced_airgap
+
+    rows = parse_lock(LOCK.read_text())
+    state = Path(os.environ.get("WINGMAN_STATE_DIR") or "/etc/wingman")
+    install_rows(rows, DEST, download, closed=enforced_airgap(state))
     runsc = DEST / "runsc"
     if runsc.exists():
         changed = register_gvisor(runsc, Path("/etc/docker/daemon.json"))

@@ -7,6 +7,11 @@ After=local-fs.target
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /opt/wingman/scripts/jobs.py network-boot
+# RemainAfterExit=yes, so `systemctl start` does not run this program again.
+# Re-run it with: systemctl restart wingman-network-boot.service
+# On an installed server that recreates a missing /etc/wingman/network-mode.json
+# from the saved preset and applies it. The reconcile timer does the same.
+# A server that was never installed stays without a mode file.
 RemainAfterExit=yes
 
 [Install]

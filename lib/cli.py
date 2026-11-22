@@ -305,8 +305,11 @@ def cmd_components(args) -> None:
 
 
 def cmd_update(args) -> None:
+    from lib.network import UPDATES_WINDOW, enforced_airgap
     from lib.supply import assert_minimums, assert_versions_match_lock, confirm_update, update_briefing, verify_live_digests
 
+    if not getattr(args, "check", False) and enforced_airgap(setup.STATE):
+        raise SystemExit(UPDATES_WINDOW)
     assert_versions_match_lock()
     assert_minimums()
     print(update_briefing(), end="")

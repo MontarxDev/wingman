@@ -805,6 +805,7 @@ class ReviewFixTests(unittest.TestCase):
                 "WINGMAN_ALIAS_MAIN=wingman-main\n"
                 "WINGMAN_ROLE_MAIN=llama3.1:8b\n"
             )
+            (state / "network-mode.json").write_text('{"mode":"online","applied":true}\n')
             proxy = state / "env.d" / "ollama-proxy"
             self.assertFalse(proxy.exists())
             calls = []
