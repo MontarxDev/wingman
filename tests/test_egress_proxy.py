@@ -196,7 +196,10 @@ class SpliceTests(unittest.TestCase):
         self.assertIn("HTTPS_PROXY: http://172.30.80.1:15080", compose)
         self.assertIn("NO_PROXY: 0.0.0.0,localhost,127.0.0.1", compose)
         self.assertIn("no_proxy: 0.0.0.0,localhost,127.0.0.1,::1,ollama,", compose)
-        self.assertIn("subnet: 172.30.80.0/24", compose)
+        egress = compose.split("\n  egress:\n", 1)[1].split("\n  sandbox:\n", 1)[0]
+        self.assertIn("external: true", egress)
+        self.assertIn("name: localdesk_egress", egress)
+        self.assertIn("172.30.80.0/24", (ROOT / "scripts" / "egress.sh").read_text())
         updates = (ROOT / "supply" / "egress-updates.txt").read_text()
         for name in ("registry.ollama.ai", "huggingface.co", "cdn-lfs.huggingface.co", "hf.co"):
             self.assertIn(name, updates)

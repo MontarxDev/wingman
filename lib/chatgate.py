@@ -193,7 +193,7 @@ def _lock_key(email: str, client: str) -> str:
 
 def _gate_file_env() -> dict | None:
     """Role lines for the chat gate. None when the file cannot be read."""
-    path = os.environ.get("WINGMAN_GATE_ENV", "/opt/wingman/chat-gate.env")
+    path = os.environ.get("WINGMAN_GATE_ENV", "/run/wingman/chat-gate.env")
     try:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()

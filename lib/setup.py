@@ -525,6 +525,95 @@ def write_model_proxy_file(state: Path, use_proxy: bool) -> None:
     path.chmod(0o644)
 
 
+def ensure_egress_network(log=log_print, runner=None) -> None:
+    """Create localdesk_egress when compose is about to use it.
+
+    scripts/egress.sh creates the same bridge so the proxy can bind the
+    gateway before containers start. Compose marks the network external and
+    does not create it. An end-to-end install and an update do not always run
+    that script first, so this call makes the same network. A network that
+    already has the pinned subnet is left alone. A busy network on another
+    subnet is left alone. A failed create stops the start.
+    """
+    from lib.network import CONTAINER_SUBNET
+
+    name = "localdesk_egress"
+    gateway = "172.30.80.1"
+
+    def run(argv: list[str]):
+        if runner is not None:
+            return runner(argv)
+        if shutil.which("docker") is None:
+            return None
+        return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+    def say(message: str) -> None:
+        if log is not None:
+            log(message)
+
+    def create() -> None:
+        created = run(
+            [
+                "docker",
+                "network",
+                "create",
+                "--driver",
+                "bridge",
+                "--subnet",
+                CONTAINER_SUBNET,
+                "--gateway",
+                gateway,
+                name,
+            ]
+        )
+        if _command_ok(created):
+            say(f"Created {name} on {CONTAINER_SUBNET}.")
+            return
+        detail = ""
+        if created is not None and not isinstance(created, str):
+            detail = str(getattr(created, "stderr", "") or getattr(created, "stdout", "") or "").strip()
+        raise RuntimeError(
+            f"Could not create {name} on {CONTAINER_SUBNET}. "
+            "Compose uses this network and does not create it. " + detail
+        )
+
+    try:
+        inspected = run(["docker", "network", "inspect", name])
+    except OSError as exc:
+        say(f"Could not inspect {name}: {exc}")
+        return
+    if inspected is None:
+        return
+    if not _command_ok(inspected):
+        create()
+        return
+    text = inspected if isinstance(inspected, str) else str(getattr(inspected, "stdout", "") or "")
+    try:
+        payload = json.loads(text or "[]")
+    except json.JSONDecodeError:
+        say(f"Could not read {name}. It was left in place.")
+        return
+    row = payload[0] if isinstance(payload, list) and payload else payload if isinstance(payload, dict) else {}
+    configs = ((row or {}).get("IPAM") or {}).get("Config") or []
+    subnet = str(configs[0].get("Subnet") or "") if configs and isinstance(configs[0], dict) else ""
+    if subnet == CONTAINER_SUBNET:
+        return
+    containers = (row or {}).get("Containers") or {}
+    if isinstance(containers, dict) and containers:
+        say(f"{name} is on {subnet or 'an unknown subnet'} and has containers attached, so it was left in place.")
+        return
+    try:
+        removed = run(["docker", "network", "rm", name])
+    except OSError as exc:
+        raise RuntimeError(f"Could not remove {name} before recreating it on {CONTAINER_SUBNET}: {exc}") from exc
+    if not _command_ok(removed):
+        raise RuntimeError(
+            f"Could not remove {name}. It is still on {subnet or 'an unknown subnet'}. "
+            "Compose was not started."
+        )
+    create()
+
+
 def _compose(
     env: dict,
     log,
@@ -559,6 +648,11 @@ def _compose(
     for name in profiles:
         command.extend(["--profile", name])
     command.extend(args)
+    if args and args[0] == "up":
+        from lib.compose_mounts import assert_readonly_binds
+
+        assert_readonly_binds()
+        ensure_egress_network(log)
     extra = {"return_output": True} if return_output else {}
     return _run(command, log, cwd=ROOT / "compose", check=check, input_text=input_text, **extra)
 

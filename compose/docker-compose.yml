@@ -17,12 +17,12 @@ networks:
   # Open WebUI and the services it calls. The chat gate is not on this network.
   webui_origin:
     internal: true
+  # scripts/egress.sh creates this bridge before the proxy binds 172.30.80.1.
+  # Compose does not create it. On current Compose, a network that already
+  # exists and was not created by Compose stops the stack.
   egress:
     name: localdesk_egress
-    ipam:
-      config:
-        - subnet: 172.30.80.0/24
-          gateway: 172.30.80.1
+    external: true
   sandbox:
     internal: true
   # Ollama is reachable only from ollama-proxy. The other private services stay off this network.
@@ -293,7 +293,11 @@ services:
       WINGMAN_SECRETS: /etc/wingman/secrets
       WINGMAN_SESSIONS: /etc/wingman/runtime/chat-sessions.json
       WINGMAN_AUDIT_DIR: /audit
-      WINGMAN_GATE_ENV: /opt/wingman/chat-gate.env
+      # /opt/wingman is the read-only install tree. A file bind there has no
+      # mountpoint, and runc cannot create one (openat, read-only filesystem).
+      # /run is a tmpfs, so the mountpoint can be created. The host file stays
+      # mode 0600 and this mount is read-only. The process re-reads it.
+      WINGMAN_GATE_ENV: /run/wingman/chat-gate.env
       WINGMAN_SKILLSPECTOR_SOCKET: /skillspector/skillspector.sock
       CLAMD_HOST: ${CLAMD_HOST}
       CLAMD_SOCKET: ${CLAMD_SOCKET:-/run/clamav/clamd.ctl}
@@ -307,7 +311,7 @@ services:
       - ${WINGMAN_STATE_DIR}/secrets/breakglass.totp:/etc/wingman/secrets/breakglass.totp:ro
       - ${WINGMAN_STATE_DIR}/secrets/webui-gate:/run/secrets/webui-gate:ro
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime
-      - ${WINGMAN_STATE_DIR}/env.d/chat-gate:/opt/wingman/chat-gate.env:ro
+      - ${WINGMAN_STATE_DIR}/env.d/chat-gate:/run/wingman/chat-gate.env:ro
       - /srv/wingman/audit:/audit
       - /run/clamav:/run/clamav:ro
       - skillspector:/skillspector

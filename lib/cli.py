@@ -216,6 +216,11 @@ def _compose(*args: str) -> None:
     for name in setup.profiles_for(values):
         command.extend(["--profile", name])
     command.extend(args)
+    if args and args[0] == "up":
+        from lib.compose_mounts import assert_readonly_binds
+
+        assert_readonly_binds()
+        setup.ensure_egress_network(print)
     subprocess.run(command, check=True, cwd=setup.ROOT / "compose")
 
 
