@@ -185,7 +185,11 @@ class HuggingFacePinTests(unittest.TestCase):
 
         from lib.models import download_hf_snapshot
 
-        with patch("lib.models.subprocess.run", capture):
+        class Account:
+            pw_uid = 997
+            pw_gid = 997
+
+        with patch("lib.models.subprocess.run", capture), patch("pwd.getpwnam", return_value=Account()):
             try:
                 download_hf_snapshot(item, dest, item.revision)
             except Exception:
@@ -198,12 +202,176 @@ class HuggingFacePinTests(unittest.TestCase):
             stderr = "ModuleNotFoundError: No module named 'huggingface_hub'\n"
             stdout = ""
 
-        with patch("lib.models.subprocess.run", lambda *_args, **_kwargs: Missing()):
+        with patch("lib.models.subprocess.run", lambda *_args, **_kwargs: Missing()), patch(
+            "pwd.getpwnam", return_value=Account()
+        ):
             with self.assertRaises(RuntimeError) as missing:
                 download_hf_snapshot(item, dest, item.revision)
         self.assertIn("component is missing", str(missing.exception))
         self.assertNotIn("file hash check failed", str(missing.exception))
         self.assertNotIn("hash check", str(missing.exception).lower())
+
+    def test_the_hugging_face_fetch_runs_as_uid_997(self):
+        from lib.models import download_hf_snapshot, find_candidate
+        from lib.network import DOWNLOAD_USER, render_rules
+
+        item = find_candidate("ibm-granite/granite-embedding-reranker-english-r2")
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        dest = root / "staging"
+        dest.mkdir()
+        seen: dict = {}
+        chowns: list[tuple[int, int]] = []
+
+        class Account:
+            pw_uid = 997
+            pw_gid = 997
+
+        def capture(argv, **kwargs):
+            seen["script"] = argv[3]
+            seen["user"] = kwargs.get("user")
+            seen["group"] = kwargs.get("group")
+            seen["timeout"] = kwargs.get("timeout")
+            seen["env"] = kwargs.get("env") or {}
+
+            class Done:
+                returncode = 0
+                stderr = ""
+                stdout = ""
+
+            return Done()
+
+        def record_chown(path, uid, gid):
+            del path
+            chowns.append((uid, gid))
+
+        with patch("lib.models.subprocess.run", capture), patch("pwd.getpwnam", return_value=Account()), patch(
+            "os.chown", record_chown
+        ), patch("lib.models.ensure_hf_library", return_value="/opt/wingman/hf-lib"):
+            download_hf_snapshot(item, dest, item.revision)
+        self.assertEqual(seen["user"], 997)
+        self.assertEqual(seen["group"], 997)
+        self.assertEqual(DOWNLOAD_USER, "wingman-download")
+        env = seen["env"]
+        self.assertEqual(env.get("HF_HUB_ETAG_TIMEOUT"), "30")
+        self.assertEqual(env.get("HF_HUB_DOWNLOAD_TIMEOUT"), "30")
+        self.assertEqual(env.get("HF_HUB_DISABLE_XET"), "1")
+        self.assertEqual(env.get("PYTHONPATH"), "/opt/wingman/hf-lib")
+        home = Path(env.get("HF_HOME") or "")
+        self.assertTrue(env.get("HF_HOME"))
+        self.assertNotEqual(home, dest)
+        self.assertNotIn(dest, home.parents)
+        self.assertFalse(home.exists())
+        self.assertIn("timeout", seen["script"])
+        self.assertIsInstance(seen["timeout"], (int, float))
+        self.assertGreaterEqual(seen["timeout"], 30)
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o700)
+        self.assertIn((997, 997), chowns)
+        rules = render_rules("window", resolvers=["10.1.0.53"])
+        hub = [line for line in rules if "wingman-hub" in line and "-j ACCEPT" in line]
+        self.assertTrue(hub)
+        for line in hub:
+            self.assertIn("--uid-owner wingman-download", line)
+            self.assertNotIn("--uid-owner root", line)
+
+    def test_a_verified_snapshot_is_given_back_to_root(self):
+        from lib.models import find_candidate, install_snapshot
+
+        item = find_candidate("openai/whisper-base")
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        dest = root / "whisper"
+        order: list[str] = []
+        owners: list[tuple[int, int]] = []
+
+        def fetch(_candidate, folder, _revision):
+            Path(folder, "config.json").write_text("{}\n")
+
+        def verify(_candidate, folder):
+            order.append("verify")
+            self.assertTrue((Path(folder) / "config.json").is_file())
+
+        def lchown(path, uid, gid):
+            order.append("chown")
+            owners.append((uid, gid))
+            self.assertTrue(Path(path).exists() or Path(path).is_symlink())
+
+        with patch("lib.models.verify_vllm_directory", verify), patch("os.geteuid", return_value=0), patch(
+            "os.lchown", lchown
+        ):
+            install_snapshot(item, dest, fetch)
+        self.assertEqual(order[0], "verify")
+        self.assertIn("chown", order)
+        self.assertIn((0, 0), owners)
+        self.assertTrue((dest / "config.json").is_file())
+
+    def test_a_blocked_hub_stops_and_names_the_online_window(self):
+        import subprocess
+
+        from lib.models import download_hf_snapshot, find_candidate
+
+        item = find_candidate("openai/whisper-base")
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        dest = root / "staging"
+        dest.mkdir()
+
+        class Account:
+            pw_uid = 997
+            pw_gid = 997
+
+        def hang(argv, **kwargs):
+            raise subprocess.TimeoutExpired(cmd=argv, timeout=kwargs.get("timeout") or 30)
+
+        with patch("lib.models.subprocess.run", hang), patch("pwd.getpwnam", return_value=Account()), patch(
+            "os.chown", lambda *_args, **_kwargs: None
+        ), patch("lib.models.ensure_hf_library", return_value="/opt/wingman/hf-lib"):
+            with self.assertRaises(RuntimeError) as caught:
+                download_hf_snapshot(item, dest, item.revision)
+        message = str(caught.exception)
+        self.assertIn("can't reach the model hub", message)
+        self.assertIn("online window", message)
+        self.assertNotIn("file hash check failed", message)
+
+        class Refused:
+            returncode = 1
+            stderr = "httpx2.ConnectError: [Errno 101] Network is unreachable\n"
+            stdout = ""
+
+        with patch("lib.models.subprocess.run", lambda *_args, **_kwargs: Refused()), patch(
+            "pwd.getpwnam", return_value=Account()
+        ), patch("os.chown", lambda *_args, **_kwargs: None):
+            with self.assertRaises(RuntimeError) as refused:
+                download_hf_snapshot(item, dest, item.revision)
+        self.assertIn("can't reach the model hub", str(refused.exception))
+        self.assertIn("online window", str(refused.exception))
+
+    def test_the_console_keeps_the_hub_sentence(self):
+        from lib.admin.agent import AdminAgent, AgentError
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "env").write_text("WINGMAN_US_ONLY=0\n")
+        agent = AdminAgent(root, root / "data", root / "install", execute=True)
+
+        def blocked(env, model_id, env_path):
+            del env, model_id, env_path
+            raise RuntimeError(
+                "The Hugging Face download of openai/whisper-base failed. "
+                "This server can't reach the model hub — is the online window open?"
+            )
+
+        with patch("lib.cli.fetch_role_model", blocked), patch.object(agent, "_require_downloads"), patch(
+            "lib.models.hf_snapshot_ready", return_value=False
+        ):
+            with self.assertRaises(AgentError) as caught:
+                agent.models_set_role(
+                    {"role": "speech", "name": "openai/whisper-base", "confirm": "openai/whisper-base"},
+                    "ada@example.edu",
+                )
+        self.assertIn("can't reach the model hub", str(caught.exception))
+        self.assertIn("online window", str(caught.exception))
+        self.assertNotIn("file hash check failed", str(caught.exception))
 
 
 class ProxyAndCatalogTests(unittest.TestCase):

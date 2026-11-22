@@ -1336,6 +1336,7 @@ def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = N
         if cache.exists():
             shutil.rmtree(staging / ".cache")
         verify_vllm_directory(candidate, staging)
+        _reclaim_root(staging)
         if folder.exists():
             previous = Path(tempfile.mkdtemp(prefix=folder.name + ".old.", dir=str(folder.parent)))
             shutil.rmtree(previous)
@@ -1387,38 +1388,149 @@ def ensure_hf_library(dest: Path | None = None) -> str:
     return ""
 
 
+# The hub firewall accepts only this account. Root is not on that list.
+HF_DOWNLOAD_USER = "wingman-download"
+# Connect and read idle time. A flowing download is not cut off at this mark.
+HF_CONNECT_TIMEOUT = "30"
+# Backstop when a hub call still has no timeout of its own. A large weight
+# file is allowed to keep arriving; a silent SYN is not allowed to sit for hours.
+HF_WALL_SECONDS = 1800
+HUB_UNREACHABLE = "This server can't reach the model hub — is the online window open?"
+
+
+def user_facing_runtime(exc: BaseException) -> str | None:
+    """A download error to show as written. Other runtime errors stay hash failures."""
+    text = str(exc)
+    if text.startswith("A required component is missing") or "can't reach the model hub" in text:
+        return text
+    return None
+
+
+def _download_account() -> tuple[int, int]:
+    import pwd
+
+    try:
+        record = pwd.getpwnam(HF_DOWNLOAD_USER)
+    except KeyError as exc:
+        raise RuntimeError(
+            "A required component is missing. The wingman-download account is not installed on this server."
+        ) from exc
+    return int(record.pw_uid), int(record.pw_gid)
+
+
+def _grant_download_dir(path: Path, uid: int, gid: int) -> None:
+    """0700 directory the downloader can write and nobody else can list."""
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    try:
+        os.chown(path, uid, gid)
+    except PermissionError:
+        if os.geteuid() == 0:
+            raise
+
+
+def _reclaim_root(path: Path) -> None:
+    """After the pin check, the snapshot belongs to root."""
+    if os.geteuid() != 0:
+        return
+    for item in [path, *list(path.rglob("*"))]:
+        try:
+            os.lchown(item, 0, 0)
+        except OSError:
+            continue
+
+
+def _hub_blocked(detail: str) -> bool:
+    text = detail.casefold()
+    needles = (
+        "timed out",
+        "timeouterror",
+        "connecttimeout",
+        "connecterror",
+        "network is unreachable",
+        "name or service not known",
+        "temporary failure in name resolution",
+        "connection refused",
+        "connection reset",
+        "nodename nor servname",
+        "failed to establish a new connection",
+    )
+    return any(needle in text for needle in needles)
+
+
 def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
-    """Download a pinned Hugging Face snapshot. Only pinned file names are fetched."""
+    """Download a pinned Hugging Face snapshot. Only pinned file names are fetched.
+
+    The hub firewall accepts uid wingman-download and drops root. The fetch
+    therefore drops to that account and writes a private staging directory.
+    The caller checks the pins, then takes the directory back as root.
+    """
     import sys
 
     repo = candidate.vllm_repo or candidate.id
     names = [name for name, _digest in pins_for(candidate, "vllm")]
+    # repo_info() passes timeout=None, and the shared client also defaults to
+    # no timeout, so a blocked SYN would otherwise sit forever. Force 30s on
+    # those calls. File reads still use HF_HUB_DOWNLOAD_TIMEOUT.
     script = (
-        "from huggingface_hub import snapshot_download\n"
         "import sys\n"
+        "from huggingface_hub import HfApi, snapshot_download\n"
+        "import huggingface_hub.utils._pagination as _pages\n"
+        "_orig_info = HfApi.repo_info\n"
+        "def _info(self, *args, **kwargs):\n"
+        "    if kwargs.get('timeout') is None:\n"
+        "        kwargs['timeout'] = 30\n"
+        "    return _orig_info(self, *args, **kwargs)\n"
+        "HfApi.repo_info = _info\n"
+        "_orig_pages = _pages._paginate_pages\n"
+        "def _limited(path, params, headers, timeout=30):\n"
+        "    if timeout is None:\n"
+        "        timeout = 30\n"
+        "    return _orig_pages(path, params, headers, timeout=timeout)\n"
+        "_pages._paginate_pages = _limited\n"
         "patterns = [line for line in sys.argv[4].split('\\n') if line]\n"
         "snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2] or None, "
-        "local_dir=sys.argv[3], allow_patterns=patterns)\n"
+        "local_dir=sys.argv[3], allow_patterns=patterns, etag_timeout=30)\n"
     )
+    uid, gid = _download_account()
+    folder = Path(dest)
+    home = folder.parent / (folder.name + ".hf-home")
     library = ensure_hf_library()
     env = os.environ.copy()
     env["HF_HUB_DISABLE_XET"] = "1"
+    env["HF_HUB_ETAG_TIMEOUT"] = HF_CONNECT_TIMEOUT
+    env["HF_HUB_DOWNLOAD_TIMEOUT"] = HF_CONNECT_TIMEOUT
+    env["HF_HOME"] = str(home)
+    env["HOME"] = str(home)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if library:
         env["PYTHONPATH"] = library
-    completed = subprocess.run(
-        [sys.executable, "-P", "-c", script, repo, revision or "", str(dest), "\n".join(names)],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
+    try:
+        _grant_download_dir(folder, uid, gid)
+        _grant_download_dir(home, uid, gid)
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-P", "-c", script, repo, revision or "", str(folder), "\n".join(names)],
+                check=False,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=HF_WALL_SECONDS,
+                user=uid,
+                group=gid,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"The Hugging Face download of {repo} failed. {HUB_UNREACHABLE}") from exc
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
     if completed.returncode != 0:
         detail = f"{completed.stderr or ''}{completed.stdout or ''}"
         if "No module named" in detail or "ModuleNotFoundError" in detail:
             raise RuntimeError(
                 "A required component is missing. The Hugging Face download tool is not installed for this server."
             )
+        if _hub_blocked(detail):
+            raise RuntimeError(f"The Hugging Face download of {repo} failed. {HUB_UNREACHABLE}")
         raise RuntimeError(f"The Hugging Face download of {repo} failed.")
 
 

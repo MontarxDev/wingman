@@ -565,6 +565,9 @@ def apply_pinned_update(candidate, dest, fetch, *, alert=None) -> str:
     try:
         fetch(candidate, staging, revision)
         hash_downloaded(candidate, staging)
+        from lib.models import _reclaim_root
+
+        _reclaim_root(staging)
         if folder.exists():
             previous = folder.with_name(folder.name + ".previous")
             if previous.exists():

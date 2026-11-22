@@ -939,8 +939,10 @@ def cmd_models_set(args) -> None:
     except DigestError as exc:
         raise SystemExit(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
     except RuntimeError as exc:
-        text = str(exc)
-        if text.startswith("A required component is missing"):
+        from lib.models import user_facing_runtime
+
+        text = user_facing_runtime(exc)
+        if text is not None:
             raise SystemExit(f"{updated[role]} was not saved. {text}") from exc
         raise SystemExit(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
     updates = {
@@ -1078,6 +1080,13 @@ def cmd_models_install(args) -> None:
             install_snapshot(item, dest, fetch, environ=env)
         except DigestError as exc:
             raise SystemExit(str(exc)) from exc
+        except RuntimeError as exc:
+            from lib.models import user_facing_runtime
+
+            text = user_facing_runtime(exc)
+            if text is not None:
+                raise SystemExit(text) from exc
+            raise
         print(f"Checked the file hashes in {dest}.")
         print("Pinned download (stays on this server): " + " ".join(plan))
         return

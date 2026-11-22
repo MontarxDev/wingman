@@ -217,8 +217,14 @@ class RealSnapshotTests(unittest.TestCase):
 
             return Done()
 
-        with patch("lib.models.subprocess.run", capture):
-            download_hf_snapshot(item, Path("/tmp/unused"), item.revision)
+        class Account:
+            pw_uid = 997
+            pw_gid = 997
+
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, True))
+        with patch("lib.models.subprocess.run", capture), patch("pwd.getpwnam", return_value=Account()):
+            download_hf_snapshot(item, folder / "staging", item.revision)
         patterns = seen[0][-1].split("\n")
         for name in ("config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "model.safetensors"):
             self.assertIn(name, patterns)

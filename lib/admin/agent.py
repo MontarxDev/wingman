@@ -1933,8 +1933,10 @@ class AdminAgent:
             except DigestError as exc:
                 raise AgentError(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
             except RuntimeError as exc:
-                text = str(exc)
-                if text.startswith("A required component is missing"):
+                from lib.models import user_facing_runtime
+
+                text = user_facing_runtime(exc)
+                if text is not None:
                     raise AgentError(f"{updated[role]} was not saved. {text}") from exc
                 raise AgentError(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
         changes = {

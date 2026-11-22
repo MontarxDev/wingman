@@ -707,6 +707,27 @@ class InstallRoleTests(unittest.TestCase):
             cli.fetch_role_model = original_fetch
         self.assertIn("component is missing", str(missing_exit.exception))
         self.assertNotIn("file hash check failed", str(missing_exit.exception))
+
+        def blocked(env, model_id, env_path):
+            del env, model_id, env_path
+            raise RuntimeError(
+                "The Hugging Face download of openai/whisper-base failed. "
+                "This server can't reach the model hub — is the online window open?"
+            )
+
+        cli.setup.STATE = tmp
+        cli.os.geteuid = lambda: 0
+        cli.fetch_role_model = blocked
+        try:
+            with self.assertRaises(SystemExit) as blocked_exit:
+                cli.cmd_models_set(argparse.Namespace(role="fast", model="gemma2:2b"))
+        finally:
+            cli.setup.STATE = original_state
+            cli.os.geteuid = original_euid
+            cli.fetch_role_model = original_fetch
+        self.assertIn("can't reach the model hub", str(blocked_exit.exception))
+        self.assertIn("online window", str(blocked_exit.exception))
+        self.assertNotIn("file hash check failed", str(blocked_exit.exception))
         self.assertIn("WINGMAN_ROLE_FAST=qwen2.5:1.5b", (tmp / "env").read_text())
         self.assertNotIn("gemma2:2b", (tmp / "env").read_text())
 
