@@ -165,6 +165,74 @@ def supply_binaries_ready(dest: Path, names: tuple[str, ...] | list[str]) -> boo
     return True
 
 
+SUPPLY_MANIFEST = Path("/var/lib/wingman/supply-installed.json")
+
+
+def supply_rows_from_lock(text: str) -> list[dict[str, str]]:
+    """Lock rows as name and sha256. Comments and blank lines are skipped."""
+    rows = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, digest, *_rest = line.split()
+        rows.append({"name": name, "sha256": digest})
+    return rows
+
+
+def read_supply_manifest(path: Path | None = None) -> dict[str, str] | None:
+    """The recorded lock hashes, or None when the manifest is missing or unreadable."""
+    manifest = SUPPLY_MANIFEST if path is None else Path(path)
+    try:
+        if not manifest.is_file():
+            return None
+        loaded = json.loads(manifest.read_text() or "{}")
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    return {str(key): str(value) for key, value in loaded.items()}
+
+
+def record_supply_digest(name: str, digest: str, path: Path | None = None) -> None:
+    """Remember the lock sha256 of a tool that just verified. Mode is 0644."""
+    manifest = SUPPLY_MANIFEST if path is None else Path(path)
+    current = read_supply_manifest(manifest) or {}
+    current[str(name)] = str(digest)
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(current, indent=2, sort_keys=True) + "\n").encode()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(manifest, flags, 0o644)
+    try:
+        os.fchmod(fd, 0o644)
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            try:
+                os.fchown(fd, 0, 0)
+            except OSError:
+                pass
+        os.write(fd, payload)
+    finally:
+        os.close(fd)
+
+
+def supply_rows_match(rows: list[dict], dest: Path, manifest: Path | None = None) -> bool:
+    """True when each tool is on disk and its recorded sha256 is the lock's.
+
+    A missing manifest does not match. An upgrade that changes one hash does
+    not match either, so an air-gapped re-run cannot keep the stale binary.
+    """
+    names = ["runsc" if str(row.get("name")) == "gvisor" else str(row.get("name")) for row in rows]
+    if not supply_binaries_ready(dest, names):
+        return False
+    recorded = read_supply_manifest(manifest)
+    if not recorded:
+        return False
+    for row in rows:
+        if recorded.get(str(row.get("name"))) != row.get("sha256"):
+            return False
+    return True
+
+
 def ensure_setup_packages(root: Path | None = None, install=None) -> None:
     """Refuse before a mode file is written when a setup package is missing.
 

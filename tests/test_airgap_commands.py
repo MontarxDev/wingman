@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -25,8 +26,11 @@ class AirgapRerunTests(unittest.TestCase):
 
         rows = [{"name": "trivy", "sha256": "ab" * 32, "url": "https://example.invalid/trivy", "kind": "binary"}]
         with tempfile.TemporaryDirectory() as tmp:
-            dest = Path(tmp)
+            dest = Path(tmp) / "bin"
+            manifest = Path(tmp) / "supply-installed.json"
+            manifest.write_text(json.dumps({"trivy": rows[0]["sha256"]}) + "\n")
             tool = dest / "trivy"
+            tool.parent.mkdir()
             tool.write_bytes(b"#!/bin/sh\n")
             tool.chmod(0o755)
             fetched = []
@@ -35,13 +39,58 @@ class AirgapRerunTests(unittest.TestCase):
                 fetched.append(_url)
                 raise AssertionError("download")
 
-            install_rows(rows, dest, fetch, closed=True)
-            self.assertEqual(fetched, [])
-            tool.unlink()
-            with self.assertRaises(SystemExit) as refused:
+            with patch("lib.network.SUPPLY_MANIFEST", manifest):
                 install_rows(rows, dest, fetch, closed=True)
+                self.assertEqual(fetched, [])
+                tool.unlink()
+                with self.assertRaises(SystemExit) as refused:
+                    install_rows(rows, dest, fetch, closed=True)
             self.assertEqual(str(refused.exception), UPDATES_WINDOW)
             self.assertEqual(fetched, [])
+
+    def test_a_lock_hash_change_refuses_before_dns(self):
+        from lib import network
+        from lib.network import UPDATES_WINDOW
+        from scripts.install_supply import install_rows
+
+        self.assertEqual(network.SUPPLY_MANIFEST, Path("/var/lib/wingman/supply-installed.json"))
+
+        trivy = b"trivy-bytes"
+        cosign = b"cosign-bytes"
+        rows = [
+            {"name": "trivy", "sha256": hashlib.sha256(trivy).hexdigest(), "url": "https://example.invalid/trivy", "kind": "binary"},
+            {"name": "cosign", "sha256": hashlib.sha256(cosign).hexdigest(), "url": "https://example.invalid/cosign", "kind": "binary"},
+        ]
+        payloads = {"https://example.invalid/trivy": trivy, "https://example.invalid/cosign": cosign}
+
+        def fetch(url):
+            fetched.append(url)
+            return payloads[url]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "bin"
+            manifest = Path(tmp) / "supply-installed.json"
+            fetched = []
+            with patch("lib.network.SUPPLY_MANIFEST", manifest):
+                install_rows(rows, dest, fetch, closed=False)
+                self.assertEqual(manifest.stat().st_mode & 0o777, 0o644)
+                recorded = json.loads(manifest.read_text())
+                self.assertEqual(recorded["trivy"], rows[0]["sha256"])
+                self.assertEqual(recorded["cosign"], rows[1]["sha256"])
+                fetched.clear()
+                install_rows(rows, dest, fetch, closed=True)
+                self.assertEqual(fetched, [])
+                rows[1] = dict(rows[1], sha256="cd" * 32)
+                with self.assertRaises(SystemExit) as refused:
+                    install_rows(rows, dest, fetch, closed=True)
+                self.assertEqual(str(refused.exception), UPDATES_WINDOW)
+                self.assertEqual(fetched, [])
+                manifest.unlink()
+                rows[1] = dict(rows[1], sha256=hashlib.sha256(cosign).hexdigest())
+                with self.assertRaises(SystemExit) as missing:
+                    install_rows(rows, dest, fetch, closed=True)
+                self.assertEqual(str(missing.exception), UPDATES_WINDOW)
+                self.assertEqual(fetched, [])
 
     def test_prepare_host_skips_the_network_on_an_installed_airgap_server(self):
         from lib.network import UPDATES_WINDOW
@@ -58,7 +107,7 @@ class AirgapRerunTests(unittest.TestCase):
 
             with patch("lib.setup.STATE", root), patch("lib.network.ensure_setup_packages"), patch(
                 "lib.setup._run", side_effect=host
-            ), patch("lib.network.supply_binaries_ready", return_value=False):
+            ), patch("lib.network.supply_rows_match", return_value=False):
                 with self.assertRaises(SystemExit) as refused:
                     prepare_host({"network_mode": "airgap"}, log=lambda _line: None)
             self.assertEqual(str(refused.exception), UPDATES_WINDOW)
@@ -67,7 +116,7 @@ class AirgapRerunTests(unittest.TestCase):
 
             with patch("lib.setup.STATE", root), patch("lib.network.ensure_setup_packages"), patch(
                 "lib.setup._run", side_effect=host
-            ), patch("lib.network.supply_binaries_ready", return_value=True):
+            ), patch("lib.network.supply_rows_match", return_value=True):
                 prepare_host({"network_mode": "airgap"}, log=lambda _line: None)
             self.assertEqual(ran[0].get("WINGMAN_OFFLINE_HOST"), "1")
             self.assertNotEqual(ran[0].get("WINGMAN_SKIP_SUPPLY"), "1")
@@ -181,6 +230,41 @@ class PrerequisiteTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as refused:
                     prepare_host({"network_mode": "airgap"}, log=lambda _line: None)
             self.assertEqual(str(refused.exception), UPDATES_WINDOW)
+            self.assertEqual((root / "network-mode.json").read_text(), before)
+
+    def test_a_pacman_failure_does_not_leave_a_new_mode_file(self):
+        from lib.setup import prepare_host
+
+        def which(name):
+            if name == "apt-get":
+                return None
+            if name in {"ipset", "iptables", "iptables-restore", "ip6tables", "ip6tables-restore"}:
+                return None
+            return "/usr/bin/" + name
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch("lib.setup.STATE", root), patch("shutil.which", side_effect=which), patch(
+                "lib.setup._run", side_effect=RuntimeError("pacman failed")
+            ):
+                with self.assertRaises(RuntimeError):
+                    prepare_host({"network_mode": "airgap"}, log=lambda _line: None)
+            self.assertFalse((root / "network-mode.json").exists())
+
+        def which_present(name):
+            if name == "apt-get":
+                return None
+            return "/usr/bin/" + name
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _installed(root)
+            before = (root / "network-mode.json").read_text()
+            with patch("lib.setup.STATE", root), patch("shutil.which", side_effect=which_present), patch(
+                "lib.network.supply_rows_match", return_value=True
+            ), patch("lib.setup._run", side_effect=RuntimeError("pacman failed")):
+                with self.assertRaises(RuntimeError):
+                    prepare_host({"network_mode": "airgap"}, log=lambda _line: None)
             self.assertEqual((root / "network-mode.json").read_text(), before)
 
 

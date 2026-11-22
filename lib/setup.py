@@ -333,13 +333,15 @@ def prepare_host(answers: dict, log=log_print) -> None:
         raise SystemExit(str(exc)) from None
     offline = _previous_install(STATE) and enforced_airgap(STATE)
     if offline:
-        from lib.network import supply_binaries_ready, supply_names_from_lock
+        from lib.network import supply_rows_from_lock, supply_rows_match
 
-        names = supply_names_from_lock((ROOT / "supply" / "binaries.lock").read_text())
-        if not supply_binaries_ready(Path("/usr/local/bin"), names):
+        rows = supply_rows_from_lock((ROOT / "supply" / "binaries.lock").read_text())
+        if not supply_rows_match(rows, Path("/usr/local/bin")):
             raise SystemExit(UPDATES_WINDOW)
     # Before any package download or unit. The boot service is for the next
     # boot, and a missing mode file must not become air-gap in the middle of setup.
+    # Saved before the seed: a pacman failure must not leave a file this run created.
+    had_mode = (STATE / "network-mode.json").exists()
     seed_installed_mode(STATE, str(answers.get("network_mode") or "airgap"))
     env = os.environ.copy()
     if answers.get("skip_firewall") or answers.get("e2e"):
@@ -355,7 +357,12 @@ def prepare_host(answers: dict, log=log_print) -> None:
     if offline:
         env["WINGMAN_OFFLINE_HOST"] = "1"
     env["WINGMAN_SETUP_PORT"] = str(setup_port())
-    _run(["bash", str(ROOT / "scripts" / "host_setup.sh")], log, env=env)
+    try:
+        _run(["bash", str(ROOT / "scripts" / "host_setup.sh")], log, env=env)
+    except Exception:
+        if not had_mode:
+            (STATE / "network-mode.json").unlink(missing_ok=True)
+        raise
 
 
 def pull_services(env: dict) -> list[str]:
