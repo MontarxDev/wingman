@@ -240,8 +240,12 @@ def catalog() -> int:
         revision = int(load_catalog_state(root).get("revision") or 1)
     except CatalogError:
         revision = 1
-    if note_stale_catalog(root, days=14):
-        print("The catalog is 14 days old or older. Refresh it.")
+    try:
+        if note_stale_catalog(root, days=14):
+            print("The catalog is 14 days old or older. Refresh it.")
+    except CatalogError as exc:
+        print("The catalog state file could not be read. It was not reset.")
+        print(exc)
     if not downloads_open(mode):
         print(f"Catalog refresh is off while air-gapped (revision {revision}).")
         return 0

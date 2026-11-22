@@ -1125,6 +1125,23 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _snapshot_file_skipped(rel: str) -> bool:
+    """Documentation and the Hugging Face download cache are not model files.
+
+    config, tokenizer, and index files are not skipped. They have to be pinned.
+    A Python file, a pickle, or another weight format is never skipped.
+    """
+    if rel == ".cache/huggingface" or rel.startswith(".cache/huggingface/"):
+        return True
+    name = rel.rsplit("/", 1)[-1]
+    if name == ".gitattributes" or name == "LICENSE" or name.startswith("LICENSE.") or name.startswith("LICENSE-"):
+        return True
+    lower = name.lower()
+    if lower.endswith(".md"):
+        return True
+    return lower.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"))
+
+
 def verify_vllm_directory(candidate: Candidate, root: Path) -> None:
     present: dict[str, str] = {}
     folder = Path(root)
@@ -1134,6 +1151,8 @@ def verify_vllm_directory(candidate: Candidate, root: Path) -> None:
         if not path.is_file():
             continue
         rel = path.relative_to(folder).as_posix()
+        if _snapshot_file_skipped(rel):
+            continue
         if rel not in allowed:
             raise DigestError(f"{candidate.id} includes an unpinned file: {rel}.")
     for name in pinned:
@@ -1196,6 +1215,13 @@ def preseed_granite_cache(cache, fetch, environ: dict | None = None):
         raise ValueError("The Granite reranker is not in the catalog.")
     revision = snapshot_revision(item, environ)
     folder = Path(cache) / "hub" / ("models--" + item.id.replace("/", "--")) / "snapshots" / revision
+    if folder.is_dir():
+        try:
+            verify_vllm_directory(item, folder)
+        except DigestError:
+            pass
+        else:
+            return folder
     install_snapshot(item, folder, fetch, environ=environ)
     return folder
 
@@ -1212,6 +1238,9 @@ def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = N
     staging = Path(tempfile.mkdtemp(prefix=folder.name + ".part.", dir=str(folder.parent)))
     try:
         fetch(candidate, staging, revision)
+        cache = staging / ".cache" / "huggingface"
+        if cache.exists():
+            shutil.rmtree(staging / ".cache")
         verify_vllm_directory(candidate, staging)
         if folder.exists():
             previous = Path(tempfile.mkdtemp(prefix=folder.name + ".old.", dir=str(folder.parent)))

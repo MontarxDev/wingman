@@ -4,11 +4,23 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Release builds keep the VERSION file. A dev build adds a suffix that sorts
+# in commit order: +git<unix time>.<short sha>. A bare sha does not.
+deb_version() {
+  local root="$1"
+  local version short
+  version="$(tr -d '[:space:]' < "${root}/VERSION")"
+  short="$(git -C "${root}" rev-parse --short=12 HEAD 2>/dev/null || echo nogit)"
+  if [[ "${WINGMAN_DEV_BUILD:-}" == "1" ]]; then
+    printf '%s+git%s.%s\n' "${version}" "$(git -C "${root}" log -1 --format=%ct)" "${short}"
+  else
+    printf '%s\n' "${version}"
+  fi
+}
+
 VERSION="$(tr -d '[:space:]' < "${ROOT}/VERSION")"
-# A unique Debian version per build, so an upgrade from 1.0.2 can be tested.
-# 1.0.2+git<sha> sorts after 1.0.2. postinst still treats an existing env as an upgrade.
-SHORT="$(git -C "${ROOT}" rev-parse --short=12 HEAD 2>/dev/null || echo nogit)"
-DEB_VERSION="${VERSION}+git${SHORT}"
+DEB_VERSION="$(deb_version "${ROOT}")"
 ARCH="amd64"
 STAGE="$(mktemp -d)"
 PKG="${STAGE}/wingman_${DEB_VERSION}_${ARCH}"
