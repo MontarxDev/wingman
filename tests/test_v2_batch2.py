@@ -167,6 +167,148 @@ class NetworkRuleTests(unittest.TestCase):
         self.assertIn("useradd", (ROOT / "scripts" / "host_setup.sh").read_text())
         self.assertIn("wingman-download", (ROOT / "scripts" / "host_setup.sh").read_text())
 
+    def test_a_window_lets_the_proxy_uid_out_on_443_and_other_modes_remove_it(self):
+        from lib.network import MODEL_HUB_HOSTS, render_ip6_rules
+
+        owner = "-A WINGMAN-OUT -m owner --uid-owner wingman-download -p tcp --dport 443 -j ACCEPT"
+        # The blob host is on the proxy list and not in the resolved hub set.
+        self.assertNotIn("dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com", MODEL_HUB_HOSTS)
+        window = render_rules("window", resolvers=["10.1.0.53"])
+        out = [line for line in window if line.startswith("-A WINGMAN-OUT")]
+        self.assertIn(owner, out)
+        self.assertLess(out.index(owner), out.index("-A WINGMAN-OUT -j DROP"))
+        self.assertNotIn("--dport 80", "\n".join(window))
+        self.assertNotIn("--uid-owner 0", "\n".join(window))
+        self.assertTrue(rules_block_outbound(window))
+        for mode in ("airgap", "online"):
+            self.assertNotIn(owner, "\n".join(render_rules(mode, resolvers=["10.1.0.53"])))
+        v6 = [line for line in render_ip6_rules(resolvers=["2001:db8::53"], opening=True, updates_window=True) if line.startswith("-A WINGMAN-OUT")]
+        self.assertLess(v6.index(owner), v6.index("-A WINGMAN-OUT -j REJECT --reject-with icmp6-adm-prohibited"))
+        self.assertNotIn(owner, "\n".join(render_ip6_rules(resolvers=["2001:db8::53"], opening=True)))
+        self.assertNotIn(owner, "\n".join(render_ip6_rules(opening=False)))
+
+        def record(sink):
+            def runner(argv, text):
+                if argv and argv[0] in {"iptables-restore", "ip6tables-restore"}:
+                    sink.append((argv[0], text))
+                return 0
+
+            return runner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audit = root / "audit"
+            start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            restores = []
+            switch_mode(
+                root,
+                actor="ada@example.edu",
+                groups=["Wingman-Admins"],
+                mode="window",
+                confirm="ONLINE",
+                reason="Download a model",
+                mfa_ok=True,
+                hours=2,
+                now=start,
+                boot_id="boot-a",
+                audit_root=audit,
+                runner=record(restores),
+            )
+            self.assertTrue((root / "egress-updates-open").is_file())
+            self.assertIn(owner, (root / "network-rules.v4").read_text())
+            self.assertTrue(any(tool == "iptables-restore" and owner in text for tool, text in restores))
+            self.assertTrue(any(tool == "ip6tables-restore" and owner in text for tool, text in restores))
+            restores.clear()
+            switch_mode(
+                root,
+                actor="ada@example.edu",
+                groups=["Wingman-Admins"],
+                mode="airgap",
+                confirm="AIRGAP",
+                reason="Downloads finished",
+                mfa_ok=True,
+                now=start,
+                boot_id="boot-a",
+                audit_root=audit,
+                runner=record(restores),
+            )
+            self.assertFalse((root / "egress-updates-open").exists())
+            self.assertNotIn(owner, (root / "network-rules.v4").read_text())
+            self.assertTrue(restores)
+            self.assertTrue(all(owner not in text for _, text in restores))
+            switch_mode(
+                root,
+                actor="ada@example.edu",
+                groups=["Wingman-Admins"],
+                mode="window",
+                confirm="ONLINE",
+                reason="Open it again",
+                mfa_ok=True,
+                hours=2,
+                now=start,
+                boot_id="boot-a",
+                audit_root=audit,
+            )
+            reconcile(root, now=start + timedelta(hours=2), boot_id="boot-a", audit_root=audit)
+            self.assertNotIn(owner, (root / "network-rules.v4").read_text())
+            self.assertFalse((root / "egress-updates-open").exists())
+            switch_mode(
+                root,
+                actor="ada@example.edu",
+                groups=["Wingman-Admins"],
+                mode="window",
+                confirm="ONLINE",
+                reason="Open it after the reboot check",
+                mfa_ok=True,
+                hours=2,
+                now=start,
+                boot_id="boot-a",
+                audit_root=audit,
+            )
+            fail_closed_on_boot(root, boot_id="boot-b", now=start + timedelta(minutes=5), audit_root=audit)
+            self.assertNotIn(owner, (root / "network-rules.v4").read_text())
+            self.assertFalse((root / "egress-updates-open").exists())
+            switch_mode(
+                root,
+                actor="ada@example.edu",
+                groups=["Wingman-Admins"],
+                mode="online",
+                confirm="ONLINE",
+                reason="Stay on the allowlist",
+                mfa_ok=True,
+                now=start,
+                boot_id="boot-b",
+                audit_root=audit,
+            )
+            self.assertNotIn(owner, (root / "network-rules.v4").read_text())
+            self.assertFalse((root / "egress-updates-open").exists())
+
+            calls = {"restore": 0}
+
+            def fail_window(argv, text):
+                if argv and argv[0] == "iptables-restore":
+                    calls["restore"] += 1
+                    if calls["restore"] == 1:
+                        return 1
+                return 0
+
+            viewed = switch_mode(
+                root,
+                actor="ada@example.edu",
+                groups=["Wingman-Admins"],
+                mode="window",
+                confirm="ONLINE",
+                reason="The rules will not load",
+                mfa_ok=True,
+                now=start,
+                boot_id="boot-b",
+                audit_root=audit,
+                runner=fail_window,
+            )
+            self.assertEqual(viewed["mode"], "airgap")
+            self.assertNotIn(owner, (root / "network-rules.v4").read_text())
+            self.assertFalse((root / "egress-updates-open").exists())
+
     def test_window_reverts_on_time_and_a_reboot_starts_airgapped(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

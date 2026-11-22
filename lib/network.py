@@ -5,12 +5,16 @@ HTTPS stay on the egress proxy and its name allowlist. The host allows the
 package mirrors, the catalog, and ClamAV through the wingman-allow ipset, and
 the model hub only for the wingman-download user through the wingman-hub
 ipset. The egress proxy runs as that user, because an Ollama pull leaves the
-host through the proxy.
+host through the proxy. While a timed window is open, that same user may
+open tcp/443 to any address. The proxy's hostname list is the only name
+gate, so a CDN address that was not in the hub set is still reachable, and
+no other user gains that path. Online and air-gap do not have this rule.
 
 Traffic that stays on one bridge is returned, and the host may reach a
 container on docker0 or br-+. Other container traffic to the internet is
-dropped. IPv6 has no allowlist: ip6tables drops it, with the same bridge and
-host-to-container exceptions. The allow and hub sets are IPv4.
+dropped. IPv6 has no address allowlist. ip6tables rejects it, with the same
+bridge and host-to-container exceptions, and the same proxy tcp/443 exception
+while a window is open. The allow and hub sets are IPv4.
 
 A timed window fails closed: a transient timer reverts it, and a new boot
 starts air-gapped. Addresses are resolved again when the catalog timer
@@ -543,8 +547,15 @@ def render_rules(
     # reach those before the final drop.
     rules.append("-A WINGMAN-OUT -o docker0 -j ACCEPT")
     rules.append("-A WINGMAN-OUT -o br-+ -j ACCEPT")
+    if mode == "window":
+        rules.append(_proxy_https_rule())
     rules.append("-A WINGMAN-OUT -j DROP")
     return rules
+
+
+def _proxy_https_rule() -> str:
+    """tcp/443 for the egress proxy only. The proxy still checks the hostname."""
+    return f"-A WINGMAN-OUT -m owner --uid-owner {DOWNLOAD_USER} -p tcp --dport 443 -j ACCEPT"
 
 
 def render_ip6_rules(
@@ -552,11 +563,13 @@ def render_ip6_rules(
     resolvers: list[str] | None = None,
     *,
     opening: bool = False,
+    updates_window: bool = False,
 ) -> list[str]:
     """Drop IPv6 except named internal hosts and, while open, the resolvers.
 
     Host traffic is rejected, so apt and curl fall back to IPv4 at once.
-    Same-bridge and host-to-container stay open. There is no IPv6 allowlist.
+    A timed window also lets the egress proxy open tcp/443. Same-bridge and
+    host-to-container stay open. There is no IPv6 address allowlist.
     """
     rules = [
         ":WINGMAN-NETMODE - [0:0]",
@@ -598,6 +611,8 @@ def render_ip6_rules(
                 continue
             accept(shown, "udp", "53")
             accept(shown, "tcp", "53")
+    if updates_window:
+        rules.append(_proxy_https_rule())
     rules.append("-A WINGMAN-OUT -j REJECT --reject-with icmp6-adm-prohibited")
     return rules
 
@@ -796,6 +811,7 @@ def _accept_is_scoped(line: str) -> bool:
         "-o docker0",
         "-o br-+",
         "--match-set",
+        "--uid-owner",
         "-i docker0",
         "-i br-+",
         "-s ",
@@ -1196,7 +1212,12 @@ def _load_mode_rules(
     opening = mode in {"online", "window"}
     resolvers = resolver_addresses() if opening else []
     rules = render_rules(mode, internal=internal, catalog=catalog, resolvers=resolvers)
-    ip6_rules = render_ip6_rules(internal=internal, resolvers=resolvers, opening=opening)
+    ip6_rules = render_ip6_rules(
+        internal=internal,
+        resolvers=resolvers,
+        opening=opening,
+        updates_window=mode == "window",
+    )
     if runner is None and not _privileged():
         if opening and already_open:
             return rules, render_ipset_swap(mode, catalog)
