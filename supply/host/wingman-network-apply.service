@@ -1,0 +1,12 @@
+[Unit]
+Description=Apply Wingman network rules after Docker creates DOCKER-USER
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /opt/wingman/scripts/jobs.py network-apply
+
+[Install]
+WantedBy=docker.service

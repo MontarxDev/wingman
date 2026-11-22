@@ -33,6 +33,7 @@ list="$(mktemp)"
     -path './dist' -prune -o \
     -path './tests' -prune -o \
     -path './packaging' -prune -o \
+    -path './debian' -prune -o \
     -path './.github' -prune -o \
     -name '__pycache__' -prune -o \
     -name '*.pyc' -prune -o \
@@ -55,7 +56,7 @@ Version: ${VERSION}
 Section: admin
 Priority: optional
 Architecture: ${ARCH}
-Depends: python3 (>= 3.12), python3-venv, python3-pip, python3-cryptography, ca-certificates, curl, gnupg, python3-dev, libyara-dev
+Depends: python3 (>= 3.12), python3-venv, python3-pip, python3-cryptography, ca-certificates, curl, gnupg, python3-dev, libyara-dev, ipset, iptables
 Recommends: build-essential
 Replaces: localdesk
 Conflicts: localdesk
@@ -118,8 +119,9 @@ normalize_modes() {
   if [[ -f "${root}/DEBIAN/control" ]]; then
     chmod 0644 "${root}/DEBIAN/control"
   fi
-  # The office package runs as root. Other accounts on the server must not
-  # read the application source. Bytecode and a zipapp can be decompiled, so
+  # Group wingman can read this tree. Other accounts cannot. postinst sets
+  # that group; --root-owner-group would otherwise leave root:root, and the
+  # egress proxy could not open its script. Bytecode can be decompiled, so
   # the protection is the directory mode, not a fake compilation step.
   if [[ -d "${root}/opt/wingman" ]]; then
     while IFS= read -r -d '' path; do

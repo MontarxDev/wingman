@@ -63,36 +63,39 @@ def _write_exec(path: Path, payload: bytes) -> None:
     os.replace(temporary, path)
 
 
-def install_payload(name: str, kind: str, payload: bytes, dest: Path) -> None:
+def install_payload(name: str, kind: str, payload: bytes, dest: Path, *, sha256: str = "") -> None:
     dest.mkdir(parents=True, exist_ok=True)
     if kind == "binary":
         _write_exec(dest / name, payload)
-        return
-    import bz2
-    import io
+    elif kind == "bz2":
+        import bz2
 
-    if kind == "bz2":
-        blob = bz2.decompress(payload)
-        _write_exec(dest / name, blob)
-        return
-    if kind == "tar.gz":
-        archive = tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz")
-    elif kind == "tar.bz2":
-        archive = tarfile.open(fileobj=io.BytesIO(payload), mode="r:bz2")
+        _write_exec(dest / name, bz2.decompress(payload))
+    elif kind in {"tar.gz", "tar.bz2"}:
+        import io
+
+        mode = "r:gz" if kind == "tar.gz" else "r:bz2"
+        archive = tarfile.open(fileobj=io.BytesIO(payload), mode=mode)
+        member = next((item for item in archive.getmembers() if item.isfile() and item.name.endswith(name)), None)
+        if member is None:
+            member = next((item for item in archive.getmembers() if item.isfile() and Path(item.name).name == name), None)
+        if member is None and name == "gvisor":
+            _extract_gvisor(archive, dest)
+        else:
+            if member is None:
+                raise ValueError(f"{name} was not inside the archive")
+            extracted = archive.extractfile(member)
+            if extracted is None:
+                raise ValueError(f"{name} could not be read")
+            _write_exec(dest / name, extracted.read())
     else:
         raise ValueError(f"Unknown package kind {kind}")
-    member = next((item for item in archive.getmembers() if item.isfile() and item.name.endswith(name)), None)
-    if member is None:
-        member = next((item for item in archive.getmembers() if item.isfile() and Path(item.name).name == name), None)
-    if member is None and name == "gvisor":
-        _extract_gvisor(archive, dest)
-        return
-    if member is None:
-        raise ValueError(f"{name} was not inside the archive")
-    extracted = archive.extractfile(member)
-    if extracted is None:
-        raise ValueError(f"{name} could not be read")
-    _write_exec(dest / name, extracted.read())
+    # verify_bytes has already accepted this digest. Record it so a later
+    # air-gap re-run can tell a stale tool from the lock.
+    if sha256:
+        from lib.network import record_supply_digest
+
+        record_supply_digest(name, sha256)
 
 
 def _gvisor_target(name: str, dest: Path) -> Path | None:
@@ -135,6 +138,37 @@ def _extract_gvisor(archive: tarfile.TarFile, dest: Path) -> None:
             _write_exec(root_path, nested.read_bytes())
     if not (dest / "runsc").is_file():
         raise ValueError("The gVisor archive did not contain runsc.")
+
+
+def installed_names(row: dict) -> tuple[str, ...]:
+    """Files this row leaves in /usr/local/bin. gVisor extracts runsc, not a file named gvisor."""
+    if row["name"] == "gvisor":
+        return ("runsc",)
+    return (row["name"],)
+
+
+def supply_ready(rows: list[dict], dest: Path) -> bool:
+    """True when every pinned tool is installed and its recorded sha256 is the lock's."""
+    from lib.network import supply_rows_match
+
+    return supply_rows_match(rows, dest)
+
+
+def install_rows(rows: list[dict], dest: Path, fetch, *, closed: bool) -> None:
+    """Download each row. An air-gapped server reuses the local files or stops first."""
+    if closed:
+        if supply_ready(rows, dest):
+            print("Pinned supply tools are already installed. Nothing was downloaded.")
+            return
+        from lib.network import UPDATES_WINDOW
+
+        raise SystemExit(UPDATES_WINDOW)
+    for row in rows:
+        print(f"Downloading {row['name']}")
+        payload = fetch(row["url"])
+        verify_bytes(payload, row["sha256"])
+        install_payload(row["name"], row["kind"], payload, dest, sha256=row["sha256"])
+        print(f"Installed {row['name']}")
 
 
 def download(url: str) -> bytes:
@@ -185,12 +219,11 @@ def main() -> None:
     if env_get("WINGMAN_SKIP_SUPPLY") == "1":
         print("Skipping pinned supply tools.")
         return
-    for row in parse_lock(LOCK.read_text()):
-        print(f"Downloading {row['name']}")
-        payload = download(row["url"])
-        verify_bytes(payload, row["sha256"])
-        install_payload(row["name"], row["kind"], payload, DEST)
-        print(f"Installed {row['name']}")
+    from lib.network import enforced_airgap
+
+    rows = parse_lock(LOCK.read_text())
+    state = Path(os.environ.get("WINGMAN_STATE_DIR") or "/etc/wingman")
+    install_rows(rows, DEST, download, closed=enforced_airgap(state))
     runsc = DEST / "runsc"
     if runsc.exists():
         changed = register_gvisor(runsc, Path("/etc/docker/daemon.json"))

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -216,6 +217,143 @@ def reboot() -> int:
     return 0
 
 
+def _state_root() -> Path:
+    return Path(os.environ.get("WINGMAN_STATE_DIR") or "/etc/wingman")
+
+
+def catalog() -> int:
+    """Daily catalog refresh. Air-gap and a closed window do not fetch."""
+    import urllib.request
+
+    from lib.catalog_feed import CatalogError, ingest_feed, pinned_catalog_key
+    from lib.network import downloads_open, effective_mode, load_state, reconcile
+
+    root = _state_root()
+    reconcile(root, audit_root=root / "audit")
+    mode = effective_mode(load_state(root))
+    if not downloads_open(mode):
+        print("Catalog refresh is off while the server is air-gapped.")
+        return 0
+    env_path = root / "env"
+    url = ""
+    if env_path.is_file():
+        for line in env_path.read_text().splitlines():
+            if line.startswith("WINGMAN_CATALOG_URL="):
+                url = line.split("=", 1)[1].strip().strip('"')
+    try:
+        pinned_catalog_key()
+    except CatalogError:
+        print("Catalog refresh is not configured. The public key is installed by the owner, not generated here.")
+        return 0
+    if not url:
+        print("Catalog refresh is not configured. The public key is installed by the owner, not generated here.")
+        return 0
+    try:
+        base = url.rstrip("/")
+        catalog_bytes = urllib.request.urlopen(base, timeout=30).read()
+        signature = urllib.request.urlopen(base + ".asc", timeout=30).read()
+        manifest = urllib.request.urlopen(base + ".sha256", timeout=30).read()
+        ingest_feed(
+            root,
+            catalog_bytes,
+            signature,
+            manifest,
+            us_only=(root / "env").read_text().find("WINGMAN_US_ONLY=1") >= 0 if env_path.is_file() else False,
+            actor="wingman",
+            audit_root=root / "audit",
+            mode=mode,
+        )
+    except (OSError, CatalogError, ValueError) as exc:
+        print(f"Catalog refresh did not apply: {exc}")
+        return 0
+    print("Catalog refresh checked the signed feed.")
+    return 0
+
+
+def model_update() -> int:
+    """Check for pinned updates while the server is online. Downloads stay on the admin action."""
+    from lib.catalog_feed import update_flags
+    from lib.network import downloads_open, effective_mode, load_state, reconcile
+
+    root = _state_root()
+    reconcile(root, audit_root=root / "audit")
+    mode = effective_mode(load_state(root))
+    if not downloads_open(mode):
+        print("Model update checks are off while the server is air-gapped.")
+        return 0
+    flags = update_flags(root, mode=mode)
+    ready = [name for name, due in flags.items() if due]
+    if ready:
+        print("Update available: " + ", ".join(ready))
+    else:
+        print("No model update is waiting.")
+    return 0
+
+
+def network_boot() -> int:
+    from lib.network import NEED_NETFILTER, NetworkError, apply_saved_rules, fail_closed_on_boot, read_boot_id
+    from lib.security.auditlog import append_event
+
+    root = _state_root()
+    try:
+        fail_closed_on_boot(root, boot_id=read_boot_id(), audit_root=root / "audit")
+    except FileNotFoundError:
+        print(NEED_NETFILTER, file=sys.stderr)
+        return 1
+    except NetworkError as exc:
+        append_event(root / "audit", "network.apply_failed", {"actor": "wingman", "reason": str(exc)})
+        print(str(exc), file=sys.stderr)
+        return 1
+    try:
+        apply_saved_rules(root)
+    except FileNotFoundError:
+        print(NEED_NETFILTER, file=sys.stderr)
+        return 1
+    except NetworkError as exc:
+        append_event(root / "audit", "network.apply_failed", {"actor": "wingman", "reason": str(exc)})
+        print(str(exc), file=sys.stderr)
+        if str(exc) == NEED_NETFILTER:
+            return 1
+        return 0
+    print("Network mode checked at boot.")
+    return 0
+
+
+def network_apply() -> int:
+    """Load the saved rules after Docker creates DOCKER-USER. A restart of Docker runs this again."""
+    from lib.network import NetworkError, apply_saved_rules
+    from lib.security.auditlog import append_event
+
+    root = _state_root()
+    try:
+        apply_saved_rules(root)
+    except NetworkError as exc:
+        append_event(root / "audit", "network.apply_failed", {"actor": "wingman", "reason": str(exc)})
+        print(str(exc))
+        return 0
+    print("Network rules applied.")
+    return 0
+
+
+def network_reconcile() -> int:
+    """Resolve allowlist addresses again. CDN addresses change."""
+    from lib.network import reconcile
+
+    root = _state_root()
+    reconcile(root, audit_root=root / "audit")
+    print("Network allowlist reconciled.")
+    return 0
+
+
+def network_revert() -> int:
+    from lib.network import revert_window
+
+    root = _state_root()
+    revert_window(root, audit_root=root / "audit")
+    print("The online window is closed.")
+    return 0
+
+
 JOBS = {
     "freshness": freshness,
     "identity": identity,
@@ -224,6 +362,12 @@ JOBS = {
     "advisory": advisory,
     "backup": backup,
     "reboot": reboot,
+    "catalog": catalog,
+    "model-update": model_update,
+    "network-boot": network_boot,
+    "network-apply": network_apply,
+    "network-revert": network_revert,
+    "network-reconcile": network_reconcile,
 }
 
 

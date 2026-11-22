@@ -1,0 +1,6 @@
+[Unit]
+Description=Re-resolve Wingman allowlist addresses
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/wingman/scripts/jobs.py network-reconcile

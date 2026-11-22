@@ -109,7 +109,7 @@ class AdminTests(unittest.TestCase):
         other = self.agent.quarantine / "other.txt"
         other.write_text("blocked")
         (self.agent.quarantine / "other.txt.json").write_text("{}\n")
-        restored = self.agent.dispatch("av.restore", {"name": "other.txt", "confirm": "other.txt", "totp": totp_code(self.secret, int(time.time()))}, session)
+        restored = self.agent.dispatch("av.restore", {"name": "other.txt", "confirm": "other.txt", "totp": totp_code(self.secret, int(time.time()) - 30)}, session)
         self.assertTrue(Path(restored["restored"]).is_file())
         self.assertFalse((self.agent.quarantine / "other.txt.json").exists())
         text = "".join(path.read_text() for path in self.agent.audit.glob("*.jsonl"))
@@ -167,7 +167,7 @@ class AdminTests(unittest.TestCase):
             )
         with self.assertRaises(AgentError):
             self.agent.dispatch("holds.place", {"target": "ada@example.edu", "reason": ""}, session)
-        self.agent.dispatch("holds.place", {"target": "ada@example.edu", "reason": "litigation", "totp": totp_code(self.secret, int(time.time()))}, session)
+        self.agent.dispatch("holds.place", {"target": "ada@example.edu", "reason": "litigation", "totp": totp_code(self.secret, int(time.time()) - 30)}, session)
         with self.assertRaises(AgentError):
             self.agent.dispatch("holds.release", {"target": "ada@example.edu", "reason": "closed"}, session)
 

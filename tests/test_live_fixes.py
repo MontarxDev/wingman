@@ -171,7 +171,8 @@ class InstallVerifyTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
-            (state / "env").write_text("WINGMAN_US_ONLY=0\n")
+            (state / "env").write_text("WINGMAN_US_ONLY=0\nWINGMAN_OLLAMA_PULL=1\n")
+            (state / "network-mode.json").write_text('{"mode": "online", "applied": true}\n')
             original = cli.setup.STATE
             cli.setup.STATE = state
             try:
@@ -245,7 +246,10 @@ class RoleSwapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state"
             state.mkdir()
-            (state / "env").write_text("WINGMAN_US_ONLY=0\nWINGMAN_ROLE_FAST=granite3.1-moe:1b\nWINGMAN_ENGINE=ollama\n")
+            (state / "env").write_text(
+                "WINGMAN_US_ONLY=0\nWINGMAN_OLLAMA_PULL=1\nWINGMAN_ROLE_FAST=granite3.1-moe:1b\nWINGMAN_ENGINE=ollama\n"
+            )
+            (state / "network-mode.json").write_text('{"mode": "online", "applied": true}\n')
             def runner(argv, **kwargs):
                 del kwargs
                 return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
@@ -913,6 +917,7 @@ class OllamaNetUpgradeTests(unittest.TestCase):
             state = Path(tmp)
             state.mkdir(exist_ok=True)
             (state / "env").write_text("WINGMAN_ENGINE=ollama\n")
+            (state / "network-mode.json").write_text('{"mode": "online", "applied": true}\n')
             with (
                 patch("lib.supply.assert_versions_match_lock"),
                 patch("lib.supply.assert_minimums"),
@@ -989,6 +994,7 @@ class OllamaNetUpgradeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
             (state / "env").write_text("WINGMAN_ENGINE=ollama\n")
+            (state / "network-mode.json").write_text('{"mode": "online", "applied": true}\n')
             with (
                 patch("lib.supply.assert_versions_match_lock"),
                 patch("lib.supply.assert_minimums"),
@@ -1014,6 +1020,7 @@ class OllamaNetUpgradeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
             (state / "env").write_text("WINGMAN_ENGINE=ollama\n")
+            (state / "network-mode.json").write_text('{"mode": "online", "applied": true}\n')
             with (
                 patch("lib.supply.assert_versions_match_lock"),
                 patch("lib.supply.assert_minimums"),
@@ -1048,6 +1055,7 @@ class OllamaNetUpgradeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
             (state / "env").write_text("WINGMAN_ENGINE=ollama\n")
+            (state / "network-mode.json").write_text('{"mode": "online", "applied": true}\n')
             with (
                 patch("lib.supply.assert_versions_match_lock"),
                 patch("lib.supply.assert_minimums"),

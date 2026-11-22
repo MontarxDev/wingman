@@ -85,6 +85,7 @@
         <p class="lede">Health, documents, and the settings that keep this server private.</p>
       </div>
       <div class="who">
+        <p id="network-badge" class="network-badge" hidden></p>
         <p id="who" class="note"></p>
         <button type="button" id="nav-toggle" class="secondary">Menu</button>
         <button type="button" class="secondary" id="logout">Sign out</button>
@@ -106,6 +107,7 @@
         <p id="code-runner-health" class="note"></p>
         <div id="meters" class="grid"></div>
         <div id="alerts"></div>
+        <div id="network-health" class="card"></div>
       </section>
 
       <section id="page-antivirus" data-page-panel="antivirus" hidden>
@@ -352,6 +354,12 @@
       </section>
       <section id="page-models" data-page-panel="models" hidden>
         <h2>Models and engine</h2>
+        <p id="catalog-revision" class="note">Catalog revision 1, not refreshed yet.</p>
+        <div class="actions"><button type="button" id="catalog-refresh" class="secondary">Refresh catalog</button></div>
+        <div id="catalog-pending"></div>
+        <label for="update-reason">Reason for a model update
+          <input id="update-reason" type="text" autocomplete="off">
+        </label>
         <p id="model-default-group" class="note">New people are placed in the first group that can use the default chat model. Remove someone from that group, or take the group off the model, to restrict them.</p>
         <p id="engine-now" class="note"></p>
         <fieldset>

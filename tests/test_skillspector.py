@@ -1730,7 +1730,7 @@ class AdminScanTests(unittest.TestCase):
         self.assertEqual(saved["block_at"], "high")
         reviewed = self.agent.dispatch(
             "skillspector.review",
-            {"id": made["id"], "confirm": "REVIEW", "totp": totp_code(SECRET, int(time.time()))},
+            {"id": made["id"], "confirm": "REVIEW", "totp": totp_code(SECRET, int(time.time()) - 30)},
             session,
         )
         self.assertEqual(reviewed["provider"], "ollama")
@@ -1739,7 +1739,7 @@ class AdminScanTests(unittest.TestCase):
             self.agent.dispatch("skills.approve", {"id": made["id"]}, session)
         self.agent.dispatch(
             "skillspector.policy.save",
-            {"block_at": "critical", "llm_local": True, "confirm": "SAVE", "totp": totp_code(SECRET, int(time.time()))},
+            {"block_at": "critical", "llm_local": True, "confirm": "SAVE", "totp": totp_code(SECRET, int(time.time()) + 30)},
             session,
         )
         moved = self.agent.dispatch("skills.pending", {}, session)

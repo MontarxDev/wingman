@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
+
+
+class EnvParseError(ValueError):
+    """The install env file could not be read. The message is safe to print."""
 
 _DENY = {
     "WINGMAN_SMTP_PASSWORD",
@@ -102,9 +107,55 @@ def scoped_env(env: dict, service: str) -> dict:
     return {}
 
 
+def _closed_quote(value: str) -> bool:
+    if len(value) < 2 or not value.startswith('"'):
+        return True
+    if not value.endswith('"'):
+        return False
+    inner = value[1:-1]
+    escaped = False
+    for char in inner:
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+            continue
+        if char == '"':
+            return False
+    return not escaped
+
+
+def require_env_text(text: str) -> None:
+    """Refuse a file that is not KEY=value text. The error names the line."""
+    if "\x00" in text:
+        raise EnvParseError(
+            "Wingman could not read the env file. It contains characters that are not text. "
+            "The file was left in place. Fix it and run the update again."
+        )
+    for number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if not key or any(char.isspace() for char in key):
+            raise EnvParseError(
+                f"Wingman could not read the env file. Line {number} has no setting name. "
+                "The file was left in place. Fix it and run the update again."
+            )
+        if value.startswith('"') and not _closed_quote(value):
+            raise EnvParseError(
+                f"Wingman could not read the env file. Line {number} has an unfinished quoted value. "
+                "The file was left in place. Fix it and run the update again."
+            )
+
+
 def _write_private(path: Path, text: str) -> None:
-    """Create the file as mode 0600. A later chmod would leave a 0644 window."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+    """Create the file as mode 0600. A symlink is refused, and the mode is set before the bytes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
     try:
         os.fchmod(fd, 0o600)
@@ -113,29 +164,50 @@ def _write_private(path: Path, text: str) -> None:
         os.close(fd)
 
 
-def write_service_envs(env: dict, directory: Path) -> None:
+def write_service_envs(env: dict, directory: Path, *, only_missing: bool = False, warnings: list | None = None) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     for service in ("open-webui", "chat-gate", "ingest", "ollama-proxy"):
         lines = [f"{key}={value}" for key, value in scoped_env(env, service).items()]
-        text = "\n".join(lines) + ("\n" if lines else "")
-        _write_private(directory / service, text)
+        body = "\n".join(lines) + ("\n" if lines else "")
+        path = directory / service
+        if only_missing and path.exists():
+            try:
+                current = path.read_text()
+            except OSError:
+                current = ""
+            if current != body and warnings is not None:
+                warnings.append(f"Left {path.name} unchanged. It does not match the generated settings.")
+            continue
+        _write_private(path, body)
 
 
-def ensure_service_env_dir(env_path: Path) -> Path | None:
-    """Write env.d beside an install env file. A missing file is left alone.
+def ensure_service_env_dir(env_path: Path, warnings: list | None = None) -> Path | None:
+    """Write env.d files that are missing. Leave a hand-edited file in place.
 
     Compose refuses to start when env.d/ollama-proxy is absent. Fresh setup
-    writes the directory. An upgrade of an older install has to write it too.
+    writes the directory. An upgrade writes a missing file and warns when an
+    existing file would change, instead of replacing it.
     """
     path = Path(env_path)
     if not path.is_file():
         return None
     from lib.render_env import parse_env
 
+    try:
+        text = path.read_text()
+    except OSError as exc:
+        raise EnvParseError(
+            "Wingman could not read the env file. The file was left in place. Fix it and run the update again."
+        ) from exc
+    require_env_text(text)
+    notes = warnings if warnings is not None else []
+    start = len(notes)
     directory = path.parent / "env.d"
     proxy = directory / "ollama-proxy"
     before = proxy.read_text() if proxy.is_file() else None
-    write_service_envs(parse_env(path.read_text()), directory)
-    if before == proxy.read_text():
+    write_service_envs(parse_env(text), directory, only_missing=True, warnings=notes)
+    for line in notes[start:]:
+        print(line, file=sys.stderr)
+    if not proxy.is_file() or before == proxy.read_text():
         return None
     return proxy

@@ -141,6 +141,14 @@ def _secret(text: str) -> bool:
 
 def plain_why(exc: BaseException, step_name: str) -> str:
     raw = str(exc).strip()
+    window = "needs the updates window: run wingman network window open"
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if stripped == window or (stripped.startswith("Wingman needs the ") and "Run: sudo apt install " in stripped):
+            return stripped
+    needed = "Wingman needs the ipset and iptables packages. Run: sudo apt install ipset iptables"
+    if needed in raw:
+        return needed
     text = " ".join(raw.split())
     if getattr(exc, "choice", "") in {"volumes", "docker"} and text:
         return text

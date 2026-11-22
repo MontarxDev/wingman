@@ -218,6 +218,17 @@
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
+    <section id="step-network" hidden>
+      <h2>Network mode</h2>
+      <p class="note">One choice. Air-gap blocks outbound traffic except DNS, time, the directory, the log server, and backup. Online allows only the update list. The model hub is reached only by Wingman's downloader.</p>
+      <fieldset data-setting="network">
+        <legend>Network</legend>
+        <label class="check"><input type="radio" name="network" value="airgap" checked> Air-gapped. Finance and schools start here. Catalog refresh and model downloads stay off.</label>
+        <label class="check"><input type="radio" name="network" value="online"> Online, allowlist only. Small business starts here. Nothing is allowed that is not on the list.</label>
+      </fieldset>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
     <section id="step-memory" hidden>
       <h2>Personal memory</h2>
       <fieldset data-setting="memory">
@@ -952,6 +963,12 @@
         note.hidden = true;
       }
       refreshRolePreview();
+      const preset = picked("preset");
+      const networkValue = preset === "small-business" ? "online" : "airgap";
+      if (preset === "finance" || preset === "schools" || preset === "small-business" || preset === "email-contract") {
+        const network = document.querySelector('input[name="network"][value="' + networkValue + '"]');
+        if (network) network.checked = true;
+      }
     }
 
     function refreshRolePreview() {
@@ -1012,6 +1029,7 @@
         model: modelChosenByAdmin ? $("model").value : "",
         engine: engineMode(),
         preset: picked("preset"),
+        network_mode: picked("network") || "airgap",
         us_only: picked("us-only") === "on",
         memory_enabled: picked("memory") === "on",
         memory_user_toggle: picked("memory") === "on",

@@ -218,7 +218,7 @@ class BrandingTests(unittest.TestCase):
                 "logo_light_b64": base64.b64encode(SVG).decode(),
                 "favicon_b64": base64.b64encode(tiny_png()).decode(),
                 "confirm": "SAVE",
-                "totp": code,
+                "totp": totp_code(SECRET, int(time.time()) - 30),
             },
             admin,
         )["branding"]

@@ -100,11 +100,18 @@ def normalize(raw: dict) -> dict:
         if engine not in {"ollama", "vllm", "both"}:
             raise ValueError("engine must be ollama, vllm, or both")
         answers["engine"] = engine
-    from lib.models import apply_preset_roles
+    from lib.models import ROLE_PRESETS, apply_preset_roles
 
     # A preset fills in gaps. An explicit US-only switch and a supplied role
     # map stay. Finance does not replace a model the admin already chose.
     answers.update(apply_preset_roles(answers))
+    from lib.network import mode_for_preset
+
+    preset_name = str(answers.get("preset") or "")
+    if answers.get("network_mode"):
+        answers["network_mode"] = mode_for_preset(str(answers.get("network_mode")))
+    else:
+        answers["network_mode"] = mode_for_preset(preset_name if preset_name in ROLE_PRESETS else str(answers.get("network_mode") or ""))
     from lib.branding import BrandingError, accept_answers
 
     try:
@@ -304,6 +311,25 @@ def _run(
 
 
 def prepare_host(answers: dict, log=log_print) -> None:
+    from lib.network import UPDATES_WINDOW, NetworkError, enforced_airgap, ensure_setup_packages, seed_installed_mode
+
+    # Packages first. A failed apt must not leave network-mode.json behind.
+    try:
+        ensure_setup_packages(STATE)
+    except NetworkError as exc:
+        raise SystemExit(str(exc)) from None
+    offline = _previous_install(STATE) and enforced_airgap(STATE)
+    if offline:
+        from lib.network import supply_rows_from_lock, supply_rows_match
+
+        rows = supply_rows_from_lock((ROOT / "supply" / "binaries.lock").read_text())
+        if not supply_rows_match(rows, Path("/usr/local/bin")):
+            raise SystemExit(UPDATES_WINDOW)
+    # Before any package download or unit. The boot service is for the next
+    # boot, and a missing mode file must not become air-gap in the middle of setup.
+    # Saved before the seed: a pacman failure must not leave a file this run created.
+    had_mode = (STATE / "network-mode.json").exists()
+    seed_installed_mode(STATE, str(answers.get("network_mode") or "airgap"))
     env = os.environ.copy()
     if answers.get("skip_firewall") or answers.get("e2e"):
         env["WINGMAN_SKIP_FIREWALL"] = "1"
@@ -315,8 +341,15 @@ def prepare_host(answers: dict, log=log_print) -> None:
     if answers.get("e2e"):
         env["WINGMAN_SKIP_SUPPLY"] = "1"
         env["WINGMAN_SKIP_EGRESS"] = "1"
+    if offline:
+        env["WINGMAN_OFFLINE_HOST"] = "1"
     env["WINGMAN_SETUP_PORT"] = str(setup_port())
-    _run(["bash", str(ROOT / "scripts" / "host_setup.sh")], log, env=env)
+    try:
+        _run(["bash", str(ROOT / "scripts" / "host_setup.sh")], log, env=env)
+    except Exception:
+        if not had_mode:
+            (STATE / "network-mode.json").unlink(missing_ok=True)
+        raise
 
 
 def pull_services(env: dict) -> list[str]:
@@ -851,6 +884,10 @@ def ensure_scanner_wheelhouse(base: Path, answers: dict, log, stage=None, update
     try:
         require_locked_wheelhouse(folder, lock)
     except WheelhouseError as missing:
+        if _airgap_reuses_images() and not answers.get("e2e") and not answers.get("skip_supply"):
+            from lib.network import UPDATES_WINDOW
+
+            raise RuntimeError(UPDATES_WINDOW) from missing
         if missing.closed or answers.get("e2e") or answers.get("skip_supply"):
             raise RuntimeError(wheelhouse_failure(missing, closed=missing.closed)) from missing
         log("The bundled SkillSpector wheelhouse is missing. Staging it needs python3-pip and the package index.")
@@ -872,7 +909,7 @@ def ensure_scanner_wheelhouse(base: Path, answers: dict, log, stage=None, update
     if update is not None:
         update()
         return
-    if answers.get("e2e") or answers.get("skip_supply"):
+    if answers.get("e2e") or answers.get("skip_supply") or _airgap_reuses_images():
         return
     from lib.wheel_update import INSTALL_BUDGET_SECONDS, refresh_signed_wheelhouse
 
@@ -885,6 +922,20 @@ def install_skillspector(answers: dict, log, run=None) -> bool:
         log("SkillSpector download skipped for this run.")
         return False
     script = ROOT / "scripts" / "install_skillspector.sh"
+    if run is None and _airgap_reuses_images():
+        from lib.network import UPDATES_WINDOW
+        from lib.skillspector import WheelhouseError, require_locked_wheelhouse
+
+        lock = json.loads((ROOT / "supply" / "skillspector.lock.json").read_text())
+        try:
+            require_locked_wheelhouse(ROOT / "supply" / "wheels", lock)
+        except WheelhouseError as exc:
+            raise RuntimeError(UPDATES_WINDOW) from exc
+        log("Air-gap is on. SkillSpector uses the wheelhouse already on this server.")
+        env = os.environ.copy()
+        env["WINGMAN_SKILLSPECTOR_WHEELHOUSE"] = str(ROOT / "supply" / "wheels")
+        _run(["bash", str(script)], log, env=env)
+        return True
     if run is None:
         from lib.skillspector import stage_locked_wheelhouse
 
@@ -1053,7 +1104,10 @@ def _apply(raw: dict, log=log_print) -> dict:
         if "secret" not in key and "password" not in key and key not in {"allow_unfit", "model_warning"}
     }
     from lib.branding import commit as commit_brand
+    from lib.network import seed_installed_mode
 
+    # Before answers.json exists, so a first install is not mistaken for a re-run.
+    seed_installed_mode(STATE, str(answers.get("network_mode") or "airgap"))
     if answers.get("branding") or brand_assets:
         commit_brand(STATE / "runtime", dict(answers.get("branding") or {}), brand_assets)
     (STATE / "answers.json").write_text(json.dumps(saved, indent=2) + "\n")
@@ -1092,7 +1146,7 @@ def _apply(raw: dict, log=log_print) -> dict:
     write_memory_mount(str(answers.get("storage_root") or ""))
     for line in download_plan_lines(env, gpu=gpu_present):
         log(line)
-    if env.get("WINGMAN_E2E") != "1":
+    if downloads_need_free_space(env):
         require_download_space(env, gpu=gpu_present)
     if pull_only:
         log("This run only downloads images and models. Setup is not finished until you install again without --pull-only.")
@@ -1105,7 +1159,8 @@ def _apply(raw: dict, log=log_print) -> dict:
     if hold_updates:
         online.write_text('services:\n  vllm:\n    environment:\n      HF_HUB_OFFLINE: "0"\n')
         updates.write_text("open\n")
-        updates.chmod(0o600)
+        _group_readable(updates)
+        _group_readable(STATE / "egress-extra.txt")
         if hasattr(log, "begin"):
             log.begin("egress-open")
         log("Opening registry and model-host egress for this install.")
@@ -1120,13 +1175,15 @@ def _apply(raw: dict, log=log_print) -> dict:
         if hasattr(log, "begin"):
             log.begin("images")
         ensure_scanner_wheelhouse(ROOT, answers, log)
-        log("Downloading container images. The log keeps errors only. The status line shows the download.")
         services = pull_services(env)
-        _compose(env, log, "pull", *services, progress="json")
+        if _airgap_reuses_images():
+            log("Air-gap is on. Container images already on this server are reused.")
+        else:
+            log("Downloading container images. The log keeps errors only. The status line shows the download.")
+            _compose(env, log, "pull", *services, progress="json")
         built = ["skillspector"]
         if "code" in profiles_for(env):
             built.insert(0, "code-runner")
-        log("Building the code runner and SkillSpector before replacing the copies that are running.")
         if not answers.get("e2e") and not answers.get("skip_supply"):
             from lib.image_wheels import CODE_RUNNER_REQUIREMENTS, ensure_wheels, wheel_platforms
 
@@ -1138,19 +1195,20 @@ def _apply(raw: dict, log=log_print) -> dict:
         # plain keeps the build's own error text. quiet swallows it, and the
         # installer would only say that a command stopped. network: host is
         # not set: Docker 29 bake rejects it without --allow=network.host.
-        _compose(env, log, "build", *built, progress="plain")
+        _build_local_images(env, log, built)
 
     def _start_stack() -> None:
+        reuse = _airgap_reuses_images()
         if pull_only:
-            _compose(env, log, "up", "-d", "--build", "--force-recreate", "ollama")
+            _compose(env, log, *up_arguments(reuse, "--build", "--force-recreate", "ollama"))
             return
         if hasattr(log, "begin"):
             log.begin("assistant")
         log("Starting containers. Volumes are kept, so an engine change does not delete chats or models.")
         if hold_updates:
-            _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans", extra_files=(str(online),))
+            _compose(env, log, *up_arguments(reuse, "--build", "--force-recreate", "--remove-orphans"), extra_files=(str(online),))
         else:
-            _compose(env, log, "up", "-d", "--build", "--force-recreate", "--remove-orphans")
+            _compose(env, log, *up_arguments(reuse, "--build", "--force-recreate", "--remove-orphans"))
 
     if pull_only:
         _download_images()
@@ -1175,9 +1233,9 @@ def _apply(raw: dict, log=log_print) -> dict:
     download_installed_models(env, log)
     if hasattr(log, "begin"):
         log.begin("embed")
-    log(f"Downloading the embedding model ({embed_pull}).")
-    _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", embed_pull)
-    _verify_ollama_model(env, log, embed_pull)
+    _pull_or_keep_model(env, log, embed_pull)
+    if env.get("WINGMAN_RERANKER") == "ibm-granite/granite-embedding-reranker-english-r2" and not answers.get("e2e"):
+        _preseed_reranker(env, log)
     if not pull_only:
         # Direct to the proxy, not through the guard. The first call loads the
         # model. The second shows whether a later knowledge create is past that.
@@ -1228,7 +1286,7 @@ def _apply(raw: dict, log=log_print) -> dict:
         _run(["bash", str(ROOT / "scripts" / "egress.sh")], log)
         if hasattr(log, "begin"):
             log.begin("restart")
-        _compose(env, log, "up", "-d", "--build", "--force-recreate")
+        _compose(env, log, *up_arguments(_airgap_reuses_images(), "--build", "--force-recreate"))
     if not answers.get("e2e"):
         if hasattr(log, "begin"):
             log.begin("check")
@@ -1249,6 +1307,9 @@ def _apply(raw: dict, log=log_print) -> dict:
     log("Restricting models to the selected groups.")
     _run(["python3", str(ROOT / "scripts" / "apply_access.py")], log, env={**os.environ, "WINGMAN_ENV": str(env_path), "WINGMAN_WEBUI": "http://127.0.0.1"})
     _close_setup_port()
+    from lib.network import enforce_installed_mode
+
+    enforce_installed_mode(STATE)
     if hasattr(log, "begin"):
         log.begin("ready")
     address = lan_ip()
@@ -1710,6 +1771,299 @@ def _retire_laya(log, runner=None, *, env_path=None, src=None, functions_dir=Non
     return done
 
 
+def _preseed_reranker(env: dict, log) -> None:
+    """Download the pinned Granite reranker into the Hugging Face cache.
+
+    Search can keep using it after the server returns to air-gap. A later
+    air-gapped run keeps a snapshot that is already there.
+    """
+    from lib.models import download_hf_snapshot, preseed_granite_cache
+    from lib.network import download_refusal
+
+    cache = Path(env.get("WINGMAN_HF_CACHE") or "/var/lib/wingman/hf-cache")
+    log(f"Pre-seeding the Granite reranker into {cache} so search works while the network is closed.")
+    reason = download_refusal(STATE)
+
+    def fetch(candidate, folder, revision):
+        if reason and not any(Path(folder).glob("*")):
+            raise RuntimeError(NEED_WINDOW)
+        if reason:
+            return
+        download_hf_snapshot(candidate, folder, revision)
+
+    try:
+        preseed_granite_cache(cache, fetch, env)
+    except RuntimeError as exc:
+        if str(exc) == NEED_WINDOW:
+            _refuse_new_download(reason)
+        raise
+
+
+NEED_WINDOW = "This change needs a download. Open an online window first."
+
+
+def _group_readable(path: Path) -> None:
+    """0640 root:wingman so the egress proxy can read the file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_text("")
+    os.chmod(path, 0o640)
+    try:
+        import grp
+
+        os.chown(path, 0, grp.getgrnam("wingman").gr_gid)
+    except (OSError, KeyError):
+        pass
+
+
+def _airgap_reuses_images() -> bool:
+    from lib.network import enforced_airgap
+
+    return enforced_airgap(STATE)
+
+
+def downloads_need_free_space(env: dict) -> bool:
+    """An air-gapped re-run keeps the images it has, so the disk check does not apply."""
+    if str(env.get("WINGMAN_E2E") or "") == "1":
+        return False
+    return not _airgap_reuses_images()
+
+
+def _local_build_image(env: dict, service: str) -> str:
+    version = str(env.get("WINGMAN_VERSION") or "").strip() or "0"
+    return f"wingman-{service}:{version}"
+
+
+def _image_present(image: str, log) -> bool:
+    try:
+        return _run(["docker", "image", "inspect", image], log, check=False) == 0
+    except OSError:
+        return False
+
+
+def _build_local_images(env: dict, log, services: list[str]) -> None:
+    """Build skillspector and the code runner.
+
+    An air-gapped re-run keeps an image that is already on disk. A missing
+    image is built without pulling a base, and a failed build asks for an
+    online window instead of leaving a half-written container.
+    """
+    if not services:
+        return
+    if not _airgap_reuses_images():
+        log("Building the code runner and SkillSpector before replacing the copies that are running.")
+        _compose(env, log, "build", *services, progress="plain")
+        return
+    missing: list[str] = []
+    for service in services:
+        image = _local_build_image(env, service)
+        if _image_present(image, log):
+            log(f"{image} is already on this server.")
+            continue
+        missing.append(service)
+    if not missing:
+        return
+    log("Building from images already on this server. Base images are not pulled.")
+    try:
+        _compose(env, log, "build", "--pull=false", *missing, progress="plain")
+    except (RuntimeError, OSError):
+        from lib.network import download_refusal
+
+        _refuse_new_download(download_refusal(STATE) or "The server is air-gapped.")
+
+
+def up_arguments(reuse: bool, *tail: str) -> tuple[str, ...]:
+    """docker compose up. An air-gapped re-run does not pull or rebuild images."""
+    pull = ("--pull", "never") if reuse else ()
+    args = tuple(arg for arg in tail if not (reuse and arg == "--build"))
+    return ("up", "-d", *pull, *args)
+
+
+def _refuse_new_download(reason: str) -> None:
+    from lib.security.auditlog import append_event
+
+    append_event(STATE / "audit", "model.download.refused", {"actor": "installer", "reason": reason})
+    raise RuntimeError(NEED_WINDOW)
+
+
+CHECK_FAILED = "This model failed its check. Open an online window to re-download it."
+
+
+def _existing_model(env: dict, log, model: str) -> str:
+    """verified, unpinned, present, or missing. The check does not delete a copy."""
+    from lib.models import MismatchError, ReadError, UnpinnedError
+
+    try:
+        _verify_ollama_model(env, log, model, remove_on_failure=False)
+    except UnpinnedError:
+        return "unpinned"
+    except MismatchError:
+        return "present"
+    except (ReadError, SystemExit, OSError):
+        return "missing"
+    return "verified"
+
+
+def _roles_using_tag(env: dict, model: str) -> list[str]:
+    """Roles whose saved tag is this model. The install window has no live role yet."""
+    from lib.models import ROLES, find_candidate
+    from lib.network import install_window_open, load_state
+    from lib.render_env import pin_embed
+
+    state = load_state(STATE)
+    if state.get("applied") is False or install_window_open(state):
+        return []
+    try:
+        wanted = pin_embed(model)
+    except ValueError:
+        wanted = model
+
+    def matches(raw) -> bool:
+        text = str(raw or "").strip()
+        if not text:
+            return False
+        try:
+            pinned = pin_embed(text)
+        except ValueError:
+            pinned = text
+        if text == model or pinned == wanted:
+            return True
+        item = find_candidate(text)
+        if item is None or not item.ollama_tag:
+            return False
+        try:
+            return pin_embed(item.ollama_tag) == wanted
+        except ValueError:
+            return item.ollama_tag == wanted
+
+    found: list[str] = []
+    for role in ROLES:
+        values = [env.get(f"WINGMAN_ROLE_{role.upper()}")]
+        if role == "main":
+            values.extend([env.get("WINGMAN_MODEL"), env.get("WINGMAN_OLLAMA_MODEL")])
+        if role == "embed":
+            values.append(env.get("WINGMAN_EMBED_MODEL"))
+        if any(matches(value) for value in values):
+            found.append(role)
+    return found
+
+
+def _remove_model(env: dict, log, model: str) -> None:
+    _compose(env, log, "exec", "-T", "ollama", "ollama", "rm", model, check=False)
+
+
+def _mark_role_broken(model: str, roles: list[str]) -> None:
+    """The role stops being live. The saved assignment is left as it is."""
+    from lib.security.auditlog import append_event
+    from lib.security.controls import queue_alerts
+
+    named = roles or ["model"]
+    path = STATE / "broken-roles.json"
+    body: dict = {}
+    try:
+        if path.is_file():
+            loaded = json.loads(path.read_text() or "{}")
+            if isinstance(loaded, dict):
+                body = loaded
+    except (OSError, json.JSONDecodeError):
+        body = {}
+    alerts = []
+    for role in named:
+        body[role] = {"model": model, "status": "broken", "reason": CHECK_FAILED}
+        alerts.append(f"Role {role} is broken. {CHECK_FAILED}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(body, indent=2) + "\n")
+    try:
+        os.chmod(temporary, 0o640)
+    except OSError:
+        pass
+    os.replace(temporary, path)
+    queue_alerts(STATE / "alert-outbox.jsonl", alerts, "wingman")
+    append_event(
+        STATE / "audit",
+        "model.check.failed",
+        {"actor": "installer", "model": model, "roles": named, "reason": CHECK_FAILED},
+    )
+
+
+def _replace_bad_model(env: dict, log, model: str, pull, check) -> None:
+    """A present tag failed its hash. A verified tag is the only one that stays.
+
+    Online, a window, and the install window remove it and pull it again.
+    A second failure removes that pull and raises. A tag a live role is
+    already serving is not removed and the role is not rewritten. Air-gap
+    cannot pull, so the copy is removed, the role is marked broken, and the
+    run stops.
+    """
+    from lib.models import DigestError
+    from lib.network import enforced_airgap
+
+    roles = _roles_using_tag(env, model)
+    if enforced_airgap(STATE):
+        _remove_model(env, log, model)
+        _mark_role_broken(model, roles)
+        raise RuntimeError(CHECK_FAILED)
+    if roles:
+        listed = ", ".join(roles)
+        raise RuntimeError(f"{model} failed its check. {listed} is using it, so the role was left unchanged.")
+    _remove_model(env, log, model)
+    log(f"Downloading the Ollama model ({model}).")
+    pull()
+    try:
+        check()
+    except (DigestError, RuntimeError, SystemExit, OSError):
+        if not _roles_using_tag(env, model):
+            _remove_model(env, log, model)
+        raise
+
+
+def _ensure_model(env: dict, log, model: str, pull, check) -> None:
+    """Keep a tag that verifies. Pull a missing tag. Replace a bad one."""
+    from lib.network import download_refusal
+
+    found = _existing_model(env, log, model)
+    if found == "verified":
+        log(f"{model} is already on this server.")
+        return
+    if found == "unpinned":
+        from lib.security.controls import queue_alerts
+
+        log(f"{model} has no recorded hash and was left as it is.")
+        queue_alerts(
+            STATE / "alert-outbox.jsonl",
+            [f"{model} has no recorded hash and was left as it is."],
+            "wingman",
+        )
+        return
+    if found == "present":
+        _replace_bad_model(env, log, model, pull, check)
+        return
+    reason = download_refusal(STATE)
+    if reason:
+        _refuse_new_download(reason)
+    log(f"Downloading the Ollama model ({model}).")
+    pull()
+    check()
+
+
+def _pull_or_keep_model(env: dict, log, model: str) -> None:
+    """Keep a tag only when its hash matches. Pull a tag that is missing."""
+
+    def pull() -> None:
+        _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", model)
+
+    def check() -> None:
+        _verify_after_pull(env, log, model)
+
+    _ensure_model(env, log, model, pull, check)
+
+
+def _verify_after_pull(env: dict, log, model: str) -> None:
+    """A failed check must not delete a tag a live role is already using."""
+    _verify_ollama_model(env, log, model, remove_on_failure=not _roles_using_tag(env, model))
+
+
 def download_installed_models(env: dict, log, *, compose=None, verify=None) -> list[str]:
     """Pull and hash-check every chat role except the embedding model.
 
@@ -1717,6 +2071,7 @@ def download_installed_models(env: dict, log, *, compose=None, verify=None) -> l
     afterwards. A reranker with no Ollama tag is left for its own snapshot.
     """
     from lib.models import OriginError, find_candidate, install_ollama_pulls
+    from lib.network import download_refusal
 
     embed_pull = str(env.get("WINGMAN_EMBED_MODEL") or "")
     embed_item = find_candidate(embed_pull)
@@ -1730,11 +2085,17 @@ def download_installed_models(env: dict, log, *, compose=None, verify=None) -> l
         _compose(env, log, "exec", "-T", "ollama", "ollama", "pull", name)
 
     def default_verify(name: str) -> None:
-        _verify_ollama_model(env, log, name)
+        _verify_after_pull(env, log, name)
 
     pull = compose or default_compose
     check = verify or default_verify
+    reason = download_refusal(STATE)
     for name in names:
+        # A caller-supplied verify stands in for the pull check in tests.
+        # Production keeps a tag only when it verifies.
+        if reason or verify is None:
+            _ensure_model(env, log, name, lambda name=name: pull(name), lambda name=name: check(name))
+            continue
         log(f"Downloading the Ollama model ({name}).")
         pull(name)
         check(name)
@@ -1744,47 +2105,50 @@ def download_installed_models(env: dict, log, *, compose=None, verify=None) -> l
 def _verify_ollama_model(env: dict, log, model: str, *, remove_on_failure: bool = True) -> None:
     """Read the pulled manifest and the model blob, then refuse a hash mismatch.
 
-    A failed check removes the model before the error is raised, unless another
-    saved role already uses that tag.
+    A failed check removes the model before the error is raised when
+    remove_on_failure is set. The caller decides whether a live role may be touched.
+    UnpinnedError means the catalog has no pin. MismatchError means the copy
+    does not match. ReadError means the manifest or the weight could not be read.
     """
-    from lib.models import DigestError, find_candidate, model_layer_digest, verify_ollama_manifest
+    from lib.models import DigestError, MismatchError, ReadError, UnpinnedError, find_candidate, model_layer_digest, verify_ollama_manifest
 
     def remove() -> None:
         if not remove_on_failure:
             return
         _compose(env, log, "exec", "-T", "ollama", "ollama", "rm", model, check=False)
 
-    def fail(message: str, exc: BaseException | None = None) -> None:
+    def fail(error: DigestError, cause: BaseException | None = None) -> None:
         remove()
+        message = str(error)
         if not remove_on_failure:
-            message = (
-                f"{model} did not match the recorded file hash. "
-                "The copy already in use was left on disk, and this role was not changed."
-            )
-        raise RuntimeError(message) from exc
+            message = message.replace("The download was removed.", "The existing copy was kept.")
+            message = message.replace("was removed because", "was kept because")
+            message = message.replace("The file was refused.", "The existing copy was kept.")
+            message = f"{message} The copy already in use was left on disk, and this role was not changed."
+        raise type(error)(message) from (cause if cause is not None else error)
 
     item = find_candidate(model)
     if item is None or not dict(item.files).get("ollama-model"):
-        fail(f"No recorded file hash for {model}. The download was removed.")
+        fail(UnpinnedError(f"No recorded file hash for {model}. The download was removed."))
     try:
         manifest_text = _compose(env, log, "exec", "-T", "ollama", "cat", _ollama_manifest_path(model), return_output=True)
         manifest = json.loads(str(manifest_text))
     except (SystemExit, RuntimeError, json.JSONDecodeError, OSError) as exc:
-        fail(f"{model} was removed because its manifest could not be read.", exc)
+        fail(ReadError(f"{model} was removed because its manifest could not be read."), exc)
     try:
         digest = model_layer_digest(manifest)
     except DigestError as exc:
-        fail(f"{model} was removed because its manifest has no model layer.", exc)
+        fail(MismatchError(f"{model} was removed because its manifest has no model layer."), exc)
     blob = "/root/.ollama/models/blobs/sha256-" + digest.removeprefix("sha256:")
     try:
         summed = str(_compose(env, log, "exec", "-T", "ollama", "sha256sum", blob, return_output=True))
-    except (SystemExit, RuntimeError) as exc:
-        fail(f"{model} was removed because its weight hash could not be computed.", exc)
+    except (SystemExit, RuntimeError, OSError) as exc:
+        fail(ReadError(f"{model} was removed because its weight hash could not be computed."), exc)
     blob_sha = summed.split()[0] if summed.split() else ""
     try:
         verify_ollama_manifest(item, manifest, blob_sha)
     except DigestError as exc:
-        fail(str(exc), exc)
+        fail(exc)
     log(f"Checked the file hash for {model}.")
 
 

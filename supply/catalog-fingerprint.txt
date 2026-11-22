@@ -1,0 +1,4 @@
+# Fingerprint of the owner's catalog signing key.
+# The owner creates the offline signing key later, on one machine.
+# Do not generate that key in chat, in CI, or in this repository.
+# Replace this comment with the 40-character fingerprint when the public key is installed.
