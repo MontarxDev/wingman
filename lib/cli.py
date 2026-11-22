@@ -801,14 +801,19 @@ def _network_switch(args, mode: str, hours=None) -> None:
         )
     except NetworkError as exc:
         raise SystemExit(str(exc)) from exc
-    print(viewed["mode"])
+    from lib.network import switch_sentence
+
+    print(switch_sentence(viewed))
 
 
-def cmd_network_status(_args) -> None:
-    from lib.network import status_text
+def cmd_network_status(args) -> None:
+    from lib.network import status_sentence, status_text
 
     _require_root("network status")
-    print(status_text(setup.STATE))
+    if getattr(args, "json", False):
+        print(status_text(setup.STATE))
+        return
+    print(status_sentence(setup.STATE))
 
 
 def cmd_network_online(args) -> None:
@@ -849,7 +854,16 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
     A model that is already in use is checked on disk and returned. The
     air-gap refusal applies only to a real download, after that branch.
     """
-    from lib.models import DigestError, HF_DIR, download_hf_snapshot, ensure_allowed, find_candidate, install_snapshot, parse_flag
+    from lib.models import (
+        DigestError,
+        HF_DIR,
+        download_hf_snapshot,
+        ensure_allowed,
+        find_candidate,
+        hf_snapshot_ready,
+        install_snapshot,
+        parse_flag,
+    )
     from lib.render_env import pin_embed
 
     item = find_candidate(model_id)
@@ -858,6 +872,8 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
     if parse_flag(env.get("WINGMAN_US_ONLY")):
         ensure_allowed(model_id, us_only=True)
     if not item.ollama_tag:
+        if hf_snapshot_ready(item):
+            return item.id
         _refuse_model_download()
         dest = HF_DIR() / model_id.replace("/", "--")
         try:
@@ -963,9 +979,9 @@ def cmd_models_set(args) -> None:
             return
         if item.files:
             from lib.catalog_feed import hash_downloaded
-            from lib.models import DigestError
+            from lib.models import HF_DIR, DigestError
 
-            folder = setup.STATE / "models" / updated[role].replace("/", "--")
+            folder = HF_DIR() / updated[role].replace("/", "--")
             try:
                 hash_downloaded(item, folder)
             except DigestError as exc:
@@ -1380,7 +1396,7 @@ def cmd_uninstall(args) -> None:
     print("Wingman services stopped.")
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="wingman")
     sub = parser.add_subparsers(dest="command", required=True)
     install = sub.add_parser("install")
@@ -1545,21 +1561,23 @@ def main() -> None:
     help_cmd.set_defaults(func=cmd_help)
     network = sub.add_parser("network")
     network_sub = network.add_subparsers(dest="network_command", required=True)
-    network_sub.add_parser("status").set_defaults(func=cmd_network_status)
+    network_status = network_sub.add_parser("status")
+    network_status.add_argument("--json", action="store_true", help="Print key=value. Without this, print one sentence with the local time.")
+    network_status.set_defaults(func=cmd_network_status)
     network_online = network_sub.add_parser("online")
     network_online.add_argument("--reason", required=True)
-    network_online.add_argument("--confirm", required=True)
+    network_online.add_argument("--confirm", required=True, help="Type ONLINE to confirm.")
     network_online.add_argument("--totp", default="")
     network_online.set_defaults(func=cmd_network_online)
     network_airgap = network_sub.add_parser("airgap")
     network_airgap.add_argument("--reason", required=True)
-    network_airgap.add_argument("--confirm", required=True)
+    network_airgap.add_argument("--confirm", required=True, help="Type AIRGAP to confirm. airgap is the command. The server is called air-gapped.")
     network_airgap.add_argument("--totp", default="")
     network_airgap.set_defaults(func=cmd_network_airgap)
     network_window = network_sub.add_parser("window")
     network_window.add_argument("--hours", type=int, default=2)
     network_window.add_argument("--reason", required=True)
-    network_window.add_argument("--confirm", required=True)
+    network_window.add_argument("--confirm", required=True, help="Type WINDOW to confirm this online window.")
     network_window.add_argument("--totp", default="")
     network_window.set_defaults(func=cmd_network_window)
     domain = sub.add_parser("domain")
@@ -1569,7 +1587,12 @@ def main() -> None:
     uninstall.add_argument("--purge", action="store_true")
     uninstall.add_argument("--yes", action="store_true")
     uninstall.set_defaults(func=cmd_uninstall)
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv=None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.command not in {"help", "version"} and os.geteuid() != 0:
         raise SystemExit(f"Run as root: sudo wingman {args.command}")
     try:

@@ -713,39 +713,39 @@ _IMAGE_GB = {
 
 
 def _installed_pinned_tags(names: list[str]) -> set[str]:
-    """Tags `ollama list` already shows with the catalog model-layer digest.
+    """Tags whose container manifest model layer matches the catalog pin.
 
-    A missing `ollama` command, a timeout, or a failed list means nothing is
-    treated as already installed.
+    The manifest is read with `compose exec -T ollama cat`. Any error means
+    the tag is not installed. This does not call `_verify_ollama_model`,
+    because that check can delete a model.
     """
-    from lib.models import find_candidate
+    from lib.models import find_candidate, model_layer_digest
 
-    try:
-        completed = subprocess.run(
-            ["ollama", "list"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return set()
-    if completed.returncode != 0:
-        return set()
-    listing = completed.stdout or ""
     found: set[str] = set()
     for name in names:
         item = find_candidate(name)
         pin = str(dict(item.files).get("ollama-model") or "") if item is not None else ""
         if not pin:
             continue
-        for line in listing.splitlines():
-            fields = line.split()
-            if not fields or fields[0] != name:
-                continue
-            if pin in line.replace("sha256:", ""):
-                found.add(name)
-                break
+        wanted = pin.removeprefix("sha256:")
+        try:
+            text = _compose(
+                {},
+                log_print,
+                "exec",
+                "-T",
+                "ollama",
+                "cat",
+                _ollama_manifest_path(name),
+                check=False,
+                return_output=True,
+            )
+            manifest = json.loads(str(text or ""))
+            digest = model_layer_digest(manifest).removeprefix("sha256:")
+        except Exception:
+            continue
+        if digest == wanted:
+            found.add(name)
     return found
 
 
@@ -846,10 +846,16 @@ def _write_htpasswd(env: dict) -> None:
         raise RuntimeError("Could not hash the admin password for the local admin gate.")
     path = STATE / "oauth2.htpasswd"
     path.write_text(f"{email}:{hashed}\n")
-    # oauth2-proxy runs as a non-root user and reads this mount. Mode 0644 is
-    # required inside the container. /etc/wingman stays mode 0750, so other
-    # accounts on the host still cannot open the file.
-    path.chmod(0o644)
+    # root and the oauth2-proxy group can read this. Other accounts cannot.
+    # /etc/wingman stays mode 0750, so the directory is a second gate.
+    path.chmod(0o640)
+    try:
+        import pwd
+
+        proxy = pwd.getpwnam("oauth2-proxy")
+        os.chown(path, 0, proxy.pw_gid)
+    except (KeyError, OSError):
+        pass
 
 
 def _write_secrets(env: dict) -> None:
@@ -1250,10 +1256,16 @@ def _apply(raw: dict, log=log_print) -> dict:
     write_model_proxy_file(STATE, use_proxy=hold_updates)
     online = STATE / "hf-online.yml"
     updates = STATE / "egress-updates-open"
+    updates_lock = None
     if hold_updates:
+        from lib.network import hold_updates_download
+
         online.write_text('services:\n  vllm:\n    environment:\n      HF_HUB_OFFLINE: "0"\n')
         updates.write_text("open\n")
         _group_readable(updates)
+        # Held until this process closes the downloads. A concurrent
+        # `network online` must not delete the flag while the lock is held.
+        updates_lock = hold_updates_download(STATE)
         _group_readable(STATE / "egress-extra.txt")
         if hasattr(log, "begin"):
             log.begin("egress-open")
@@ -1339,8 +1351,12 @@ def _apply(raw: dict, log=log_print) -> dict:
         _compose(env, log, "exec", "-T", "open-webui", "python3", "-m", "lib.embed_warm", embed_pull)
     if pull_only:
         if hold_updates:
+            from lib.network import release_updates_download
+
             if updates.exists():
                 updates.unlink()
+            release_updates_download(updates_lock)
+            updates_lock = None
             if online.exists():
                 online.unlink()
             if hasattr(log, "begin"):
@@ -1370,8 +1386,12 @@ def _apply(raw: dict, log=log_print) -> dict:
         log("Waiting for vLLM to load its AWQ or GPTQ weights.")
         _wait_vllm(env, log)
     if hold_updates:
+        from lib.network import release_updates_download
+
         if updates.exists():
             updates.unlink()
+        release_updates_download(updates_lock)
+        updates_lock = None
         if online.exists():
             online.unlink()
         if hasattr(log, "begin"):
@@ -1893,7 +1913,10 @@ def _preseed_reranker(env: dict, log) -> None:
         raise
 
 
-NEED_WINDOW = "This change needs a download. Open an online window first."
+NEED_WINDOW = (
+    "This change needs a download. Open an online window first. "
+    "Run: sudo wingman network window --hours 2 --reason \"<why>\" --confirm WINDOW"
+)
 
 
 def _group_readable(path: Path) -> None:
@@ -2232,6 +2255,8 @@ def _verify_ollama_model(env: dict, log, model: str, *, remove_on_failure: bool 
     try:
         digest = model_layer_digest(manifest)
     except DigestError as exc:
+        if "empty" in str(exc).lower():
+            fail(exc)
         fail(MismatchError(f"{model} was removed because its manifest has no model layer."), exc)
     blob = "/root/.ollama/models/blobs/sha256-" + digest.removeprefix("sha256:")
     try:

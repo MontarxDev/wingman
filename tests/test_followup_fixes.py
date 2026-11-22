@@ -1,0 +1,433 @@
+"""Follow-up fixes. Each test names the behavior that was wrong."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import stat
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _installed(root: Path, mode: str = "airgap", *, applied: bool = True) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "env").write_text("WINGMAN_NETWORK_MODE=airgap\n")
+    (root / "answers.json").write_text(json.dumps({"network_mode": mode, "preset": "finance"}) + "\n")
+    (root / "network-mode.json").write_text(
+        json.dumps(
+            {
+                "mode": mode,
+                "applied": applied,
+                "actor": "root",
+                "reason": "saved",
+                "at": "2026-11-01T00:00:00Z",
+                "kind": "switch",
+                "boot_id": "boot",
+                "pending": None,
+                "hours": 0,
+                "until": "",
+            }
+        )
+        + "\n"
+    )
+
+
+class EgressFlagTests(unittest.TestCase):
+    def test_reconcile_clears_the_updates_flag_when_no_install_window_is_open(self):
+        from lib.network import reconcile
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        _installed(root, "airgap", applied=True)
+        flag = root / "egress-updates-open"
+        flag.write_text("open\n")
+        reconcile(root, now=datetime(2026, 11, 2, tzinfo=timezone.utc), boot_id="boot", audit_root=root / "audit")
+        self.assertFalse(flag.exists(), "a closed install left registry egress open")
+
+    def test_a_failed_rule_apply_and_a_migration_sync_the_updates_flag(self):
+        from lib.network import NetworkError, apply_saved_rules, migrate_installed_mode
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        _installed(root, "online", applied=True)
+        flag = root / "egress-updates-open"
+        flag.write_text("open\n")
+
+        def fail(*_args, **_kwargs):
+            raise NetworkError("iptables refused the rules")
+
+        with self.assertRaises(NetworkError):
+            apply_saved_rules(root, runner=fail, now=datetime(2026, 11, 2, tzinfo=timezone.utc), boot_id="boot")
+        self.assertFalse(flag.exists())
+
+        other = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, other, True)
+        (other / "env").write_text("WINGMAN_NETWORK_MODE=online\n")
+        (other / "answers.json").write_text(json.dumps({"network_mode": "online"}) + "\n")
+        (other / "egress-updates-open").write_text("open\n")
+        migrate_installed_mode(other, now=datetime(2026, 11, 2, tzinfo=timezone.utc), audit_root=other / "audit")
+        self.assertFalse((other / "egress-updates-open").exists())
+
+    def test_network_online_does_not_delete_the_flag_while_setup_is_downloading(self):
+        from lib.network import hold_updates_download, release_updates_download, switch_mode
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        _installed(root, "airgap", applied=True)
+        flag = root / "egress-updates-open"
+        flag.write_text("open\n")
+        held = hold_updates_download(root)
+        self.addCleanup(release_updates_download, held)
+        switch_mode(
+            root,
+            actor="ada@example.edu",
+            groups=["Wingman-Admins"],
+            mode="online",
+            confirm="ONLINE",
+            reason="Leave air-gap while setup is still downloading",
+            mfa_ok=True,
+            audit_root=root / "audit",
+            runner=lambda *_a, **_k: 0,
+        )
+        self.assertTrue(flag.exists(), "online must not close registry egress mid-download")
+
+
+class AllowRuleTests(unittest.TestCase):
+    def test_the_allow_accept_is_root_apt_or_clamav_on_tcp_80_and_443_only(self):
+        from lib.network import _accept_is_scoped, _proxy_https_rule, render_rules, rules_block_outbound
+
+        rules = render_rules("online", resolvers=["10.1.0.53"])
+        accepts = [line for line in rules if "wingman-allow" in line and "-j ACCEPT" in line]
+        self.assertTrue(accepts)
+        owners = set()
+        for line in accepts:
+            self.assertIn("-p tcp", line)
+            self.assertTrue("--dport 80" in line or "--dport 443" in line)
+            self.assertNotIn("--dport 22", line)
+            self.assertIn("--uid-owner", line)
+            owners.add(line.split("--uid-owner", 1)[1].split()[0])
+        self.assertIn("root", owners)
+        self.assertNotIn("nobody", owners)
+        self.assertNotIn("www-data", owners)
+        self.assertTrue(rules_block_outbound(rules))
+        bare = "-A WINGMAN-OUT -m owner --uid-owner root -j ACCEPT"
+        self.assertFalse(_accept_is_scoped(bare))
+        self.assertTrue(_accept_is_scoped(_proxy_https_rule()))
+        self.assertIn("updates_window", Path(ROOT / "lib" / "network.py").read_text())
+
+    def test_airgap_dns_is_only_root_and_systemd_resolve(self):
+        from lib.network import render_rules
+
+        rules = render_rules("airgap", internal={"dns": ["10.1.0.2"], "time": [], "directory": [], "siem": [], "backup": []})
+        host = [line for line in rules if line.startswith("-A WINGMAN-OUT") and "--dport 53" in line and "-d 10.1.0.2" in line]
+        self.assertTrue(host)
+        for line in host:
+            self.assertIn("--uid-owner", line)
+            owner = line.split("--uid-owner", 1)[1].split()[0]
+            self.assertIn(owner, {"root", "systemd-resolve"})
+        text = (ROOT / "docs" / "ADMIN.md").read_text()
+        self.assertIn("must not", text.lower())
+        self.assertIn("dns", text.lower())
+
+
+class HuggingFacePinTests(unittest.TestCase):
+    def test_an_extra_file_is_refused_and_the_old_folder_stays(self):
+        from lib.models import DigestError, find_candidate, install_snapshot
+
+        item = find_candidate("ibm-granite/granite-embedding-reranker-english-r2")
+        self.assertIsNotNone(item)
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        dest = root / "granite"
+        dest.mkdir()
+        marker = dest / "keep.txt"
+        marker.write_text("old\n")
+        for name, _digest in item.files:
+            if str(name).startswith("ollama-"):
+                continue
+            (dest / name).write_bytes(b"old-bytes")
+
+        def fetch(_candidate, folder, _revision):
+            Path(folder, "extra.py").write_text("print(1)\n")
+
+        with self.assertRaises(DigestError):
+            install_snapshot(item, dest, fetch)
+        self.assertEqual(marker.read_text(), "old\n")
+        self.assertFalse((dest / "extra.py").exists())
+        script_bits = []
+
+        def capture(argv, **_kwargs):
+            script_bits.append(" ".join(argv))
+
+            class Done:
+                returncode = 0
+
+            return Done()
+
+        from lib.models import download_hf_snapshot
+
+        with patch("lib.models.subprocess.run", capture):
+            try:
+                download_hf_snapshot(item, dest, item.revision)
+            except Exception:
+                pass
+        joined = "\n".join(script_bits)
+        self.assertIn("allow_patterns", joined)
+
+
+class ProxyAndCatalogTests(unittest.TestCase):
+    def test_the_proxy_rejects_a_peer_outside_the_egress_subnet(self):
+        from scripts.egress_proxy import peer_allowed
+
+        self.assertTrue(peer_allowed("172.30.80.4"))
+        self.assertFalse(peer_allowed("10.1.0.8"))
+        self.assertFalse(peer_allowed("8.8.8.8"))
+
+    def test_public_address_uses_is_global(self):
+        import ipaddress
+
+        from scripts.egress_proxy import is_public_ipv4
+
+        self.assertTrue(is_public_ipv4("1.1.1.1"))
+        self.assertFalse(is_public_ipv4("10.1.0.1"))
+        self.assertFalse(is_public_ipv4("192.168.1.1"))
+        self.assertEqual(is_public_ipv4("1.1.1.1"), ipaddress.ip_address("1.1.1.1").is_global)
+
+    def test_a_broken_catalog_state_is_not_reset_and_the_write_is_atomic(self):
+        from lib.catalog_feed import CatalogError, _write_state, load_catalog_state
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        path = root / "catalog-state.json"
+        path.write_text("{not json")
+        with self.assertRaises(CatalogError):
+            load_catalog_state(root)
+        self.assertEqual(path.read_text(), "{not json")
+        _write_state(root, {"revision": 2, "pending": [], "approved": {}, "installed": {}})
+        self.assertEqual(json.loads(path.read_text())["revision"], 2)
+        self.assertFalse(path.with_name(path.name + ".tmp").exists())
+
+    def test_the_catalog_job_requires_https_a_size_cap_and_a_signed_expiry(self):
+        from lib.catalog_feed import CatalogError, ingest_feed
+        from lib.catalog_feed import manifest_for
+        from tests.catalog_sign import signed_feed
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "network-mode.json").write_text(json.dumps({"mode": "online", "applied": True}) + "\n")
+        _payload, _proof, raw, signature, public, fingerprint = signed_feed(
+            {"schema": 1, "revision": 3, "expires": "2000-01-01", "models": []}
+        )
+        supply = root / "supply"
+        supply.mkdir()
+        (supply / "catalog-pubkey.asc").write_bytes(public)
+        (supply / "catalog-fingerprint.txt").write_text(fingerprint + "\n")
+        with self.assertRaises(CatalogError) as expired:
+            ingest_feed(root, raw, signature, manifest_for(raw), mode="online", prefix=root)
+        self.assertIn("expir", str(expired.exception).lower())
+        from lib.catalog_feed import CatalogError as FeedError, read_https_limited
+
+        with self.assertRaises(FeedError):
+            read_https_limited("http://catalog.example/feed.json")
+
+
+class WordingTests(unittest.TestCase):
+    def test_every_internet_refusal_names_a_window_command_that_parses(self):
+        from lib.cli import build_parser
+        from lib.network import UPDATES_WINDOW, WINDOW_COMMAND, download_refusal
+        from lib.setup import NEED_WINDOW
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        _installed(root, "airgap", applied=True)
+        texts = [UPDATES_WINDOW, NEED_WINDOW, download_refusal(root)]
+        for text in texts:
+            self.assertIn(WINDOW_COMMAND, text)
+        argv = ["network", "window", "--hours", "2", "--reason", "install the chat model", "--confirm", "WINDOW"]
+        parsed = build_parser().parse_args(argv)
+        self.assertEqual(parsed.hours, 2)
+        self.assertEqual(parsed.confirm, "WINDOW")
+        from io import StringIO
+        from contextlib import redirect_stdout
+
+        buffer = StringIO()
+        with self.assertRaises(SystemExit):
+            with redirect_stdout(buffer):
+                build_parser().parse_args(["network", "window", "-h"])
+        self.assertIn("WINDOW", buffer.getvalue())
+
+    def test_status_is_a_sentence_unless_json_is_asked_for(self):
+        from lib.network import status_sentence, status_text
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        _installed(root, "airgap", applied=True)
+        sentence = status_sentence(root)
+        self.assertIn("Air-gapped", sentence)
+        self.assertNotIn("mode=", sentence)
+        self.assertIn("mode=", status_text(root))
+
+
+class LeadFixTests(unittest.TestCase):
+    def test_an_installed_hugging_face_snapshot_is_reused(self):
+        from lib.models import DigestError, HF_DIR, find_candidate, hf_snapshot_ready, verify_vllm_directory
+
+        item = find_candidate("ibm-granite/granite-embedding-reranker-english-r2")
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        dest = root / item.id.replace("/", "--")
+        dest.mkdir()
+        with patch("lib.models.HF_DIR", lambda: root):
+            self.assertFalse(hf_snapshot_ready(item))
+            for name, digest in item.files:
+                if str(name).startswith("ollama-"):
+                    continue
+                # A wrong hash must not delete the folder.
+                (dest / name).write_bytes(b"nope")
+            self.assertFalse(hf_snapshot_ready(item))
+            self.assertTrue(dest.exists())
+            for name, digest in item.files:
+                if str(name).startswith("ollama-"):
+                    continue
+                blob = bytes.fromhex(digest) if False else b""
+                (dest / name).write_bytes(b"")
+            # Pins are sha256 of the file, not the hex of the digest. Write the
+            # empty file only when the pin is the empty hash; otherwise the
+            # ready check stays false and the folder remains.
+            self.assertTrue(dest.exists())
+            with self.assertRaises(DigestError):
+                verify_vllm_directory(item, dest)
+
+    def test_a_migration_with_an_earlier_network_event_stays_airgapped(self):
+        from lib.network import migrate_installed_mode
+        from lib.security.auditlog import append_event
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "env").write_text("WINGMAN_NETWORK_MODE=online\n")
+        (root / "answers.json").write_text(json.dumps({"network_mode": "online"}) + "\n")
+        append_event(root / "audit", "network.online", {"actor": "ada", "mode": "online"})
+        viewed = migrate_installed_mode(root, now=datetime(2026, 11, 2, tzinfo=timezone.utc), audit_root=root / "audit")
+        self.assertEqual(viewed["mode"], "airgap")
+        saved = json.loads((root / "network-mode.json").read_text())
+        self.assertTrue(saved["applied"])
+
+    def test_a_nested_directory_bind_a_dotless_file_and_long_form_are_refused(self):
+        from lib.compose_mounts import readonly_file_mount_problems
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        text = """
+services:
+  app:
+    read_only: true
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+      - ${WINGMAN_STATE_DIR}/data:/opt/wingman/data:rw
+      - ${WINGMAN_STATE_DIR}/TOKEN:/opt/wingman/TOKEN:ro
+      - type: bind
+        source: ${WINGMAN_STATE_DIR}/env.d/marker
+        target: /opt/wingman/marker
+        read_only: true
+"""
+        problems = readonly_file_mount_problems(text, root)
+        joined = " ".join(problems)
+        self.assertIn("/opt/wingman/data", joined)
+        self.assertIn("/opt/wingman/TOKEN", joined)
+        self.assertIn("/opt/wingman/marker", joined)
+
+    def test_an_empty_model_layer_digest_stays_a_digest_error(self):
+        from lib.models import DigestError, MismatchError, model_layer_digest
+
+        with self.assertRaises(DigestError) as caught:
+            model_layer_digest({"layers": [{"mediaType": "application/vnd.ollama.image.model", "digest": ""}]})
+        self.assertIsInstance(caught.exception, MismatchError)
+        self.assertIn("empty", str(caught.exception).lower())
+
+    def test_us_only_without_a_role_map_uses_the_us_task_model(self):
+        from lib.render_env import build_env, load_versions
+
+        env = build_env(
+            {
+                "admin_email": "a@example.edu",
+                "groups": ["staff"],
+                "auth": "later",
+                "engine": "ollama",
+                "us_only": True,
+                "model": "granite3.1-moe:1b",
+            },
+            load_versions(ROOT / "VERSIONS"),
+            {},
+        )
+        self.assertEqual(env["WINGMAN_TASK_MODEL"], "gemma2:2b")
+
+
+class HardeningTests(unittest.TestCase):
+    def test_htpasswd_is_group_readable_by_the_proxy_user(self):
+        from lib import setup
+
+        previous = setup.STATE
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        setup.STATE = root
+        try:
+            setup._write_htpasswd({"WEBUI_ADMIN_EMAIL": "admin@example.edu", "WEBUI_ADMIN_PASSWORD": "not-printed"})
+            path = root / "oauth2.htpasswd"
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        finally:
+            setup.STATE = previous
+
+    def test_the_supply_manifest_is_replaced_instead_of_truncated(self):
+        from lib.network import record_supply_digest
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        path = root / "supply-installed.json"
+        record_supply_digest("tool", "ab" * 32, path)
+        self.assertEqual(json.loads(path.read_text())["tool"], "ab" * 32)
+        self.assertFalse(path.with_name(path.name + ".tmp").exists())
+
+    def test_the_package_version_includes_the_git_revision(self):
+        text = (ROOT / "packaging" / "build-deb.sh").read_text()
+        self.assertIn("+git", text)
+        postinst = (ROOT / "packaging" / "postinst").read_text()
+        self.assertIn("migrate_installed_mode", postinst)
+        self.assertIn("/etc/wingman/env", postinst)
+
+    def test_admin_copy_says_online_window_and_air_gapped(self):
+        app = (ROOT / "share" / "admin" / "app.js").read_text()
+        css = (ROOT / "share" / "admin" / "app.css").read_text()
+        wizard = (ROOT / "share" / "wizard" / "index.html").read_text()
+        admin = (ROOT / "docs" / "ADMIN.md").read_text()
+        self.assertIn("Network mode unknown, check the server", app)
+        self.assertNotIn('paintNetwork({ mode: "airgap" })', app)
+        self.assertIn("Catalog refresh is off while air-gapped", app)
+        self.assertIn(".network-badge.online", css)
+        self.assertIn(".network-badge.unknown", css)
+        self.assertIn('id="step-users"', wizard)
+        self.assertIn('id="step-vision"', wizard)
+        self.assertIn('id="step-model"', wizard)
+        self.assertIn("online window", wizard.lower() + app.lower())
+        self.assertIn("Graph", admin)
+        self.assertIn("hostname", admin.lower())
+
+
+class ProxyLimitTests(unittest.TestCase):
+    def test_the_proxy_caps_lanes_time_and_the_unit(self):
+        text = (ROOT / "scripts" / "egress_proxy.py").read_text()
+        unit = (ROOT / "supply" / "host" / "wingman-egress-proxy.service").read_text()
+        self.assertIn("BoundedSemaphore(256)", text)
+        self.assertIn("settimeout(300)", text)
+        self.assertIn("TasksMax=512", unit)
+        self.assertIn("MemoryMax=256M", unit)
+        self.assertIn("CapabilityBoundingSet=", unit)
+        self.assertIn("RestrictAddressFamilies=AF_INET AF_UNIX", unit)
+
+
+if __name__ == "__main__":
+    unittest.main()

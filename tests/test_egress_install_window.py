@@ -95,6 +95,7 @@ class InstallWindowProxyTests(unittest.TestCase):
                     "WINGMAN_EGRESS_UPDATES_FLAG": str(flag),
                     "WINGMAN_EGRESS_EXTRA": str(extra),
                     "WINGMAN_EGRESS_PROXY_BIND": "127.0.0.1",
+                    "WINGMAN_EGRESS_SUBNET": "127.0.0.0/8",
                     "WINGMAN_EGRESS_PROXY_PORT": str(port),
                 }
             )
@@ -174,6 +175,7 @@ class InstallWindowProxyTests(unittest.TestCase):
                     "WINGMAN_EGRESS_UPDATES_FLAG": str(flag),
                     "WINGMAN_EGRESS_EXTRA": str(extra),
                     "WINGMAN_EGRESS_PROXY_BIND": "127.0.0.1",
+                    "WINGMAN_EGRESS_SUBNET": "127.0.0.0/8",
                     "WINGMAN_EGRESS_PROXY_PORT": str(port),
                 }
             )
@@ -191,7 +193,7 @@ class InstallWindowProxyTests(unittest.TestCase):
             try:
                 _wait_until_listening(proc, out_path, err_path)
                 self.assertEqual(_verdict(port, "registry.ollama.ai", err_path), "denied")
-                open_args = argparse.Namespace(confirm="ONLINE", reason="Install a model", hours=2, totp="")
+                open_args = argparse.Namespace(confirm="WINDOW", reason="Install a model", hours=2, totp="")
                 close_args = argparse.Namespace(confirm="AIRGAP", reason="Downloads finished", hours=None, totp="")
                 with patch("lib.setup.STATE", state), patch("lib.cli._require_root"), patch("lib.cli._cli_totp"):
                     cmd_network_window(open_args)

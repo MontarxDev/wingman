@@ -142,8 +142,10 @@ def load_catalog_state(root: Path) -> dict:
         return state
     try:
         loaded = json.loads(path.read_text() or "{}")
-    except (OSError, json.JSONDecodeError):
+    except OSError:
         return state
+    except json.JSONDecodeError as exc:
+        raise CatalogError("The catalog state file is not valid JSON. It was not reset.") from exc
     if isinstance(loaded, dict):
         state.update(loaded)
     if not isinstance(state.get("pending"), list):
@@ -159,13 +161,25 @@ def _write_state(root: Path, state: dict) -> None:
     path = _state_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(state, indent=2) + "\n"
+    temporary = path.with_name(path.name + ".tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o600)
+    lock_path = path.with_name(path.name + ".lock")
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        os.fchmod(fd, 0o600)
-        os.write(fd, payload.encode())
+        import fcntl
+
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        fd = os.open(temporary, flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, payload.encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, path)
+        os.chmod(path, 0o600)
     finally:
-        os.close(fd)
+        os.close(lock_fd)
 
 
 def pinned_catalog_key(prefix: Path | None = None) -> tuple[bytes, str]:
@@ -188,6 +202,49 @@ def pinned_catalog_key(prefix: Path | None = None) -> tuple[bytes, str]:
     if not re.fullmatch(r"[0-9A-Fa-f]{40}", fingerprint or ""):
         raise CatalogError("The catalog public key is a placeholder. The catalog was refused.")
     return key, fingerprint.upper()
+
+
+def _require_signed_expiry(payload: dict, now: datetime | None) -> None:
+    """The expiry is inside the signed document. A missing or past date is refused."""
+    expires = str(payload.get("expires") or "").strip()
+    if not expires:
+        raise CatalogError("The signed catalog has no expiry date.")
+    try:
+        when = datetime.strptime(expires[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise CatalogError("The signed catalog expiry date is not valid.") from exc
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    if when.date() < moment.astimezone(timezone.utc).date():
+        raise CatalogError("The signed catalog has expired.")
+
+
+def note_stale_catalog(root: Path, *, days: int = 14) -> bool:
+    """Record an alert when the catalog is 14 days old or older."""
+    age = catalog_age_days(root)
+    if age is None or age < days:
+        return False
+    state = load_catalog_state(root)
+    alerts = [row for row in (state.get("alerts") or []) if isinstance(row, dict)]
+    if not any(row.get("label") == "catalog-stale" for row in alerts):
+        alerts.append({"label": "catalog-stale", "age_days": age})
+        state["alerts"] = alerts
+        _write_state(root, state)
+    return True
+
+
+def read_https_limited(url: str, *, limit: int = 8 * 1024 * 1024) -> bytes:
+    """Fetch one https document. http is refused. More than 8 MB is refused."""
+    import urllib.request
+
+    if not str(url).lower().startswith("https://"):
+        raise CatalogError("The catalog address must start with https://.")
+    with urllib.request.urlopen(url, timeout=30) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise CatalogError("The catalog feed is larger than 8 MB.")
+    return data
 
 
 def catalog_banner(revision: int, refreshed: str) -> str:
@@ -276,6 +333,7 @@ def ingest_feed(
     proof = checked["proof"]
     if not proof_covers(payload, proof):
         raise CatalogError("The catalog document has not passed signature verification.")
+    _require_signed_expiry(payload, now)
     try:
         load_catalog_document(payload, proof=proof)
     except ValueError as exc:

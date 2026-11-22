@@ -141,7 +141,9 @@ def _secret(text: str) -> bool:
 
 def plain_why(exc: BaseException, step_name: str) -> str:
     raw = str(exc).strip()
-    window = "needs the updates window: run wingman network window open"
+    from lib.network import UPDATES_WINDOW
+
+    window = UPDATES_WINDOW
     for line in raw.splitlines():
         stripped = line.strip()
         if stripped == window or (stripped.startswith("Wingman needs the ") and "Run: sudo apt install " in stripped):

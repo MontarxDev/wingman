@@ -217,7 +217,12 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
         )
     hybrid = bool(answers.get("hybrid_search")) and not answers.get("e2e") and not small_model and bool(reranker)
     raw_roles = answers.get("role_map") or {}
-    task_model = str(raw_roles.get("task") or "") if "task" in raw_roles else ("" if us_only else "qwen2.5:0.5b")
+    if "task" in raw_roles:
+        task_model = str(raw_roles.get("task") or "")
+    elif us_only:
+        task_model = "gemma2:2b"
+    else:
+        task_model = "qwen2.5:0.5b"
     chat_vllm = engine in {"vllm", "both"}
     chat_ollama = engine in {"ollama", "both"}
     docling = "docling" not in set(_csv(answers.get("skip_profiles"))) and not answers.get("skip_docling")

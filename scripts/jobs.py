@@ -222,17 +222,28 @@ def _state_root() -> Path:
 
 
 def catalog() -> int:
-    """Daily catalog refresh. Air-gap and a closed window do not fetch."""
-    import urllib.request
+    """Daily catalog refresh. Air-gap and a closed window do not fetch.
 
-    from lib.catalog_feed import CatalogError, ingest_feed, pinned_catalog_key
+    The feed must be https, at most 8 MB, and the signed document must name
+    an expiry. A catalog that is 14 days old or older raises an alert.
+    """
+    from lib.catalog_feed import CatalogError, ingest_feed, note_stale_catalog, pinned_catalog_key, read_https_limited
     from lib.network import downloads_open, effective_mode, load_state, reconcile
 
     root = _state_root()
     reconcile(root, audit_root=root / "audit")
     mode = effective_mode(load_state(root))
+    revision = 1
+    try:
+        from lib.catalog_feed import load_catalog_state
+
+        revision = int(load_catalog_state(root).get("revision") or 1)
+    except CatalogError:
+        revision = 1
+    if note_stale_catalog(root, days=14):
+        print("The catalog is 14 days old or older. Refresh it.")
     if not downloads_open(mode):
-        print("Catalog refresh is off while the server is air-gapped.")
+        print(f"Catalog refresh is off while air-gapped (revision {revision}).")
         return 0
     env_path = root / "env"
     url = ""
@@ -250,9 +261,9 @@ def catalog() -> int:
         return 0
     try:
         base = url.rstrip("/")
-        catalog_bytes = urllib.request.urlopen(base, timeout=30).read()
-        signature = urllib.request.urlopen(base + ".asc", timeout=30).read()
-        manifest = urllib.request.urlopen(base + ".sha256", timeout=30).read()
+        catalog_bytes = read_https_limited(base)
+        signature = read_https_limited(base + ".asc")
+        manifest = read_https_limited(base + ".sha256")
         ingest_feed(
             root,
             catalog_bytes,

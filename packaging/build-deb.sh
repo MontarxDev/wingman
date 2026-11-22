@@ -5,9 +5,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="$(tr -d '[:space:]' < "${ROOT}/VERSION")"
+# A unique Debian version per build, so an upgrade from 1.0.2 can be tested.
+# 1.0.2+git<sha> sorts after 1.0.2. postinst still treats an existing env as an upgrade.
+SHORT="$(git -C "${ROOT}" rev-parse --short=12 HEAD 2>/dev/null || echo nogit)"
+DEB_VERSION="${VERSION}+git${SHORT}"
 ARCH="amd64"
 STAGE="$(mktemp -d)"
-PKG="${STAGE}/wingman_${VERSION}_${ARCH}"
+PKG="${STAGE}/wingman_${DEB_VERSION}_${ARCH}"
 
 export TZ=UTC
 export LC_ALL=C
@@ -52,7 +56,7 @@ install -m 0755 "${ROOT}/packaging/postrm" "${PKG}/DEBIAN/postrm"
 
 cat > "${PKG}/DEBIAN/control" <<EOF
 Package: wingman
-Version: ${VERSION}
+Version: ${DEB_VERSION}
 Section: admin
 Priority: optional
 Architecture: ${ARCH}
@@ -147,11 +151,11 @@ normalize_modes "${PKG}"
 clamp_mtime "${PKG}"
 
 mkdir -p "${ROOT}/dist"
-DEB="${ROOT}/dist/wingman_${VERSION}_${ARCH}.deb"
+DEB="${ROOT}/dist/wingman_${DEB_VERSION}_${ARCH}.deb"
 dpkg-deb --root-owner-group --build "${PKG}" "${DEB}"
 (
   cd "${ROOT}/dist"
-  sha256sum "wingman_${VERSION}_${ARCH}.deb" > SHA256SUMS
+  sha256sum "wingman_${DEB_VERSION}_${ARCH}.deb" > SHA256SUMS
 )
 if command -v syft >/dev/null 2>&1; then
   syft "file:${DEB}" -o "spdx-json=${ROOT}/dist/sbom.spdx.json"

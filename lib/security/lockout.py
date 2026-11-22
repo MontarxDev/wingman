@@ -11,11 +11,6 @@ LIMIT = 5
 WINDOW_MINUTES = 15
 
 
-def internal_client(client: str) -> bool:
-    """True for a sign-in that came from this host, such as the installer."""
-    return (client or "").strip().lower() in {"127.0.0.1", "::1", "localhost"}
-
-
 def _now(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)

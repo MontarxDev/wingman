@@ -12,7 +12,7 @@ from pathlib import Path
 
 from lib.chatgate import Gate
 from lib.env_scope import scoped_env
-from lib.security.lockout import internal_client, note_failure
+from lib.security.lockout import note_failure
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -288,8 +288,6 @@ class ServiceSecretTests(unittest.TestCase):
 
 class InstallerLockoutTests(unittest.TestCase):
     def test_a_loopback_sign_in_does_not_extend_the_lock(self) -> None:
-        self.assertTrue(internal_client("127.0.0.1"))
-        self.assertFalse(internal_client("203.0.113.8"))
         root = Path(tempfile.mkdtemp())
         when = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
         sessions = root / "runtime" / "chat-sessions.json"

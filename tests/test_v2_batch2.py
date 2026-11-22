@@ -145,7 +145,8 @@ class NetworkRuleTests(unittest.TestCase):
         self.assertEqual(catalog_host("https://catalog.example.invalid:443/catalog.json"), "catalog.example.invalid")
         with self.assertRaises(NetworkError):
             catalog_host("https://catalog.example.invalid:8443/catalog.json")
-        self.assertIn("-A WINGMAN-OUT -m set --match-set wingman-allow dst -j ACCEPT", online)
+        self.assertIn("-A WINGMAN-OUT -m owner --uid-owner root -p tcp --dport 443 -m set --match-set wingman-allow dst -j ACCEPT", online)
+        self.assertNotIn("-A WINGMAN-OUT -m set --match-set wingman-allow dst -j ACCEPT", online)
         self.assertIn("-A WINGMAN-OUT -m owner --uid-owner wingman-download -m set --match-set wingman-hub dst -j ACCEPT", online)
         self.assertNotIn("--uid-owner 0", online)
         self.assertNotIn("huggingface.co", online)
@@ -177,7 +178,9 @@ class NetworkRuleTests(unittest.TestCase):
         out = [line for line in window if line.startswith("-A WINGMAN-OUT")]
         self.assertIn(owner, out)
         self.assertLess(out.index(owner), out.index("-A WINGMAN-OUT -j DROP"))
-        self.assertNotIn("--dport 80", "\n".join(window))
+        proxy_lines = [line for line in window if "wingman-download" in line and "--dport 443" in line and "wingman-hub" not in line]
+        self.assertEqual(proxy_lines, [owner])
+        self.assertNotIn("--uid-owner wingman-download -p tcp --dport 80", "\n".join(window))
         self.assertNotIn("--uid-owner 0", "\n".join(window))
         self.assertTrue(rules_block_outbound(window))
         for mode in ("airgap", "online"):
@@ -205,7 +208,7 @@ class NetworkRuleTests(unittest.TestCase):
                 actor="ada@example.edu",
                 groups=["Wingman-Admins"],
                 mode="window",
-                confirm="ONLINE",
+                confirm="WINDOW",
                 reason="Download a model",
                 mfa_ok=True,
                 hours=2,
@@ -241,7 +244,7 @@ class NetworkRuleTests(unittest.TestCase):
                 actor="ada@example.edu",
                 groups=["Wingman-Admins"],
                 mode="window",
-                confirm="ONLINE",
+                confirm="WINDOW",
                 reason="Open it again",
                 mfa_ok=True,
                 hours=2,
@@ -257,7 +260,7 @@ class NetworkRuleTests(unittest.TestCase):
                 actor="ada@example.edu",
                 groups=["Wingman-Admins"],
                 mode="window",
-                confirm="ONLINE",
+                confirm="WINDOW",
                 reason="Open it after the reboot check",
                 mfa_ok=True,
                 hours=2,
@@ -297,7 +300,7 @@ class NetworkRuleTests(unittest.TestCase):
                 actor="ada@example.edu",
                 groups=["Wingman-Admins"],
                 mode="window",
-                confirm="ONLINE",
+                confirm="WINDOW",
                 reason="The rules will not load",
                 mfa_ok=True,
                 now=start,
@@ -319,7 +322,7 @@ class NetworkRuleTests(unittest.TestCase):
                 actor="ada@example.edu",
                 groups=["Wingman-Admins"],
                 mode="window",
-                confirm="ONLINE",
+                confirm="WINDOW",
                 reason="Install a model",
                 mfa_ok=True,
                 hours=2,
@@ -343,7 +346,7 @@ class NetworkRuleTests(unittest.TestCase):
                 actor="ada@example.edu",
                 groups=["Wingman-Admins"],
                 mode="window",
-                confirm="ONLINE",
+                confirm="WINDOW",
                 reason="Open it again",
                 mfa_ok=True,
                 hours=2,
@@ -737,7 +740,7 @@ class ReviewFixTests(unittest.TestCase):
                     actor="ada@example.edu",
                     groups=["Wingman-Admins"],
                     mode="window",
-                    confirm="ONLINE",
+                    confirm="WINDOW",
                     reason="Opened from the console",
                     mfa_ok=True,
                     hours=2,
@@ -764,7 +767,7 @@ class ReviewFixTests(unittest.TestCase):
                 actor="ada@example.edu",
                 groups=["Wingman-Admins"],
                 mode="window",
-                confirm="ONLINE",
+                confirm="WINDOW",
                 reason="Open a short window",
                 mfa_ok=True,
                 hours=20,
@@ -777,7 +780,7 @@ class ReviewFixTests(unittest.TestCase):
                     actor="ada@example.edu",
                     groups=["Wingman-Admins"],
                     mode="window",
-                    confirm="ONLINE",
+                    confirm="WINDOW",
                     reason="Keep it open",
                     mfa_ok=True,
                     hours=24,
@@ -1116,7 +1119,7 @@ class LiveFirewallTests(unittest.TestCase):
                     actor="ada@example.edu",
                     groups=["Wingman-Admins"],
                     mode="window",
-                    confirm="ONLINE",
+                    confirm="WINDOW",
                     reason="The timer will not arm",
                     hours=1,
                     mfa_ok=True,
@@ -1353,7 +1356,7 @@ class Round3Tests(unittest.TestCase):
                     actor="ada@example.edu",
                     groups=["Wingman-Admins"],
                     mode="window",
-                    confirm="ONLINE",
+                    confirm="WINDOW",
                     reason="Resolve after the rules load",
                     hours=1,
                     mfa_ok=True,

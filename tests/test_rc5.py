@@ -770,7 +770,7 @@ class IptablesAndHashTests(unittest.TestCase):
                     }
                 )
                 path = Path(tmp) / "oauth2.htpasswd"
-                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
                 body = path.read_text()
                 email, hashed = body.strip().split(":", 1)
                 self.assertEqual(email, "admin@example.edu")

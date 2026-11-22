@@ -970,32 +970,28 @@ class ReviewFollowupTests(unittest.TestCase):
         }
         pin = dict(find_candidate("qwen2.5:7b").files)["ollama-model"]
 
-        def listed(*args, **kwargs):
-            del args, kwargs
-            return subprocess.CompletedProcess(
-                ["ollama", "list"],
-                0,
-                stdout=f"qwen2.5:7b {pin[:12]} 4.7 GB\nNAME ID\n",
-            )
+        def compose(env_arg, log, *args, **kwargs):
+            del env_arg, log, kwargs
+            if args[:4] == ("exec", "-T", "ollama", "cat") and "qwen2.5" in args[-1]:
+                if compose.mode == "short":
+                    raise RuntimeError("manifest digest does not match")
+                if compose.mode == "missing":
+                    raise FileNotFoundError("docker")
+                return json.dumps(
+                    {"layers": [{"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + pin}]}
+                )
+            raise RuntimeError("unexpected compose call")
 
-        def offline(*args, **kwargs):
-            del args, kwargs
-            raise FileNotFoundError("ollama")
-
-        with patch("lib.setup.subprocess.run", listed):
-            # The pin is not on the list line, so the model still counts.
+        compose.mode = "short"
+        with patch("lib.setup._compose", side_effect=compose):
             full = require_download_space(env, gpu=False, free_gb=10000)
-        listed_line = f"qwen2.5:7b sha256:{pin} 4.7 GB\n"
-
-        def present(*args, **kwargs):
-            del args, kwargs
-            return subprocess.CompletedProcess(["ollama", "list"], 0, stdout=listed_line)
-
-        with patch("lib.setup.subprocess.run", present):
+        compose.mode = "present"
+        with patch("lib.setup._compose", side_effect=compose):
             smaller = require_download_space(env, gpu=False, free_gb=10000)
         self.assertLess(smaller, full)
         self.assertAlmostEqual(full - smaller, 4.7, places=2)
-        with patch("lib.setup.subprocess.run", offline):
+        compose.mode = "missing"
+        with patch("lib.setup._compose", side_effect=compose):
             again = require_download_space(env, gpu=False, free_gb=10000)
         self.assertAlmostEqual(again, full, places=2)
 

@@ -222,6 +222,24 @@ LONG_JOBS = {
 }
 
 
+def write_job_file(path: Path, payload: dict) -> None:
+    """Replace the job file in one step so a reader never sees a half-written JSON object."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    data = (json.dumps(payload) + "\n").encode()
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temporary, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def _rel(value: str) -> str:
     text = (value or "").strip().replace("\\", "/")
     if not text or text.startswith("/") or ".." in text.split("/"):
@@ -750,10 +768,21 @@ class AdminAgent:
                 "revision": catalog_state.get("revision") or 1,
                 "refreshed": catalog_state.get("refreshed") or "",
                 "age_days": catalog_age_days(self.state),
-                "banner": catalog_banner(int(catalog_state.get("revision") or 1), str(catalog_state.get("refreshed") or "")),
+                "banner": (
+                    f"Catalog refresh is off while air-gapped (revision {int(catalog_state.get('revision') or 1)})."
+                    if network.get("mode") == "airgap"
+                    else catalog_banner(int(catalog_state.get("revision") or 1), str(catalog_state.get("refreshed") or ""))
+                ),
             },
             "blocked_outbound": list(network.get("blocked") or []),
         }
+
+    def _compose_up(self, *args: str) -> list[str]:
+        """compose up, after the external egress network exists."""
+        from lib.setup import ensure_egress_network
+
+        ensure_egress_network(lambda *_args, **_kwargs: None)
+        return self._compose_argv("up", *args)
 
     def _compose_argv(self, *args: str) -> list[str]:
         """Talk to the installer's compose project. The agent does not run in that directory."""
@@ -1088,11 +1117,7 @@ class AdminAgent:
         path = folder / f"{job_id}.json"
 
         def write(payload: dict) -> None:
-            path.write_text(json.dumps(payload) + "\n")
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
+            write_job_file(path, payload)
 
         write({"id": job_id, "command": command, "state": "running"})
 
@@ -1877,12 +1902,16 @@ class AdminAgent:
             raise AgentError(str(exc)) from exc
         self._confirm(args, updated[role])
         from lib.cli import _ollama_pull_in_use
-        from lib.models import find_candidate
+        from lib.models import find_candidate, hf_snapshot_ready
         from lib.render_env import pin_embed
 
         chosen = find_candidate(updated[role])
         already_installed = bool(
-            chosen and chosen.ollama_tag and _ollama_pull_in_use(env, pin_embed(chosen.ollama_tag))
+            chosen
+            and (
+                (chosen.ollama_tag and _ollama_pull_in_use(env, pin_embed(chosen.ollama_tag)))
+                or (not chosen.ollama_tag and hf_snapshot_ready(chosen))
+            )
         )
         if not already_installed:
             self._require_downloads(actor)
@@ -1957,7 +1986,7 @@ class AdminAgent:
         if role == "main":
             result.update(self._swap_main_model(updated[role], env, checked=True))
         else:
-            recreate = self._compose_argv("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change(role))
+            recreate = self._compose_up("-d", "--force-recreate", "--no-deps", *containers_for_role_change(role))
             result["commands"] = [recreate]
             if self.execute:
                 self._checked(recreate)
@@ -2038,7 +2067,7 @@ class AdminAgent:
             raise AgentError(str(exc)) from exc
         from lib.models import containers_for_role_change
 
-        restart = self._compose_argv("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change("main"))
+        restart = self._compose_up("-d", "--force-recreate", "--no-deps", *containers_for_role_change("main"))
         commands.append(restart)
         if self.execute and status.get("phase") == "steady":
             self._checked(restart)
@@ -2092,7 +2121,7 @@ class AdminAgent:
             raise AgentError(str(exc)) from exc
         from lib.models import containers_for_role_change
 
-        recreate = self._compose_argv("up", "-d", "--force-recreate", "--no-deps", *containers_for_role_change("main"))
+        recreate = self._compose_up("-d", "--force-recreate", "--no-deps", *containers_for_role_change("main"))
         if self.execute and status["phase"] == "steady":
             self._checked(recreate)
         path = self.state / "answers.json"
@@ -2699,7 +2728,7 @@ class AdminAgent:
                 password=password,
                 staging=self.data / "restore",
                 stop_command=self._compose_argv("stop", "open-webui", "ingest", "chat-gate"),
-                start_command=self._compose_argv("up", "-d", "open-webui", "ingest", "chat-gate"),
+                start_command=self._compose_up("-d", "open-webui", "ingest", "chat-gate"),
                 psql_command=psql,
                 verify_command=verify,
                 run=self.runner,

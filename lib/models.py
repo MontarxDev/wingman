@@ -19,6 +19,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import tempfile
 import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -1126,12 +1128,36 @@ def sha256_file(path: Path) -> str:
 def verify_vllm_directory(candidate: Candidate, root: Path) -> None:
     present: dict[str, str] = {}
     folder = Path(root)
-    for name, _expected in pins_for(candidate, "vllm"):
+    pinned = [name for name, _expected in pins_for(candidate, "vllm")]
+    allowed = set(pinned)
+    for path in sorted(folder.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(folder).as_posix()
+        if rel not in allowed:
+            raise DigestError(f"{candidate.id} includes an unpinned file: {rel}.")
+    for name in pinned:
         path = folder / name
         if not path.is_file():
             raise DigestError(f"{candidate.id} is missing {name}.")
         present[name] = sha256_file(path)
     verify_pull(candidate, "vllm", present)
+
+
+def hf_snapshot_ready(candidate: Candidate) -> bool:
+    """True when the Hugging Face folder is already on disk and every pin matches.
+
+    A mismatch leaves the folder where it is. Callers then show the air-gap
+    refusal instead of deleting a copy someone already installed.
+    """
+    folder = HF_DIR() / candidate.id.replace("/", "--")
+    if not folder.is_dir():
+        return False
+    try:
+        verify_vllm_directory(candidate, folder)
+    except DigestError:
+        return False
+    return True
 
 
 def model_layer_digest(manifest: dict) -> str:
@@ -1177,36 +1203,49 @@ def preseed_granite_cache(cache, fetch, environ: dict | None = None):
 def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = None) -> str:
     """Download one Hugging Face snapshot and refuse it when a pin does not match.
 
-    `fetch(candidate, folder, revision)` writes the files. A failure removes the
-    folder only when this call created it, so a good snapshot already on disk stays.
+    `fetch(candidate, folder, revision)` writes into a temporary folder. A
+    failure deletes that temporary folder and leaves an older snapshot in place.
     """
     folder = Path(dest)
-    created = not folder.exists()
     revision = snapshot_revision(candidate, environ)
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=folder.name + ".part.", dir=str(folder.parent)))
     try:
-        fetch(candidate, folder, revision)
-        verify_vllm_directory(candidate, folder)
+        fetch(candidate, staging, revision)
+        verify_vllm_directory(candidate, staging)
+        if folder.exists():
+            previous = Path(tempfile.mkdtemp(prefix=folder.name + ".old.", dir=str(folder.parent)))
+            shutil.rmtree(previous)
+            folder.rename(previous)
+            try:
+                staging.rename(folder)
+            except OSError:
+                previous.rename(folder)
+                raise
+            shutil.rmtree(previous, ignore_errors=True)
+        else:
+            staging.rename(folder)
     except Exception:
-        if created:
-            shutil.rmtree(folder, ignore_errors=True)
+        shutil.rmtree(staging, ignore_errors=True)
         raise
     return revision
 
 
 def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
-    """Download a pinned Hugging Face snapshot. Callers hash the result afterwards."""
-    import subprocess
+    """Download a pinned Hugging Face snapshot. Only pinned file names are fetched."""
     import sys
 
     repo = candidate.vllm_repo or candidate.id
+    names = [name for name, _digest in pins_for(candidate, "vllm")]
     script = (
         "from huggingface_hub import snapshot_download\n"
         "import sys\n"
-        "snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2] or None, local_dir=sys.argv[3])\n"
+        "patterns = [line for line in sys.argv[4].split('\\n') if line]\n"
+        "snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2] or None, "
+        "local_dir=sys.argv[3], allow_patterns=patterns)\n"
     )
     completed = subprocess.run(
-        [sys.executable, "-c", script, repo, revision or "", str(dest)],
+        [sys.executable, "-c", script, repo, revision or "", str(dest), "\n".join(names)],
         check=False,
     )
     if completed.returncode != 0:

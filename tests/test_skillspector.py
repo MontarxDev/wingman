@@ -1498,7 +1498,7 @@ class SidecarBoundTests(unittest.TestCase):
                     try:
                         client.connect(str(stalled))
                         break
-                    except ConnectionRefusedError:
+                    except (ConnectionRefusedError, FileNotFoundError):
                         time.sleep(0.02)
                 else:
                     raise AssertionError("scanner socket did not accept")
@@ -1522,7 +1522,7 @@ class SidecarBoundTests(unittest.TestCase):
                     try:
                         client.connect(str(oversized))
                         break
-                    except ConnectionRefusedError:
+                    except (ConnectionRefusedError, FileNotFoundError):
                         time.sleep(0.02)
                 else:
                     raise AssertionError("scanner socket did not accept")

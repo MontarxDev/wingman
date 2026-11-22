@@ -36,7 +36,9 @@ Chat, search, citations, file reads, and knowledge reads pass through the chat g
 
 People stay signed in for a workday. The default is 8 hours, and an administrator can choose 8, 10, or 12. An idle browser is signed out after 60 minutes by default (30, 60, or 120). Multi-factor authentication is asked at sign-in, not on each directory refresh.
 
-Every 15 minutes the chat gate re-checks the directory in the background. On-premises Active Directory is read with the LDAP service account over LDAPS. Microsoft 365 uses the application's Graph read. The person's groups update on the next chat request. The session ends only when the directory says the account is disabled, deleted, or the refresh was rejected, when an administrator disables them here, or when the idle or workday limit is reached.
+Every 15 minutes the chat gate re-checks the directory in the background. On-premises Active Directory is read with the LDAP service account over LDAPS. Microsoft 365 uses the application's Graph read. In online mode, Graph and Entra are a tenant data channel by design: group membership and sign-in leave this server for that tenant. During an open online window the hostname list is the only gate. github.com and huggingface.co accept uploads, so a window is not a read-only pipe. The person's groups update on the next chat request.
+
+The air-gapped DNS rule is only for root and the local resolver. The DNS server you name must not recurse to the wider internet. If it does, air-gapped DNS becomes a tunnel. The session ends only when the directory says the account is disabled, deleted, or the refresh was rejected, when an administrator disables them here, or when the idle or workday limit is reached.
 
 If the directory cannot be reached, the last known groups stay in force for a grace window (5, 15, or 30 minutes, default 15). That delay is written to the audit log. After the grace window, chat is paused and the person stays signed in. When the directory answers, the same session continues.
 
