@@ -39,7 +39,7 @@ from lib.skills import SkillError, create as create_skill
 from lib.skills import list_visible, submit as submit_skill, update as update_skill, use as use_skill, write_notice
 from lib.skillspector import audit_fields
 from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
-from lib.security.lockout import internal_client, locked, note_failure, note_success
+from lib.security.lockout import locked, note_failure, note_success
 from lib.security.gate_secret import load_secret, stamp
 from lib.security.ratelimit import RateWindow
 from lib.sessions import SessionBook, SessionError, client_ip, device_label
@@ -227,15 +227,6 @@ def _gate_role_env() -> dict:
         if key.startswith("WINGMAN_ROLE_") or key.startswith("WINGMAN_ALIAS_"):
             merged[key] = value
     return merged
-
-
-def _setup_retry(headers: dict, client: str) -> bool:
-    if not internal_client(client):
-        return False
-    for key, value in headers.items():
-        if str(key).lower() == "x-wingman-setup" and str(value).strip() == "1":
-            return True
-    return False
 
 
 class _LiveStream:
@@ -889,18 +880,13 @@ class Gate:
             return self._json(400, {"detail": "Sign-in needs an email and a password."})
         email = str(payload.get("email") or "").strip()
         code = str(payload.get("totp") or "").strip()
-        # The installer signs in from this host, often several times while a step
-        # is retried. Those attempts must not lock the break-glass admin.
         # A lock on the email alone lets anyone who can guess the address
         # freeze that person out. Count this address together with the email.
-        # A setup request from this host may send X-Wingman-Setup. That request
-        # is not counted toward the sign-in lock. The authenticator code stays single use.
-        setup_retry = _setup_retry(headers, client)
         lock = _lock_key(email, client)
-        if client and not setup_retry and not self.signin_rates.allow(client, self.clock()):
+        if client and not self.signin_rates.allow(client, self.clock()):
             self._note("refused sign-in: too many attempts from this address")
             return self._json(429, {"detail": "Too many sign-in attempts from this address. Wait and try again."})
-        if email and not setup_retry and locked(self.lockouts, lock, self.clock()):
+        if email and locked(self.lockouts, lock, self.clock()):
             self._note("refused sign-in: account locked")
             return self._json(429, {"detail": LOCKED_ACCOUNT})
         if email and self._locked_down() and not self._break_glass(email):
@@ -911,7 +897,7 @@ class Gate:
             return self._json(401, {"detail": NEED_CODE})
         secret = totp_secret(self.secrets_dir, email, self.admin_email or os.environ.get("WEBUI_ADMIN_EMAIL", ""))
         if not secret or not self._code_ok(secret, email, code):
-            if email and not setup_retry:
+            if email:
                 note_failure(self.lockouts, lock, self.clock())
             self._note("refused sign-in: authenticator code rejected")
             return self._json(401, {"detail": BAD_CODE})
@@ -921,8 +907,7 @@ class Gate:
         forward = {key: value for key, value in payload.items() if key != "totp"}
         status, _headers, raw = self._proxy("POST", "/api/v1/auths/signin", {}, json.dumps(forward).encode())
         if status != 200:
-            if not setup_retry:
-                note_failure(self.lockouts, lock, self.clock())
+            note_failure(self.lockouts, lock, self.clock())
             self._note("refused sign-in: directory rejected the password")
             detail = PASSWORD_REJECTED
             try:

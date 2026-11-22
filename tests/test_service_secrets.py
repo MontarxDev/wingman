@@ -315,7 +315,7 @@ class InstallerLockoutTests(unittest.TestCase):
         status, _headers, raw = gate.serve(
             "POST",
             "/api/v1/auths/signin",
-            {"X-Wingman-Setup": "1"},
+            {},
             body,
             "127.0.0.1",
         )
@@ -323,6 +323,6 @@ class InstallerLockoutTests(unittest.TestCase):
         self.assertNotIn(b"locked", raw.lower())
         saved = json.loads(gate.lockouts.read_text())
         self.assertEqual(len(saved[remote]), 6)
-        self.assertNotIn(_lock_key(email, "127.0.0.1"), saved)
+        self.assertIn(_lock_key(email, "127.0.0.1"), saved)
         text = (ROOT / "scripts" / "apply_access.py").read_text()
         self.assertLess(text.find("note_success"), text.find("client.signin"))

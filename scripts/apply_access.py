@@ -271,7 +271,6 @@ def main() -> None:
         base,
         env["WEBUI_ADMIN_EMAIL"],
         env["WEBUI_ADMIN_PASSWORD"],
-        headers={"X-Wingman-Setup": "1"},
     )
     sign_in(client)
     minted_before_restart = client.token
