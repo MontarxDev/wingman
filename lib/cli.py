@@ -930,6 +930,12 @@ def cmd_models_set(args) -> None:
     role = args.role
     if role not in ROLES:
         raise SystemExit(f"Unknown role {role}.")
+    if role == "speech":
+        from lib.models import FASTER_WHISPER, find_candidate
+
+        chosen = find_candidate(args.model)
+        if chosen is None or chosen.id != FASTER_WHISPER:
+            raise SystemExit(f"The speech role uses {FASTER_WHISPER}.")
     env_path = setup.STATE / "env"
     if not env_path.exists():
         raise SystemExit("Wingman is not installed yet.")
@@ -1158,6 +1164,18 @@ def cmd_models_install(args) -> None:
     print(f"Downloaded {pull_name} into Ollama. Chats and the database were left as they are.")
 
 
+SPEECH_TEST_SECONDS = 180
+SPEECH_SCRIPT = (
+    "import io, os, sys\n"
+    "from faster_whisper import WhisperModel\n"
+    "path = os.environ.get('WHISPER_MODEL') or ''\n"
+    "raw = sys.stdin.buffer.read()\n"
+    "model = WhisperModel(path, device='cpu', compute_type='int8', local_files_only=True)\n"
+    "segments, _info = model.transcribe(io.BytesIO(raw), vad_filter=True)\n"
+    "sys.stdout.write(''.join(segment.text for segment in segments))\n"
+)
+
+
 RERANK_QUERY = "Where is the library?"
 RERANK_DOCS = (
     "The library is on the second floor.",
@@ -1196,7 +1214,13 @@ def cmd_models_test(args) -> None:
     raise SystemExit(f"{role} has no serving test. Use rerank or speech.")
 
 
-def _open_webui_exec(script: str, *, extra_env: dict | None = None, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+def _open_webui_exec(
+    script: str,
+    *,
+    extra_env: dict | None = None,
+    stdin: bytes | None = None,
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess:
     argv = [
         "docker",
         "compose",
@@ -1212,7 +1236,7 @@ def _open_webui_exec(script: str, *, extra_env: dict | None = None, stdin: bytes
     for key, value in (extra_env or {}).items():
         argv.extend(["-e", f"{key}={value}"])
     argv.extend(["open-webui", "python3", "-c", script])
-    return subprocess.run(argv, input=stdin, capture_output=True, cwd=setup.ROOT / "compose")
+    return subprocess.run(argv, input=stdin, capture_output=True, cwd=setup.ROOT / "compose", timeout=timeout)
 
 
 def _test_rerank(env: dict) -> None:
@@ -1242,20 +1266,33 @@ def _test_rerank(env: dict) -> None:
 
 
 def _test_speech(env: dict, wav: str) -> None:
-    from lib.speech import NO_SPEECH_STATUS, SpeechMissing, transcribe_recording
+    from lib.speech import NO_SPEECH_STATUS
 
-    del env
     if not wav:
         raise SystemExit("Pass a recording with --wav.")
     path = Path(wav)
     if not path.is_file():
         raise SystemExit(f"{path} is not a recording.")
-    try:
-        text = transcribe_recording(path.read_bytes(), path.name)
-    except SpeechMissing:
+    folder = str(env.get("WHISPER_MODEL") or "").strip()
+    if not folder:
         print(NO_SPEECH_STATUS)
         raise SystemExit(1)
-    print(f"Transcript: {text}")
+    try:
+        completed = _open_webui_exec(
+            SPEECH_SCRIPT,
+            extra_env={"WHISPER_MODEL": folder},
+            stdin=path.read_bytes(),
+            timeout=SPEECH_TEST_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        print("The speech check timed out.")
+        raise SystemExit(1)
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or b"").decode(errors="replace").strip().splitlines()
+        tail = detail[-1] if detail else "the container did not finish"
+        print(f"The speech check did not finish. {tail}")
+        raise SystemExit(1)
+    print(f"Transcript: {(completed.stdout or b'').decode(errors='replace').strip()}")
 
 
 def cmd_help(args) -> None:

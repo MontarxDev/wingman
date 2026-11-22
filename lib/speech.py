@@ -1,65 +1,57 @@
-"""Transcribe a recording with the speech model Open WebUI already serves."""
+"""Transcribe a recording through Open WebUI's local speech endpoint.
+
+Chat-gate calls this. It has no model files and no Docker socket. The host
+command `wingman models test speech` runs faster-whisper inside the container
+on its own.
+"""
 
 from __future__ import annotations
 
+import json
 import os
-import subprocess
 from pathlib import Path
-
-from lib.models import FASTER_WHISPER, verified_model_path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 NO_SPEECH_STATUS = "No speech model is installed. The recording was saved. There is no transcript."
-
-WHISPER_SCRIPT = (
-    "import os, sys\n"
-    "from faster_whisper import WhisperModel\n"
-    "path = os.environ.get('WHISPER_MODEL') or ''\n"
-    "raw = sys.stdin.buffer.read()\n"
-    "open('/tmp/wingman-sample.wav', 'wb').write(raw)\n"
-    "model = WhisperModel(path, device='cpu', compute_type='int8', local_files_only=True)\n"
-    "segments, _info = model.transcribe('/tmp/wingman-sample.wav', vad_filter=True)\n"
-    "sys.stdout.write(''.join(segment.text for segment in segments))\n"
-)
+TRANSCRIBE_FAILED = "The recording was saved. Transcription did not finish."
 
 
 class SpeechMissing(RuntimeError):
-    """Raised when the installed speech folder is absent or does not verify."""
+    """Raised when chat-gate has no WHISPER_MODEL."""
 
 
-def transcribe_recording(content: bytes, filename: str) -> str:
-    """Transcribe bytes with the installed faster-whisper folder inside Open WebUI."""
-    del filename
-    folder = verified_model_path(FASTER_WHISPER)
-    if not folder:
+def transcribe_recording(content: bytes, filename: str, token: str = "") -> str:
+    """POST the recording to Open WebUI and return the transcript text."""
+    if not str(os.environ.get("WHISPER_MODEL") or "").strip():
         raise SpeechMissing(NO_SPEECH_STATUS)
-    completed = _container_transcribe(folder, content)
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or b"").decode(errors="replace").strip().splitlines()
-        tail = detail[-1] if detail else "the container did not finish"
-        raise RuntimeError(f"The recording was saved. Transcription did not finish. {tail}")
-    return (completed.stdout or b"").decode(errors="replace").strip()
+    upstream = str(os.environ.get("WINGMAN_UPSTREAM") or "http://webui-guard:8080").rstrip("/")
+    body, content_type = _audio_body(filename, content)
+    request = Request(
+        f"{upstream}/api/v1/audio/transcriptions",
+        data=body,
+        headers={
+            "Content-Type": content_type,
+            "Authorization": f"Bearer {token}",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=120) as response:
+            payload = json.loads(response.read().decode() or "{}")
+    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        raise RuntimeError(TRANSCRIBE_FAILED) from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(TRANSCRIBE_FAILED)
+    return str(payload.get("text") or "").strip()
 
 
-def _container_transcribe(folder: str, content: bytes) -> subprocess.CompletedProcess:
-    """Run faster-whisper inside Open WebUI. This file does not import the CLI."""
-    state = Path(os.environ.get("WINGMAN_STATE_DIR") or "/etc/wingman")
-    install = Path(os.environ.get("WINGMAN_INSTALL_DIR") or "/opt/wingman")
-    argv = [
-        "docker",
-        "compose",
-        "--env-file",
-        str(state / "env"),
-        "--project-directory",
-        str(install / "compose"),
-        "-f",
-        str(install / "compose" / "docker-compose.yml"),
-        "exec",
-        "-T",
-        "-e",
-        f"WHISPER_MODEL={folder}",
-        "open-webui",
-        "python3",
-        "-c",
-        WHISPER_SCRIPT,
-    ]
-    return subprocess.run(argv, input=content, capture_output=True, cwd=install / "compose")
+def _audio_body(filename: str, content: bytes) -> tuple[bytes, str]:
+    boundary = "wingman-audio"
+    name = Path(filename or "recording.wav").name.replace('"', "") or "recording.wav"
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{name}"\r\n'
+        f"Content-Type: application/octet-stream\r\n\r\n"
+    ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+    return body, f"multipart/form-data; boundary={boundary}"

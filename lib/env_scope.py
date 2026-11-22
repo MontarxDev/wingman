@@ -38,6 +38,9 @@ _WEBUI_PREFIXES = (
     "HF_HUB_",
     "SCARF_",
     "ANONYMIZED_",
+    "WHISPER_",
+    "AUDIO_",
+    "TRANSFORMERS_",
 )
 
 _NAMED = {
@@ -76,6 +79,7 @@ _CHAT_GATE_KEYS = (
     "WINGMAN_ALIAS_VISION",
     "WINGMAN_ALIAS_CODE",
     "WINGMAN_ALIAS_HELP",
+    "WHISPER_MODEL",
 )
 
 

@@ -566,7 +566,7 @@ class Gate:
         if target.startswith("/api/wingman/skills"):
             return self._skill_api(method, user, body)
         if target.startswith("/api/wingman/copilot"):
-            return self._copilot_api(method, path, user, body)
+            return self._copilot_api(method, path, user, body, self._bearer(headers))
         if action == "pause" and (self._content_path(target) or self._upgrade(headers)):
             self._note(f"paused {method} {target}: directory unreachable")
             return self._pause()
@@ -1168,7 +1168,7 @@ class Gate:
             return self._json(404, {"detail": "That page is not on this server."})
         return 200, [("Content-Type", content_type)], path.read_bytes()
 
-    def _copilot_api(self, method: str, path: str, user: dict, body: bytes):
+    def _copilot_api(self, method: str, path: str, user: dict, body: bytes, token: str = ""):
         email = str(user.get("email") or "")
         runtime = self.sessions_path.parent
         target = path.split("?", 1)[0]
@@ -1217,6 +1217,7 @@ class Gate:
                     str(payload.get("content_b64") or ""),
                     str(payload.get("transcript") or ""),
                     self.clock(),
+                    token=token,
                 )
                 self._audit("copilot.meeting", {"user": email, "file_id": result["id"], "outcome": "ok", "diarization": result["diarization"]})
             elif action == "mail":

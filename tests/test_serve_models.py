@@ -212,7 +212,7 @@ class ExistingFolderTests(unittest.TestCase):
 
         root = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
-        folder = root / "openai--whisper-base"
+        folder = root / "Systran--faster-whisper-base"
         folder.mkdir()
         (folder / "extra.py").write_text("print(1)\n")
         (root / "env").write_text("WINGMAN_US_ONLY=0\nWINGMAN_ENGINE=ollama\nWINGMAN_OLLAMA_PULL=0\n")
@@ -224,7 +224,7 @@ class ExistingFolderTests(unittest.TestCase):
         try:
             with patch("lib.models.HF_DIR", lambda: root):
                 with self.assertRaises(SystemExit) as caught:
-                    cli.cmd_models_set(type("A", (), {"role": "speech", "model": "openai/whisper-base"})())
+                    cli.cmd_models_set(type("A", (), {"role": "speech", "model": "Systran/faster-whisper-base"})())
         finally:
             cli.setup.STATE = original_state
             cli.os.geteuid = original_euid
@@ -313,13 +313,16 @@ class MeetingSpeechTests(unittest.TestCase):
         save_policy(runtime, {"groups": {"staff": {"meetings": True}}})
         seen = {}
 
-        def fake(content: bytes, filename: str) -> str:
+        def fake(content: bytes, filename: str, token: str = "") -> str:
             seen["content"] = content
             seen["filename"] = filename
+            seen["token"] = token
             return "Decision: Keep the notes."
 
         now = datetime(2026, 11, 22, tzinfo=timezone.utc)
-        with patch.dict(os.environ, self._scanner(root), clear=False), patch("lib.speech.transcribe_recording", fake):
+        env = self._scanner(root)
+        env["WHISPER_MODEL"] = "/var/lib/wingman/hf/Systran--faster-whisper-base"
+        with patch.dict(os.environ, env, clear=False), patch("lib.speech.transcribe_recording", fake):
             os.environ.pop("CLAMD_HOST", None)
             notes = create_meeting(
                 runtime,
@@ -380,7 +383,6 @@ class ModelsTestCommandTests(unittest.TestCase):
 
     def test_rerank_without_a_model_and_speech_with_a_wav(self) -> None:
         import lib.cli as cli
-        from lib.speech import SpeechMissing
 
         root = self._root()
         original_state = cli.setup.STATE
@@ -397,15 +399,10 @@ class ModelsTestCommandTests(unittest.TestCase):
             missing = io.StringIO()
             wav = root / "note.wav"
             wav.write_bytes(b"RIFFfake")
-            with patch("lib.speech.transcribe_recording", side_effect=SpeechMissing("missing")), redirect_stdout(missing):
+            with redirect_stdout(missing):
                 with self.assertRaises(SystemExit):
                     cli.cmd_models_test(type("A", (), {"role": "speech", "wav": str(wav)})())
             self.assertIn("No speech model is installed", missing.getvalue())
-
-            heard = io.StringIO()
-            with patch("lib.speech.transcribe_recording", return_value="The library is upstairs."), redirect_stdout(heard):
-                cli.cmd_models_test(type("A", (), {"role": "speech", "wav": str(wav)})())
-            self.assertIn("Transcript: The library is upstairs.", heard.getvalue())
 
             with self.assertRaises(SystemExit) as caught:
                 cli.cmd_models_test(type("A", (), {"role": "speech", "wav": ""})())
@@ -413,6 +410,257 @@ class ModelsTestCommandTests(unittest.TestCase):
         finally:
             cli.setup.STATE = original_state
             cli.os.geteuid = original_euid
+
+
+class MeetingRequestTests(unittest.TestCase):
+    def test_transcription_posts_to_open_webui_with_the_caller_token(self) -> None:
+        from lib.speech import transcribe_recording
+
+        captured = {}
+
+        class Reply:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return b'{"text": "The library is upstairs."}'
+
+        def opened(request, timeout=None):
+            captured["url"] = request.full_url
+            captured["auth"] = request.get_header("Authorization")
+            captured["type"] = request.get_header("Content-type")
+            captured["body"] = request.data
+            captured["timeout"] = timeout
+            return Reply()
+
+        with patch.dict(
+            os.environ,
+            {
+                "WHISPER_MODEL": "/var/lib/wingman/hf/Systran--faster-whisper-base",
+                "WINGMAN_UPSTREAM": "http://webui-guard:8080",
+            },
+        ), patch("lib.speech.urlopen", opened):
+            text = transcribe_recording(b"RIFFfake", "note.wav", token="ada-token")
+        self.assertEqual(text, "The library is upstairs.")
+        self.assertEqual(captured["url"], "http://webui-guard:8080/api/v1/audio/transcriptions")
+        self.assertEqual(captured["auth"], "Bearer ada-token")
+        self.assertIn("multipart/form-data", captured["type"])
+        self.assertIn(b'name="file"', captured["body"])
+        self.assertIn(b"RIFFfake", captured["body"])
+        self.assertNotIn(b"verified_model_path", captured["body"])
+
+    def test_an_empty_whisper_model_is_the_no_model_result(self) -> None:
+        from lib.env_scope import scoped_env
+        from lib.speech import SpeechMissing, transcribe_recording
+
+        published = scoped_env(
+            {"WHISPER_MODEL": "/var/lib/wingman/hf/Systran--faster-whisper-base", "WEBUI_SECRET_KEY": "hidden"},
+            "chat-gate",
+        )
+        self.assertEqual(published["WHISPER_MODEL"], "/var/lib/wingman/hf/Systran--faster-whisper-base")
+        self.assertNotIn("WEBUI_SECRET_KEY", published)
+        with patch.dict(os.environ, {"WHISPER_MODEL": ""}, clear=False):
+            os.environ.pop("WHISPER_MODEL", None)
+            with self.assertRaises(SpeechMissing):
+                transcribe_recording(b"RIFFfake", "note.wav", token="ada-token")
+
+    def test_the_cli_speech_check_uses_memory_and_a_timeout(self) -> None:
+        import lib.cli as cli
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        wav = root / "note.wav"
+        wav.write_bytes(b"RIFFfake")
+        (root / "env").write_text("WHISPER_MODEL=/var/lib/wingman/hf/Systran--faster-whisper-base\n")
+        seen = {}
+
+        def run(argv, **kwargs):
+            seen["argv"] = argv
+            seen["timeout"] = kwargs.get("timeout")
+            seen["input"] = kwargs.get("input")
+            return subprocess.CompletedProcess(argv, 0, stdout=b"The library is upstairs.", stderr=b"")
+
+        original_state = cli.setup.STATE
+        original_euid = cli.os.geteuid
+        cli.setup.STATE = root
+        cli.os.geteuid = lambda: 0
+        buf = io.StringIO()
+        try:
+            with patch("lib.cli.subprocess.run", run), redirect_stdout(buf):
+                cli.cmd_models_test(type("A", (), {"role": "speech", "wav": str(wav)})())
+        finally:
+            cli.setup.STATE = original_state
+            cli.os.geteuid = original_euid
+        script = seen["argv"][-1]
+        self.assertIn("BytesIO", script)
+        self.assertNotIn("wingman-sample.wav", script)
+        self.assertIsInstance(seen["timeout"], (int, float))
+        self.assertGreater(seen["timeout"], 0)
+        self.assertEqual(seen["input"], b"RIFFfake")
+        self.assertIn("Transcript: The library is upstairs.", buf.getvalue())
+
+
+class FailedTranscriptionTests(unittest.TestCase):
+    def test_a_failed_transcription_still_saves_the_meeting_and_the_audit(self) -> None:
+        import base64
+        import json
+        from datetime import datetime, timezone
+
+        from lib.chatgate import Gate
+        from lib.copilot import create_meeting, save_policy
+        from lib.sessions import SessionBook
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        runtime = root / "runtime"
+        now = datetime(2026, 11, 22, tzinfo=timezone.utc)
+        save_policy(runtime, {"groups": {"staff": {"meetings": True}}})
+        with patch.dict(os.environ, self._scanner(root) | {"WHISPER_MODEL": "/var/lib/wingman/hf/Systran--faster-whisper-base"}):
+            os.environ.pop("CLAMD_HOST", None)
+            with patch("lib.speech.transcribe_recording", side_effect=TimeoutError("timed out")):
+                notes = create_meeting(
+                    runtime,
+                    {"email": "ada@example.edu", "groups": ["staff"]},
+                    "standup.wav",
+                    base64.b64encode(b"RIFFfake").decode(),
+                    "",
+                    now,
+                    gpu=False,
+                    token="ada-token",
+                )
+        self.assertEqual(notes["transcript"], "")
+        self.assertEqual(notes["status"], "The recording was saved. Transcription did not finish.")
+        self.assertTrue(list((runtime / "copilot" / "meetings").glob("*.wav")))
+        self.assertTrue(list((runtime / "copilot" / "meetings").glob("*.json")))
+
+        sessions = runtime / "chat-sessions.json"
+        SessionBook(sessions).record("ada-token", "ada@example.edu", device="Chrome", ip="10.1.2.3", now=now)
+        membership = root / "membership.json"
+        membership.write_text(
+            json.dumps(
+                {
+                    "ada@example.edu": {
+                        "checked_at": now.isoformat(),
+                        "succeeded_at": now.isoformat(),
+                        "groups": ["staff"],
+                        "directory_state": "ok",
+                    }
+                }
+            )
+        )
+        (root / "access.yaml").write_text("knowledge: {}\n")
+        (root / "retrieval-catalog.json").write_text("{}\n")
+        save_policy(runtime, {"groups": {"staff": {"meetings": True}}})
+        gate = Gate(
+            upstream="http://webui-guard:8080",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "retrieval-catalog.json",
+            membership_path=membership,
+            secrets_dir=root / "secrets",
+            clock=lambda: now,
+            audit_dir=root / "audit",
+            sessions_path=sessions,
+        )
+        (root / "secrets").mkdir(exist_ok=True)
+        with patch.dict(os.environ, self._scanner(root) | {"WHISPER_MODEL": "/var/lib/wingman/hf/Systran--faster-whisper-base"}), patch(
+            "lib.speech.transcribe_recording", side_effect=OSError("connection refused")
+        ):
+            os.environ.pop("CLAMD_HOST", None)
+            status, _headers, raw = gate.serve(
+                "POST",
+                "/api/wingman/copilot",
+                {"Authorization": "Bearer ada-token"},
+                json.dumps(
+                    {"action": "meeting", "name": "standup.wav", "content_b64": base64.b64encode(b"RIFFfake").decode(), "transcript": ""}
+                ).encode(),
+                "10.1.2.3",
+            )
+        self.assertEqual(status, 200, raw)
+        saved = json.loads(raw)
+        self.assertEqual(saved["status"], "The recording was saved. Transcription did not finish.")
+        log = "".join(path.read_text() for path in (root / "audit").glob("*.jsonl"))
+        self.assertIn("copilot.meeting", log)
+        self.assertIn(saved["id"], log)
+
+    def _scanner(self, root: Path) -> dict[str, str]:
+        fake = root / "bin"
+        fake.mkdir(exist_ok=True)
+        scanner = fake / "clamscan"
+        scanner.write_text("#!/bin/sh\necho \"$1: OK\"\nexit 0\n")
+        scanner.chmod(0o755)
+        return {
+            "CLAMD_HOST": "",
+            "CLAMD_REQUIRED": "0",
+            "CLAMD_SOCKET": str(root / "missing.sock"),
+            "WINGMAN_CLAMSCAN": "clamscan",
+            "WINGMAN_USE_CLAMSCAN": "1",
+            "PATH": str(fake),
+            "WINGMAN_QUARANTINE": str(root / "quarantine"),
+            "WINGMAN_AUDIT_DIR": str(root / "audit"),
+        }
+
+
+class SpeechUpgradeTests(unittest.TestCase):
+    def test_an_old_whisper_role_does_not_point_at_the_transformers_folder(self) -> None:
+        from lib.models import FASTER_WHISPER, publish_local_model_settings
+
+        old = {"WINGMAN_ROLE_SPEECH": "openai/whisper-base"}
+        with patch("lib.models.verified_model_path", return_value="/var/lib/wingman/hf/openai--whisper-base"):
+            publish_local_model_settings(old)
+        self.assertEqual(old["WHISPER_MODEL"], "")
+
+        ready = {"WINGMAN_ROLE_SPEECH": FASTER_WHISPER}
+        with patch(
+            "lib.models.verified_model_path",
+            return_value="/var/lib/wingman/hf/Systran--faster-whisper-base",
+        ):
+            publish_local_model_settings(ready)
+        self.assertEqual(ready["WHISPER_MODEL"], "/var/lib/wingman/hf/Systran--faster-whisper-base")
+
+    def test_preseed_rewrites_whisper_base_and_installs_faster_whisper(self) -> None:
+        from lib.models import FASTER_WHISPER
+        from lib.setup import _preseed_speech
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        env = {"WINGMAN_ROLE_SPEECH": "openai/whisper-base"}
+        calls = []
+
+        def install(candidate, dest, fetch, environ=None):
+            del fetch, environ
+            calls.append((candidate.id, Path(dest)))
+            raise RuntimeError("stop before the network")
+
+        with patch("lib.models.HF_DIR", lambda: root), patch("lib.models.install_snapshot", install), patch(
+            "lib.network.download_refusal", return_value=""
+        ):
+            with self.assertRaises(RuntimeError):
+                _preseed_speech(env, lambda *_args: None)
+        self.assertEqual(env["WINGMAN_ROLE_SPEECH"], FASTER_WHISPER)
+        self.assertEqual(calls[0][0], FASTER_WHISPER)
+        self.assertEqual(calls[0][1].name, "Systran--faster-whisper-base")
+
+    def test_models_set_refuses_a_speech_model_other_than_faster_whisper(self) -> None:
+        import lib.cli as cli
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        (root / "env").write_text("WINGMAN_US_ONLY=0\nWINGMAN_ENGINE=ollama\n")
+        original_state = cli.setup.STATE
+        original_euid = cli.os.geteuid
+        cli.setup.STATE = root
+        cli.os.geteuid = lambda: 0
+        try:
+            with patch("lib.cli.fetch_role_model", side_effect=AssertionError("download")):
+                with self.assertRaises(SystemExit) as caught:
+                    cli.cmd_models_set(type("A", (), {"role": "speech", "model": "openai/whisper-base"})())
+        finally:
+            cli.setup.STATE = original_state
+            cli.os.geteuid = original_euid
+        self.assertIn("Systran/faster-whisper-base", str(caught.exception))
 
 
 if __name__ == "__main__":

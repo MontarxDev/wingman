@@ -1945,6 +1945,10 @@ def _preseed_speech(env: dict, log) -> None:
     from lib.network import download_refusal
 
     model = str(env.get("WINGMAN_ROLE_SPEECH") or "")
+    if model == "openai/whisper-base":
+        env["WINGMAN_ROLE_SPEECH"] = FASTER_WHISPER
+        model = FASTER_WHISPER
+        log("The speech role now uses Systran/faster-whisper-base. The old Transformers folder is kept.")
     if model != FASTER_WHISPER:
         return
     item = find_candidate(model)

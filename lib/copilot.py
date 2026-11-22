@@ -608,6 +608,7 @@ def create_meeting(
     transcript: str,
     now: datetime,
     gpu: bool | None = None,
+    token: str = "",
 ) -> dict:
     policy = load_policy(runtime)
     _require(policy, list(user.get("groups") or []), "meetings")
@@ -627,10 +628,13 @@ def create_meeting(
             from lib.speech import NO_SPEECH_STATUS, SpeechMissing, transcribe_recording
 
             try:
-                spoken = transcribe_recording(raw, f"{ident}{suffix}")
+                spoken = transcribe_recording(raw, f"{ident}{suffix}", token)
             except SpeechMissing:
                 spoken = ""
                 status = NO_SPEECH_STATUS
+            except Exception:
+                spoken = ""
+                status = "The recording was saved. Transcription did not finish."
             else:
                 status = "The recording was transcribed on this server."
     elif not spoken:
