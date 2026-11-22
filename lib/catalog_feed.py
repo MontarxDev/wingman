@@ -564,10 +564,10 @@ def apply_pinned_update(candidate, dest, fetch, *, alert=None) -> str:
     staging = Path(tempfile.mkdtemp(prefix=folder.name + ".", dir=str(folder.parent)))
     try:
         fetch(candidate, staging, revision)
-        hash_downloaded(candidate, staging)
         from lib.models import _reclaim_root
 
         _reclaim_root(staging)
+        hash_downloaded(candidate, staging)
         if folder.exists():
             previous = folder.with_name(folder.name + ".previous")
             if previous.exists():

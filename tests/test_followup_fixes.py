@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import stat
 import tempfile
@@ -231,6 +232,7 @@ class HuggingFacePinTests(unittest.TestCase):
             seen["script"] = argv[3]
             seen["user"] = kwargs.get("user")
             seen["group"] = kwargs.get("group")
+            seen["extra_groups"] = kwargs.get("extra_groups")
             seen["timeout"] = kwargs.get("timeout")
             seen["env"] = kwargs.get("env") or {}
 
@@ -251,6 +253,7 @@ class HuggingFacePinTests(unittest.TestCase):
             download_hf_snapshot(item, dest, item.revision)
         self.assertEqual(seen["user"], 997)
         self.assertEqual(seen["group"], 997)
+        self.assertEqual(seen["extra_groups"], [])
         self.assertEqual(DOWNLOAD_USER, "wingman-download")
         env = seen["env"]
         self.assertEqual(env.get("HF_HUB_ETAG_TIMEOUT"), "30")
@@ -285,7 +288,9 @@ class HuggingFacePinTests(unittest.TestCase):
         owners: list[tuple[int, int]] = []
 
         def fetch(_candidate, folder, _revision):
-            Path(folder, "config.json").write_text("{}\n")
+            path = Path(folder, "config.json")
+            path.write_text("{}\n")
+            os.chmod(path, 0o666)
 
         def verify(_candidate, folder):
             order.append("verify")
@@ -300,10 +305,93 @@ class HuggingFacePinTests(unittest.TestCase):
             "os.lchown", lchown
         ):
             install_snapshot(item, dest, fetch)
-        self.assertEqual(order[0], "verify")
-        self.assertIn("chown", order)
+        self.assertEqual(order[0], "chown")
+        self.assertLess(order.index("chown"), order.index("verify"))
         self.assertIn((0, 0), owners)
         self.assertTrue((dest / "config.json").is_file())
+        self.assertEqual(stat.S_IMODE((dest / "config.json").stat().st_mode) & 0o022, 0)
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o700)
+
+    def test_a_symlink_in_staging_is_refused(self):
+        import os
+
+        from lib.models import DigestError, find_candidate, install_snapshot
+
+        item = find_candidate("openai/whisper-base")
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        dest = root / "whisper"
+        outside = root / "outside.txt"
+        outside.write_text("not the model\n")
+        order: list[str] = []
+
+        def fetch(_candidate, folder, _revision):
+            Path(folder, "config.json").write_text("{}\n")
+            Path(folder, "weights").symlink_to(outside)
+
+        def verify(_candidate, _folder):
+            order.append("verify")
+
+        with patch("lib.models.verify_vllm_directory", verify), patch("os.geteuid", return_value=0), patch(
+            "os.lchown", lambda *_args, **_kwargs: None
+        ):
+            with self.assertRaises(DigestError) as caught:
+                install_snapshot(item, dest, fetch)
+        self.assertIn("symlink", str(caught.exception).lower())
+        self.assertNotIn("verify", order)
+        self.assertFalse(dest.exists())
+
+    def test_a_hard_link_in_staging_is_refused(self):
+        import os
+
+        from lib.models import DigestError, find_candidate, install_snapshot
+
+        item = find_candidate("openai/whisper-base")
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        dest = root / "whisper"
+        order: list[str] = []
+
+        def fetch(_candidate, folder, _revision):
+            pinned = Path(folder, "config.json")
+            pinned.write_text("{}\n")
+            os.link(pinned, Path(folder, "config-again.json"))
+
+        def verify(_candidate, _folder):
+            order.append("verify")
+
+        with patch("lib.models.verify_vllm_directory", verify), patch("os.geteuid", return_value=0), patch(
+            "os.lchown", lambda *_args, **_kwargs: None
+        ):
+            with self.assertRaises(DigestError) as caught:
+                install_snapshot(item, dest, fetch)
+        self.assertIn("hard link", str(caught.exception).lower())
+        self.assertNotIn("verify", order)
+        self.assertFalse(dest.exists())
+
+    def test_a_catalog_update_locks_staging_before_the_hash(self):
+        from lib.catalog_feed import apply_pinned_update
+        from lib.models import find_candidate
+
+        item = find_candidate("openai/whisper-base")
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        dest = root / "whisper"
+        order: list[str] = []
+
+        def fetch(_candidate, folder, _revision):
+            Path(folder, "config.json").write_text("{}\n")
+
+        def reclaim(path):
+            order.append("reclaim")
+            self.assertTrue((Path(path) / "config.json").is_file())
+
+        def hashed(_candidate, _folder):
+            order.append("hash")
+
+        with patch("lib.models._reclaim_root", reclaim), patch("lib.catalog_feed.hash_downloaded", hashed):
+            apply_pinned_update(item, dest, fetch)
+        self.assertEqual(order, ["reclaim", "hash"])
 
     def test_a_blocked_hub_stops_and_names_the_online_window(self):
         import subprocess

@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import urllib.request
@@ -1332,11 +1333,11 @@ def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = N
     staging = Path(tempfile.mkdtemp(prefix=folder.name + ".part.", dir=str(folder.parent)))
     try:
         fetch(candidate, staging, revision)
+        _reclaim_root(staging)
         cache = staging / ".cache" / "huggingface"
         if cache.exists():
             shutil.rmtree(staging / ".cache")
         verify_vllm_directory(candidate, staging)
-        _reclaim_root(staging)
         if folder.exists():
             previous = Path(tempfile.mkdtemp(prefix=folder.name + ".old.", dir=str(folder.parent)))
             shutil.rmtree(previous)
@@ -1430,14 +1431,39 @@ def _grant_download_dir(path: Path, uid: int, gid: int) -> None:
 
 
 def _reclaim_root(path: Path) -> None:
-    """After the pin check, the snapshot belongs to root."""
+    """Lock the staging directory to root before the pin check.
+
+    The download account also runs the egress proxy, so it could swap a file
+    after the hash and before a later chown. The directory is closed first.
+    A symlink, a hard link, or anything other than a normal file or directory
+    is refused. Group and other write bits are removed.
+    """
     if os.geteuid() != 0:
         return
-    for item in [path, *list(path.rglob("*"))]:
+    directory = Path(path)
+    try:
+        os.lchown(directory, 0, 0)
+        os.chmod(directory, 0o700)
+    except OSError as exc:
+        raise DigestError(f"The download could not be locked: {exc}") from exc
+    for item in directory.rglob("*"):
+        try:
+            info = item.lstat()
+        except OSError as exc:
+            raise DigestError(f"The download could not be locked: {exc}") from exc
+        name = item.relative_to(directory).as_posix()
+        if stat.S_ISLNK(info.st_mode):
+            raise DigestError(f"The download contains a symlink: {name}.")
+        if stat.S_ISREG(info.st_mode):
+            if info.st_nlink > 1:
+                raise DigestError(f"The download contains a hard link: {name}.")
+        elif not stat.S_ISDIR(info.st_mode):
+            raise DigestError(f"The download contains a file that is not a normal file: {name}.")
         try:
             os.lchown(item, 0, 0)
-        except OSError:
-            continue
+            os.chmod(item, stat.S_IMODE(info.st_mode) & ~0o022)
+        except OSError as exc:
+            raise DigestError(f"The download could not be locked: {exc}") from exc
 
 
 def _hub_blocked(detail: str) -> bool:
@@ -1462,8 +1488,9 @@ def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
     """Download a pinned Hugging Face snapshot. Only pinned file names are fetched.
 
     The hub firewall accepts uid wingman-download and drops root. The fetch
-    therefore drops to that account and writes a private staging directory.
-    The caller checks the pins, then takes the directory back as root.
+    therefore drops to that account, drops any extra groups, and writes a
+    private staging directory. The caller locks that directory back to root
+    before checking the pins.
     """
     import sys
 
@@ -1518,6 +1545,7 @@ def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
                 timeout=HF_WALL_SECONDS,
                 user=uid,
                 group=gid,
+                extra_groups=[],
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"The Hugging Face download of {repo} failed. {HUB_UNREACHABLE}") from exc
