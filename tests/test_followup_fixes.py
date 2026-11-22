@@ -134,6 +134,20 @@ class AllowRuleTests(unittest.TestCase):
         self.assertIn("must not", text.lower())
         self.assertIn("dns", text.lower())
 
+    def test_airgap_without_a_dns_address_opens_no_port_53(self):
+        from lib.network import render_rules
+
+        rules = render_rules(
+            "airgap",
+            internal={"dns": [], "time": [], "directory": [], "siem": [], "backup": []},
+            resolvers=[],
+        )
+        self.assertFalse(any("--dport 53" in line and "ACCEPT" in line for line in rules))
+        text = (ROOT / "docs" / "ADMIN.md").read_text().lower()
+        self.assertIn("no address listed", text)
+        self.assertIn("including root", text)
+        self.assertIn("file-source", text)
+
 
 class HuggingFacePinTests(unittest.TestCase):
     def test_an_extra_file_is_refused_and_the_old_folder_stays(self):
@@ -178,6 +192,18 @@ class HuggingFacePinTests(unittest.TestCase):
                 pass
         joined = "\n".join(script_bits)
         self.assertIn("allow_patterns", joined)
+
+        class Missing:
+            returncode = 1
+            stderr = "ModuleNotFoundError: No module named 'huggingface_hub'\n"
+            stdout = ""
+
+        with patch("lib.models.subprocess.run", lambda *_args, **_kwargs: Missing()):
+            with self.assertRaises(RuntimeError) as missing:
+                download_hf_snapshot(item, dest, item.revision)
+        self.assertIn("component is missing", str(missing.exception))
+        self.assertNotIn("file hash check failed", str(missing.exception))
+        self.assertNotIn("hash check", str(missing.exception).lower())
 
 
 class ProxyAndCatalogTests(unittest.TestCase):
@@ -382,9 +408,20 @@ class HardeningTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root, True)
         setup.STATE = root
         try:
-            setup._write_htpasswd({"WEBUI_ADMIN_EMAIL": "admin@example.edu", "WEBUI_ADMIN_PASSWORD": "not-printed"})
+            seen = []
+
+            def record_chown(target, uid, gid):
+                seen.append((Path(target).name, uid, gid))
+
+            with patch("lib.setup.os.chown", record_chown):
+                setup._write_htpasswd({"WEBUI_ADMIN_EMAIL": "admin@example.edu", "WEBUI_ADMIN_PASSWORD": "not-printed"})
             path = root / "oauth2.htpasswd"
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+            self.assertEqual(seen, [("oauth2.htpasswd", 65532, 65532)])
+            self.assertTrue(setup.mounted_file_readable(0o640, 65532, 65532, 65532, 65532))
+            self.assertFalse(setup.mounted_file_readable(0o640, 65532, 65532, 1000, 1000))
+            compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+            self.assertEqual(compose.count('user: "65532:65532"'), 2)
         finally:
             setup.STATE = previous
 

@@ -936,7 +936,12 @@ def cmd_models_set(args) -> None:
         raise SystemExit(f"{updated[role]} was not saved. The download failed: {exc}") from exc
     except OSError as exc:
         raise SystemExit(f"{updated[role]} was not saved. The download could not be started: {exc}") from exc
-    except (RuntimeError, DigestError) as exc:
+    except DigestError as exc:
+        raise SystemExit(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
+    except RuntimeError as exc:
+        text = str(exc)
+        if text.startswith("A required component is missing"):
+            raise SystemExit(f"{updated[role]} was not saved. {text}") from exc
         raise SystemExit(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
     updates = {
         f"WINGMAN_ROLE_{role.upper()}": updated[role],

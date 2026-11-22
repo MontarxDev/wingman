@@ -1930,7 +1930,12 @@ class AdminAgent:
                 raise AgentError(f"{updated[role]} was not saved. The download failed: {exc}") from exc
             except OSError as exc:
                 raise AgentError(f"{updated[role]} was not saved. The download could not be started: {exc}") from exc
-            except (RuntimeError, DigestError) as exc:
+            except DigestError as exc:
+                raise AgentError(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
+            except RuntimeError as exc:
+                text = str(exc)
+                if text.startswith("A required component is missing"):
+                    raise AgentError(f"{updated[role]} was not saved. {text}") from exc
                 raise AgentError(f"{updated[role]} was not saved. The file hash check failed: {exc}") from exc
         changes = {
             f"WINGMAN_ROLE_{role.upper()}": updated[role],

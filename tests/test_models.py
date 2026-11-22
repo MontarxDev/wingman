@@ -688,6 +688,25 @@ class InstallRoleTests(unittest.TestCase):
         self.assertIn("was not saved", str(caught.exception))
         self.assertIn("file hash check failed", str(caught.exception))
         self.assertNotIn("download failed", str(caught.exception))
+
+        def missing(env, model_id, env_path):
+            del env, model_id, env_path
+            raise RuntimeError(
+                "A required component is missing. The Hugging Face download tool is not installed for this server."
+            )
+
+        cli.setup.STATE = tmp
+        cli.os.geteuid = lambda: 0
+        cli.fetch_role_model = missing
+        try:
+            with self.assertRaises(SystemExit) as missing_exit:
+                cli.cmd_models_set(argparse.Namespace(role="fast", model="gemma2:2b"))
+        finally:
+            cli.setup.STATE = original_state
+            cli.os.geteuid = original_euid
+            cli.fetch_role_model = original_fetch
+        self.assertIn("component is missing", str(missing_exit.exception))
+        self.assertNotIn("file hash check failed", str(missing_exit.exception))
         self.assertIn("WINGMAN_ROLE_FAST=qwen2.5:1.5b", (tmp / "env").read_text())
         self.assertNotIn("gemma2:2b", (tmp / "env").read_text())
 

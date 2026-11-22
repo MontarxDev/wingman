@@ -18,6 +18,15 @@ usermod -aG wingman wingman-download
 if [[ -d /opt/wingman ]]; then
   chgrp -R wingman /opt/wingman
 fi
+if [[ -d /opt/wingman/supply/hf-wheels ]]; then
+  PYTHONPATH=/opt/wingman python3 - <<'PY' || echo "Wingman could not unpack the Hugging Face download library. Model downloads will say a component is missing until this is fixed."
+from pathlib import Path
+from lib.models import ensure_hf_library
+unpacked = ensure_hf_library(Path("/opt/wingman/hf-lib"))
+if not unpacked:
+    raise SystemExit(1)
+PY
+fi
 
 if [[ -f /opt/wingman/scripts/promote-env.sh ]]; then
   # shellcheck disable=SC1091

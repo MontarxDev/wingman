@@ -594,6 +594,8 @@ services:
     <<: *lockdown
     profiles: ["n8n"]
     image: ${OAUTH2_PROXY_IMAGE}
+    # Matches the pinned image config User. There is no host account of this name.
+    user: "65532:65532"
     restart: unless-stopped
     env_file:
       - ./telemetry.env
@@ -658,6 +660,8 @@ services:
     <<: *lockdown
     profiles: ["kuma"]
     image: ${OAUTH2_PROXY_IMAGE}
+    # Same image user as oauth2-proxy. The htpasswd file is owned by this uid.
+    user: "65532:65532"
     restart: unless-stopped
     env_file:
       - ./telemetry.env

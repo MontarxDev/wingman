@@ -836,6 +836,25 @@ def require_download_space(env: dict, *, gpu: bool, free_gb: float | None = None
     return known
 
 
+# quay.io/oauth2-proxy/oauth2-proxy:v7.15.5 image config User. Distroless nonroot.
+# The host has no oauth2-proxy account. The container runs as this uid and gid.
+OAUTH2_PROXY_UID = 65532
+OAUTH2_PROXY_GID = 65532
+
+
+def mounted_file_readable(mode: int, owner: int, group: int, uid: int, gid: int) -> bool:
+    """True when a container uid can read a bind-mounted file.
+
+    The mount is the file, so the host directory mode does not apply.
+    Root on the host bypasses this. The container process does not.
+    """
+    if uid == owner and mode & 0o400:
+        return True
+    if gid == group and mode & 0o040:
+        return True
+    return bool(mode & 0o004)
+
+
 def _write_htpasswd(env: dict) -> None:
     password = env.get("WEBUI_ADMIN_PASSWORD") or ""
     email = env.get("WEBUI_ADMIN_EMAIL") or "admin"
@@ -850,11 +869,8 @@ def _write_htpasswd(env: dict) -> None:
     # /etc/wingman stays mode 0750, so the directory is a second gate.
     path.chmod(0o640)
     try:
-        import pwd
-
-        proxy = pwd.getpwnam("oauth2-proxy")
-        os.chown(path, 0, proxy.pw_gid)
-    except (KeyError, OSError):
+        os.chown(path, OAUTH2_PROXY_UID, OAUTH2_PROXY_GID)
+    except OSError:
         pass
 
 

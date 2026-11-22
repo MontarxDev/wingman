@@ -18,6 +18,18 @@ Wingman is an appliance. Sign-in, groups, and add-ons are set at install time an
 
 The break-glass admin password is created at install and stored in `/etc/wingman/admin-credentials` (mode 600). It is not printed. Everyday staff should use the directory. Local password signup is off. Keep the break-glass account for the day the directory is unreachable.
 
+The admin console is `https://<server>/admin` (or `http://<server>/admin` before a certificate is in place). A script that signs in has to send the same host the browser would, and an `Origin` or `Referer` whose host matches that address. A POST with neither header is refused. Port 3310 is ClamAV and is not this page; an HTTP request there is not a sign-in.
+
+```bash
+curl -sS -D - -o /tmp/wingman-login.json \
+  -H "Origin: https://127.0.0.1" \
+  -H "Content-Type: application/json" \
+  --data '{"upn":"person@example.edu","password":"the-password","totp":"123456"}' \
+  "https://127.0.0.1/admin/api/login"
+```
+
+Use the server name in both the URL and the `Origin` header when you are not on the server itself. The JSON fields are `upn`, `password`, and `totp`. `upn` is the email address.
+
 Chats are private to each person. The admin account is not given the product's "browse other people's chats" switch. Someone with root on the server can still read the database. Treat server root as a privileged operator.
 
 ## Knowledge sources
@@ -38,7 +50,7 @@ People stay signed in for a workday. The default is 8 hours, and an administrato
 
 Every 15 minutes the chat gate re-checks the directory in the background. On-premises Active Directory is read with the LDAP service account over LDAPS. Microsoft 365 uses the application's Graph read. In online mode, Graph and Entra are a tenant data channel by design: group membership and sign-in leave this server for that tenant. During an open online window the hostname list is the only gate. github.com and huggingface.co accept uploads, so a window is not a read-only pipe. The person's groups update on the next chat request.
 
-The air-gapped DNS rule is only for root and the local resolver. The DNS server you name must not recurse to the wider internet. If it does, air-gapped DNS becomes a tunnel. The session ends only when the directory says the account is disabled, deleted, or the refresh was rejected, when an administrator disables them here, or when the idle or workday limit is reached.
+Air-gap adds a port 53 accept only when a DNS address is listed. With no address listed, there is no port 53 rule, and lookup of public names fails for every account, including root. That is intended: the server has no upstream resolver until you name one. When an address is listed, only root and systemd-resolve (if that account exists) may query it, on UDP and TCP port 53, so directory and file-source names still resolve for root. Other accounts stay blocked. The DNS server you name must not recurse to the wider internet. If it does, air-gapped DNS becomes a tunnel. The session ends only when the directory says the account is disabled, deleted, or the refresh was rejected, when an administrator disables them here, or when the idle or workday limit is reached.
 
 If the directory cannot be reached, the last known groups stay in force for a grace window (5, 15, or 30 minutes, default 15). That delay is written to the audit log. After the grace window, chat is paused and the person stays signed in. When the directory answers, the same session continues.
 
@@ -183,7 +195,9 @@ sudo wingman engine set ollama
 sudo wingman engine set both
 ```
 
-`sudo wingman models recommend` detects the GPUs, CPU, memory, and free disk, checks the Ollama library and Hugging Face sizes when the network allows, and ranks models that fit the weights plus KV cache for the context and the number of simultaneous users. It rejects a model without tool calling or with under 32k of context. The wizard shows the same recommendation, the reason, and the alternatives. A scanned-document install asks for a vision model. An embedding model is always installed. A reranker (`ibm-granite/granite-embedding-reranker-english-r2`) is recorded when the machine has at least 24 GB of GPU memory or 32 GB of RAM; hybrid search is turned on only when there is room to keep it loaded. `wingman models list` shows the maker and headquarters country. `wingman models roles` shows the stable names. `wingman models set --role main llama3.1:8b` points a role at another catalog model without renaming the alias.
+`sudo wingman models recommend` detects the GPUs, CPU, memory, and free disk, checks the Ollama library and Hugging Face sizes when the network allows, and ranks models that fit the weights plus KV cache for the context and the number of simultaneous users. It rejects a model without tool calling or with under 32k of context. The wizard shows the same recommendation, the reason, and the alternatives. A scanned-document install asks for a vision model. An embedding model is always installed. A reranker (`ibm-granite/granite-embedding-reranker-english-r2`) is recorded when the machine has at least 24 GB of GPU memory or 32 GB of RAM; hybrid search is turned on only when there is room to keep it loaded. `wingman models list` shows the maker and headquarters country. `wingman models roles` shows the stable names. `wingman models set --role main llama3.1:8b` points a role at another catalog model without renaming the alias. That download uses the Hugging Face library shipped in the package. If the library is missing, the command says a component is missing. It does not call that a file hash failure.
+
+An old Hugging Face snapshot can still contain a whole-repo file such as `pytorch_model.bin`. Wingman moves those files into a quarantine folder next to the snapshot and leaves them there. In the hub cache the snapshot entry is a relative symlink, and only that symlink is moved. A quarantined hub symlink is relative and works again when moved back.
 
 ```bash
 sudo wingman models recommend --users 4

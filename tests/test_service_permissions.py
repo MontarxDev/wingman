@@ -290,8 +290,31 @@ def access_problems() -> list[str]:
                 problems.append(f"{unit} user {user} cannot read {path} ({oct(mode)} {owner}:{group})")
     if checked == 0:
         problems.append("No non-root unit was checked.")
+    setup = (ROOT / "lib" / "setup.py").read_text()
     for name, user in _compose_services():
         if not _non_root(user.split(":")[0]):
+            continue
+        # oauth2-proxy has no host account. The compose user is the image uid,
+        # and the htpasswd file is chowned to that uid. The mount is the file,
+        # so the container does not walk /etc/wingman.
+        if name in {"oauth2-proxy", "oauth2-kuma"}:
+            uid_text, _, gid_text = user.partition(":")
+            try:
+                uid = int(uid_text)
+                gid = int(gid_text or uid_text)
+            except ValueError:
+                problems.append(f"compose service {name} user {user} is not a numeric id")
+                continue
+            if f"OAUTH2_PROXY_UID = {uid}" not in setup or f"OAUTH2_PROXY_GID = {gid}" not in setup:
+                problems.append(f"compose service {name} runs as {user} but the password file is not owned by that id")
+                continue
+            if "os.chown(path, OAUTH2_PROXY_UID, OAUTH2_PROXY_GID)" not in setup or "path.chmod(0o640)" not in setup:
+                problems.append(f"compose service {name} password file is not mode 0640 owned by {user}")
+                continue
+            from lib.setup import mounted_file_readable
+
+            if not mounted_file_readable(0o640, uid, gid, uid, gid):
+                problems.append(f"compose service {name} cannot read /etc/wingman/oauth2.htpasswd")
             continue
         problems.append(f"compose service {name} runs as {user} and has no host permission check yet")
     return problems

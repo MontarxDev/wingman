@@ -1221,8 +1221,7 @@ def quarantine_legacy_formats(candidate: Candidate, folder: Path) -> None:
             current = current / part
             os.chmod(current, 0o700)
         os.rename(folder / rel, dest)
-    configured = os.environ.get("WINGMAN_AUDIT_DIR", "").strip()
-    audit_root = Path(configured) if configured else folder.parent / "audit"
+    audit_root = Path(env_get("WINGMAN_AUDIT_DIR", "/srv/wingman/audit"))
     append_event(
         audit_root,
         "model.legacy_quarantine",
@@ -1262,6 +1261,11 @@ def hf_snapshot_ready(candidate: Candidate) -> bool:
         return False
     try:
         quarantine_legacy_formats(candidate, folder)
+    except OSError as exc:
+        import sys
+
+        sys.stderr.write(f"Could not move the old model files aside: {exc}\n")
+    try:
         verify_vllm_directory(candidate, folder)
     except DigestError:
         return False
@@ -1350,6 +1354,39 @@ def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = N
     return revision
 
 
+def ensure_hf_library(dest: Path | None = None) -> str:
+    """Unpack the pinned Hugging Face wheels for the system Python the deb runs.
+
+    /usr/bin/wingman execs system python3. That interpreter has no
+    huggingface_hub, and the distro does not package it. The wheels under
+    supply/hf-wheels are the pin. hf-xet is not included; downloads disable it.
+    """
+    import zipfile
+
+    root = Path(__file__).resolve().parents[1]
+    target = Path(dest) if dest is not None else Path(os.environ.get("WINGMAN_HF_LIB", "/opt/wingman/hf-lib"))
+    lock_path = root / "supply" / "hf-hub.lock.json"
+    house = root / "supply" / "hf-wheels"
+    marker = target / ".complete"
+    try:
+        expected = lock_path.read_text()
+    except OSError:
+        return ""
+    if marker.is_file() and marker.read_text() == expected and (target / "huggingface_hub" / "__init__.py").is_file():
+        return str(target)
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        for wheel in sorted(house.glob("*.whl")):
+            with zipfile.ZipFile(wheel) as archive:
+                archive.extractall(target)
+        marker.write_text(expected)
+    except OSError:
+        return ""
+    if (target / "huggingface_hub" / "__init__.py").is_file():
+        return str(target)
+    return ""
+
+
 def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
     """Download a pinned Hugging Face snapshot. Only pinned file names are fetched."""
     import sys
@@ -1363,11 +1400,25 @@ def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
         "snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2] or None, "
         "local_dir=sys.argv[3], allow_patterns=patterns)\n"
     )
+    library = ensure_hf_library()
+    env = os.environ.copy()
+    env["HF_HUB_DISABLE_XET"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if library:
+        env["PYTHONPATH"] = library
     completed = subprocess.run(
-        [sys.executable, "-c", script, repo, revision or "", str(dest), "\n".join(names)],
+        [sys.executable, "-P", "-c", script, repo, revision or "", str(dest), "\n".join(names)],
         check=False,
+        capture_output=True,
+        text=True,
+        env=env,
     )
     if completed.returncode != 0:
+        detail = f"{completed.stderr or ''}{completed.stdout or ''}"
+        if "No module named" in detail or "ModuleNotFoundError" in detail:
+            raise RuntimeError(
+                "A required component is missing. The Hugging Face download tool is not installed for this server."
+            )
         raise RuntimeError(f"The Hugging Face download of {repo} failed.")
 
 

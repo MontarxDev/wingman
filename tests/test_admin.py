@@ -332,6 +332,19 @@ class AdminTests(unittest.TestCase):
             stop.set()
             thread.join(timeout=2)
 
+    def test_login_without_origin_is_refused_and_the_request_is_documented(self):
+        from lib.admin.web import _same_origin
+
+        self.assertFalse(_same_origin("", "127.0.0.1", ""))
+        self.assertTrue(_same_origin("https://127.0.0.1", "127.0.0.1", ""))
+        self.assertTrue(_same_origin("", "127.0.0.1", "https://127.0.0.1/admin"))
+        text = (ROOT / "docs" / "ADMIN.md").read_text()
+        self.assertIn("/admin/api/login", text)
+        self.assertIn("Origin: https://127.0.0.1", text)
+        self.assertIn('"upn"', text)
+        self.assertIn("3310", text)
+        self.assertIn("ClamAV", text)
+
     def _post(self, port, path, payload, cookie=""):
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}{path}",

@@ -173,6 +173,36 @@ class RealSnapshotTests(unittest.TestCase):
             verify_vllm_directory(shaped, folder)
         self.assertIn("added_tokens.json", str(caught.exception))
 
+    def test_a_quarantine_disk_error_is_logged_and_the_hash_check_still_runs(self):
+        from lib.models import find_candidate, hf_snapshot_ready
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        item = find_candidate("openai/whisper-base")
+        folder = root / item.id.replace("/", "--")
+        folder.mkdir(parents=True)
+        seen = []
+
+        def boom(*_args, **_kwargs):
+            raise OSError("read-only")
+
+        def verify(*_args, **_kwargs):
+            seen.append("verify")
+
+        with patch("lib.models.HF_DIR", lambda: root), patch("lib.models.quarantine_legacy_formats", boom), patch(
+            "lib.models.verify_vllm_directory", verify
+        ):
+            self.assertTrue(hf_snapshot_ready(item))
+        self.assertEqual(seen, ["verify"])
+
+    def test_quarantine_records_the_standard_audit_directory(self):
+        source = (Path(__file__).resolve().parents[1] / "lib" / "models.py").read_text()
+        self.assertNotIn('folder.parent / "audit"', source)
+        self.assertIn('env_get("WINGMAN_AUDIT_DIR", "/srv/wingman/audit")', source)
+        text = (Path(__file__).resolve().parents[1] / "docs" / "ADMIN.md").read_text()
+        self.assertIn("relative symlink", text.lower())
+        self.assertIn("moved back", text.lower())
+
     def test_download_patterns_include_the_pinned_support_files(self):
         from lib.models import download_hf_snapshot, find_candidate
 
@@ -259,7 +289,8 @@ class LegacyQuarantineTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
         item, folder, blob = self._whisper(root)
-        with patch("lib.models.HF_DIR", lambda: root):
+        audit = root / "office-audit"
+        with patch("lib.models.HF_DIR", lambda: root), patch.dict(os.environ, {"WINGMAN_AUDIT_DIR": str(audit)}):
             self.assertTrue(hf_snapshot_ready(item))
             self.assertTrue(hf_snapshot_ready(item))
         for name in WHISPER_LEGACY:
@@ -277,8 +308,9 @@ class LegacyQuarantineTests(unittest.TestCase):
         self.assertTrue((moved[0] / "pytorch_model.bin").is_symlink())
         self.assertTrue(blob.is_file())
         lines = []
-        for path in (root / "audit").glob("*.jsonl"):
+        for path in audit.glob("*.jsonl"):
             lines.extend(line for line in path.read_text().splitlines() if line.strip())
+        self.assertFalse((root / "audit").exists())
         self.assertEqual(len(lines), 1)
         self.assertIn("quarantine", lines[0])
         for name in WHISPER_LEGACY:
