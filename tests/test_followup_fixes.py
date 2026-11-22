@@ -262,7 +262,7 @@ class WordingTests(unittest.TestCase):
         self.assertIn("WINDOW", buffer.getvalue())
 
     def test_status_is_a_sentence_unless_json_is_asked_for(self):
-        from lib.network import status_sentence, status_text
+        from lib.network import status_sentence, status_text, switch_sentence
 
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
@@ -271,6 +271,12 @@ class WordingTests(unittest.TestCase):
         self.assertIn("Air-gapped", sentence)
         self.assertNotIn("mode=", sentence)
         self.assertIn("mode=", status_text(root))
+        viewed = {"mode": "window", "until": "2099-01-01T18:00:00+00:00"}
+        switched = switch_sentence(viewed)
+        self.assertIn("online window", switched)
+        self.assertIn("local time", switched)
+        self.assertIn("A reboot closes it and returns the server to air-gapped.", switched)
+        self.assertRegex(switched, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
 
 
 class LeadFixTests(unittest.TestCase):
@@ -415,6 +421,24 @@ class HardeningTests(unittest.TestCase):
         self.assertIn("online window", wizard.lower() + app.lower())
         self.assertIn("Graph", admin)
         self.assertIn("hostname", admin.lower())
+
+    def test_the_model_set_hashes_the_hugging_face_folder(self):
+        source = (ROOT / "lib" / "cli.py").read_text()
+        self.assertIn('folder = HF_DIR() / updated[role].replace("/", "--")', source)
+        self.assertNotIn('STATE / "models"', source)
+
+    def test_admin_compose_up_uses_the_egress_network(self):
+        source = (ROOT / "lib" / "admin" / "agent.py").read_text()
+        self.assertEqual(source.count("self._compose_up("), 4)
+        self.assertIn("ensure_egress_network", source)
+        self.assertIn("write_job_file(path, payload)", source)
+
+    def test_install_supply_prints_as_it_goes_and_lockout_has_no_dead_client(self):
+        supply = (ROOT / "scripts" / "install_supply.py").read_text()
+        self.assertIn("line_buffering=True", supply)
+        self.assertGreaterEqual(supply.count("flush=True"), 7)
+        lockout = (ROOT / "lib" / "security" / "lockout.py").read_text()
+        self.assertNotIn("internal_client", lockout)
 
 
 class ProxyLimitTests(unittest.TestCase):
