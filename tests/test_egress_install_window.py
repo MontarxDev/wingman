@@ -5,6 +5,7 @@ scripts directory on sys.path, not the install root. An in-process import from
 the test suite already has the repo on the path, so it cannot see that failure.
 """
 
+import argparse
 import json
 import os
 import socket
@@ -14,6 +15,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -134,6 +136,85 @@ class InstallWindowProxyTests(unittest.TestCase):
                 (state / "network-mode.json").write_text(json.dumps(mode) + "\n")
                 for host in [*standing, listed[0], blocked]:
                     self.assertEqual(_verdict(port, host, err_path), "denied", host)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                stdout.close()
+                stderr.close()
+
+    def test_a_post_install_window_allows_registry_until_it_closes(self):
+        from lib.cli import cmd_network_airgap, cmd_network_window, cmd_update
+        from lib.network import download_refusal, enforced_airgap
+
+        updates = ROOT / "supply" / "egress-updates.txt"
+        allow = ROOT / "supply" / "egress-allowlist.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "answers.json").write_text(json.dumps({"network_mode": "airgap"}) + "\n")
+            (state / "env").write_text("WINGMAN_OLLAMA_PULL=0\n")
+            (state / "network-mode.json").write_text(
+                json.dumps({"mode": "airgap", "applied": True}) + "\n"
+            )
+            flag = state / "egress-updates-open"
+            extra = state / "egress-extra.txt"
+            extra.write_text("")
+            self.assertFalse(flag.exists())
+            port = _free_port()
+            env = os.environ.copy()
+            env.pop("PYTHONPATH", None)
+            env.update(
+                {
+                    "WINGMAN_STATE_DIR": str(state),
+                    "WINGMAN_EGRESS_ALLOWLIST": str(allow),
+                    "WINGMAN_EGRESS_UPDATES": str(updates),
+                    "WINGMAN_EGRESS_UPDATES_FLAG": str(flag),
+                    "WINGMAN_EGRESS_EXTRA": str(extra),
+                    "WINGMAN_EGRESS_PROXY_BIND": "127.0.0.1",
+                    "WINGMAN_EGRESS_PROXY_PORT": str(port),
+                }
+            )
+            out_path = state / "proxy.out"
+            err_path = state / "proxy.err"
+            stdout = open(out_path, "w")
+            stderr = open(err_path, "w")
+            proc = subprocess.Popen(
+                [sys.executable, str(ROOT / "scripts" / "egress_proxy.py")],
+                cwd=tmp,
+                env=env,
+                stdout=stdout,
+                stderr=stderr,
+            )
+            try:
+                _wait_until_listening(proc, out_path, err_path)
+                self.assertEqual(_verdict(port, "registry.ollama.ai", err_path), "denied")
+                open_args = argparse.Namespace(confirm="ONLINE", reason="Install a model", hours=2, totp="")
+                close_args = argparse.Namespace(confirm="AIRGAP", reason="Downloads finished", hours=None, totp="")
+                with patch("lib.setup.STATE", state), patch("lib.cli._require_root"), patch("lib.cli._cli_totp"):
+                    cmd_network_window(open_args)
+                    self.assertEqual(download_refusal(state), "")
+                    self.assertFalse(enforced_airgap(state))
+                    self.assertIn("WINGMAN_OLLAMA_PULL=1", (state / "env").read_text())
+                    pulled = []
+                    with patch("lib.supply.assert_versions_match_lock"), patch(
+                        "lib.supply.assert_minimums"
+                    ), patch("lib.supply.update_briefing", return_value=""), patch(
+                        "lib.supply.verify_live_digests"
+                    ), patch("lib.cli.cmd_backup"), patch("lib.setup._retire_laya"), patch(
+                        "lib.cli._compose", side_effect=lambda *args: pulled.append(args)
+                    ):
+                        cmd_update(argparse.Namespace(yes=True, check=False))
+                    self.assertEqual(pulled, [("pull",), ("up", "-d")])
+                self.assertEqual(_verdict(port, "registry.ollama.ai", err_path), "allowed")
+                self.assertEqual(_verdict(port, "archive.ubuntu.com", err_path), "allowed")
+                with patch("lib.setup.STATE", state), patch("lib.cli._require_root"), patch("lib.cli._cli_totp"):
+                    cmd_network_airgap(close_args)
+                self.assertFalse(flag.exists())
+                self.assertEqual(_verdict(port, "registry.ollama.ai", err_path), "denied")
+                self.assertIn("air-gapped", download_refusal(state))
             finally:
                 proc.terminate()
                 try:

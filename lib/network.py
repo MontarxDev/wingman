@@ -1100,6 +1100,23 @@ def status(root: Path, *, now: datetime | None = None, boot_id: str = "", groups
     return viewed
 
 
+def _sync_updates_flag(root: Path, mode: str) -> None:
+    """The proxy merges egress-updates.txt only while this file exists.
+
+    The first install writes it for the install window and deletes it when
+    that window ends. A later `network window` has to do the same, or the
+    standing hosts stay open and the model registry stays denied.
+    """
+    flag = Path(root) / "egress-updates-open"
+    if mode == "window":
+        _write_text(flag, "open\n", mode=0o640, group="wingman")
+        return
+    try:
+        flag.unlink()
+    except FileNotFoundError:
+        return
+
+
 def _sync_runtime_env(root: Path, mode: str) -> None:
     """Rewrite the mode flags, including WINGMAN_OLLAMA_PULL, on every switch."""
     flags = offline_flags(mode)
@@ -1339,12 +1356,14 @@ def _apply(
         state["until"] = ""
         state["window_opened"] = ""
         _write_state(root, state)
+        _sync_updates_flag(root, "airgap")
         raise NetworkError("The network rules could not be applied.") from exc
     _write_state(root, state)
     _write_text(Path(root) / "network-rules.v4", render_restore(rules))
     _write_text(Path(root) / "network-ipset.txt", ipset_text)
     _write_text(Path(root) / "network-allow-names.txt", "\n".join(allow_names(mode, catalog)) + "\n")
     _sync_runtime_env(root, mode)
+    _sync_updates_flag(root, mode)
     event = {
         "window.start": "network.window.start",
         "window.extend": "network.window.extend",
