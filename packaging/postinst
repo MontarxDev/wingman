@@ -6,6 +6,12 @@ if [[ "${1:-}" != "configure" ]]; then
   exit 0
 fi
 
+# Older packages unpacked the hub library here. The download account cannot
+# traverse /opt/wingman, so this exact directory is not used anymore.
+if [[ -d /opt/wingman/hf-lib ]]; then
+  rm -rf /opt/wingman/hf-lib
+fi
+
 # dpkg-deb --root-owner-group leaves /opt/wingman root:root 0750. The egress
 # proxy runs as wingman-download and reads that tree through group wingman.
 if ! getent group wingman >/dev/null 2>&1; then

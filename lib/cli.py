@@ -1063,14 +1063,16 @@ def cmd_models_install(args) -> None:
     env = parse_env(env_path.read_text())
     _refuse_origin(args.name, env)
     if snapshot:
-        dest = Path(snapshot)
-        if not dest.is_dir():
-            raise SystemExit(f"{dest} is not a directory of model files.")
-        from lib.models import _reclaim_root, verify_vllm_directory
+        from lib.models import HF_DIR, _copy_pinned_snapshot
+
+        dest = HF_DIR() / args.name.replace("/", "--")
+
+        def fetch(candidate, folder, revision):
+            del revision
+            _copy_pinned_snapshot(candidate, Path(snapshot), Path(folder))
 
         try:
-            _reclaim_root(dest)
-            verify_vllm_directory(item, dest)
+            install_snapshot(item, dest, fetch, environ=env)
         except DigestError as exc:
             raise SystemExit(f"The file hash check failed: {exc}") from exc
         print(f"Checked the file hashes in {dest}.")

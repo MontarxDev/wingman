@@ -1321,6 +1321,36 @@ def preseed_granite_cache(cache, fetch, environ: dict | None = None):
     return folder
 
 
+def _copy_pinned_snapshot(candidate: Candidate, snapshot: Path, folder: Path) -> None:
+    """Copy pinned weight files into staging. The source directory is not changed.
+
+    Each name has to resolve to a regular file inside the snapshot. A symlink
+    whose target stays inside is copied as a new file. A path that resolves
+    outside the snapshot is refused.
+    """
+    try:
+        base = Path(snapshot).resolve(strict=True)
+    except OSError as exc:
+        raise DigestError(f"{snapshot} is not a directory of model files.") from exc
+    if not base.is_dir():
+        raise DigestError(f"{snapshot} is not a directory of model files.")
+    for name, _digest in pins_for(candidate, "vllm"):
+        src = Path(snapshot) / name
+        try:
+            resolved = src.resolve(strict=True)
+        except OSError as exc:
+            raise DigestError(f"{candidate.id} is missing {name}.") from exc
+        try:
+            resolved.relative_to(base)
+        except ValueError as exc:
+            raise DigestError(f"{name} points outside the snapshot.") from exc
+        if not stat.S_ISREG(resolved.stat().st_mode):
+            raise DigestError(f"{name} is not a regular file.")
+        target = Path(folder) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(resolved, target)
+
+
 def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = None) -> str:
     """Download one Hugging Face snapshot and refuse it when a pin does not match.
 
@@ -1363,7 +1393,13 @@ HF_LIB = Path("/usr/lib/wingman/hf-lib")
 
 
 def _publish_hf_modes(target: Path) -> None:
-    """Directories 0755 and files 0644, owned by root when this process is root."""
+    """Directories 0755 and files 0644, owned by root.
+
+    A caller who is not root leaves the tree alone. Trying to chmod a
+    root-owned library and then reporting it missing is the wrong failure.
+    """
+    if os.geteuid() != 0:
+        return
     for item in [target, *list(target.rglob("*"))]:
         info = item.lstat()
         if stat.S_ISLNK(info.st_mode):

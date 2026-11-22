@@ -485,7 +485,8 @@ class HubLibraryTests(unittest.TestCase):
         sample = next(dest.rglob("*.py"))
         os.chmod(sample, 0o666)
         os.chmod(dest, 0o700)
-        self.assertTrue(ensure_hf_library(dest))
+        with patch("os.geteuid", return_value=0), patch("os.lchown", lambda *_args, **_kwargs: None):
+            self.assertTrue(ensure_hf_library(dest))
         os.chmod(dest.parent, 0o755)
         cursor = dest
         while True:
@@ -563,6 +564,34 @@ class HubLibraryTests(unittest.TestCase):
         self.assertIn("not installed for this server", detail)
         self.assertNotIn("can't read the Hugging Face library", detail)
 
+    def test_only_root_republishes_the_hub_library_modes(self):
+        from lib.models import ensure_hf_library
+
+        dest = Path(tempfile.mkdtemp()) / "hf-lib"
+        self.addCleanup(shutil.rmtree, dest.parent, True)
+        self.assertTrue(ensure_hf_library(dest))
+        sample = next(dest.rglob("*.py"))
+        os.chmod(sample, 0o666)
+        os.chmod(dest, 0o700)
+        owned = []
+        with patch("os.geteuid", return_value=1000), patch("os.lchown", lambda *args, **_kwargs: owned.append(args)):
+            again = ensure_hf_library(dest)
+        self.assertEqual(again, str(dest))
+        self.assertEqual(owned, [])
+        self.assertEqual(stat.S_IMODE(sample.stat().st_mode), 0o666)
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o700)
+        with patch("os.geteuid", return_value=0), patch("os.lchown", lambda *args, **_kwargs: owned.append(args)):
+            self.assertEqual(ensure_hf_library(dest), str(dest))
+        self.assertTrue(owned)
+        self.assertEqual(stat.S_IMODE(sample.stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o755)
+
+    def test_postinst_removes_the_old_opt_library(self):
+        postinst = (ROOT / "packaging" / "postinst").read_text()
+        self.assertIn("[[ -d /opt/wingman/hf-lib ]]", postinst)
+        self.assertIn("rm -rf /opt/wingman/hf-lib", postinst)
+        self.assertNotIn("rm -rf /opt/wingman\n", postinst)
+
 
 class SnapshotCheckTests(unittest.TestCase):
     def _state(self, root: Path, mode: str) -> None:
@@ -579,11 +608,14 @@ class SnapshotCheckTests(unittest.TestCase):
         self._state(root, "online")
         self.assertEqual(download_refusal(root), "")
         empty = root / "empty-snapshot"
-        empty.mkdir()
+        empty.mkdir(mode=0o755)
+        before = stat.S_IMODE(empty.stat().st_mode)
         original = cli.setup.STATE
         cli.setup.STATE = root
         try:
-            with patch("os.geteuid", return_value=0), patch("os.lchown", lambda *_args, **_kwargs: None):
+            with patch("os.geteuid", return_value=0), patch("os.lchown", lambda *_args, **_kwargs: None), patch(
+                "lib.models.HF_DIR", lambda: root / "installed"
+            ):
                 with self.assertRaises(SystemExit) as caught:
                     cli.cmd_models_install(
                         type("A", (), {"name": "openai/whisper-base", "engine": "ollama", "snapshot": str(empty)})()
@@ -596,6 +628,8 @@ class SnapshotCheckTests(unittest.TestCase):
         self.assertNotIn("air-gapped", message)
         self.assertNotIn("online window", message)
         self.assertTrue(empty.is_dir())
+        self.assertEqual(stat.S_IMODE(empty.stat().st_mode), before)
+        self.assertFalse((root / "installed" / "openai--whisper-base").exists())
 
         closed = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, closed, True)
@@ -605,7 +639,9 @@ class SnapshotCheckTests(unittest.TestCase):
         blank.mkdir()
         cli.setup.STATE = closed
         try:
-            with patch("os.geteuid", return_value=0), patch("os.lchown", lambda *_args, **_kwargs: None):
+            with patch("os.geteuid", return_value=0), patch("os.lchown", lambda *_args, **_kwargs: None), patch(
+                "lib.models.HF_DIR", lambda: closed / "installed"
+            ):
                 with self.assertRaises(SystemExit) as closed_exit:
                     cli.cmd_models_install(
                         type("A", (), {"name": "openai/whisper-base", "engine": "ollama", "snapshot": str(blank)})()
@@ -642,18 +678,122 @@ class SnapshotCheckTests(unittest.TestCase):
             files.append((name, digest))
         shaped = replace(item, files=tuple(files))
         self.assertTrue(pins_for(shaped, "vllm"))
+        os.chmod(folder, 0o755)
+        source_mode = stat.S_IMODE(folder.stat().st_mode)
+        touched = []
+        real_chmod = os.chmod
+
+        def spy_chmod(path, mode):
+            touched.append(Path(path).resolve())
+            return real_chmod(path, mode)
+
+        def spy_lchown(path, *_args, **_kwargs):
+            touched.append(Path(path).resolve())
+
         original = cli.setup.STATE
         cli.setup.STATE = root
         try:
-            with patch("os.geteuid", return_value=0), patch("os.lchown", lambda *_args, **_kwargs: None), patch(
+            with patch("os.geteuid", return_value=0), patch("os.chmod", spy_chmod), patch("os.lchown", spy_lchown), patch(
                 "lib.models.find_candidate", return_value=shaped
-            ):
+            ), patch("lib.models.HF_DIR", lambda: root / "installed"):
                 cli.cmd_models_install(
                     type("A", (), {"name": "openai/whisper-base", "engine": "ollama", "snapshot": str(folder)})()
                 )
         finally:
             cli.setup.STATE = original
-        self.assertTrue((folder / "config.json").is_file())
+        source = folder.resolve()
+        for path in touched:
+            self.assertFalse(path == source or source in path.parents, path)
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), source_mode)
+        self.assertEqual((folder / "config.json").read_bytes(), body)
+        installed = root / "installed" / "openai--whisper-base"
+        self.assertEqual((installed / "config.json").read_bytes(), body)
+        self.assertFalse((installed / "config.json").is_symlink())
+
+    def test_a_symlink_inside_the_snapshot_is_copied_and_an_escape_is_refused(self):
+        import hashlib
+        from dataclasses import replace
+
+        from lib import cli
+        from lib.models import find_candidate
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        self._state(root, "online")
+        item = find_candidate("openai/whisper-base")
+        folder = root / "snapshot"
+        blobs = folder / "blobs"
+        blobs.mkdir(parents=True)
+        body = b"pinned-weight\n"
+        digest = hashlib.sha256(body).hexdigest()
+        files = []
+        for name, old in item.files:
+            if str(name).startswith("ollama-"):
+                files.append((name, old))
+                continue
+            blob = blobs / name
+            blob.write_bytes(body)
+            link = folder / name
+            link.symlink_to(Path("blobs") / name)
+            files.append((name, digest))
+        shaped = replace(item, files=tuple(files))
+        os.chmod(folder, 0o755)
+        source_mode = stat.S_IMODE(folder.stat().st_mode)
+        touched = []
+        real_chmod = os.chmod
+
+        def spy_chmod(path, mode):
+            touched.append(Path(path).resolve())
+            return real_chmod(path, mode)
+
+        def spy_lchown(path, *_args, **_kwargs):
+            touched.append(Path(path).resolve())
+
+        original = cli.setup.STATE
+        cli.setup.STATE = root
+        try:
+            with patch("os.geteuid", return_value=0), patch("os.chmod", spy_chmod), patch("os.lchown", spy_lchown), patch(
+                "lib.models.find_candidate", return_value=shaped
+            ), patch("lib.models.HF_DIR", lambda: root / "installed"):
+                cli.cmd_models_install(
+                    type("A", (), {"name": "openai/whisper-base", "engine": "ollama", "snapshot": str(folder)})()
+                )
+        finally:
+            cli.setup.STATE = original
+        source = folder.resolve()
+        for path in touched:
+            self.assertFalse(path == source or source in path.parents, path)
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), source_mode)
+        self.assertTrue((folder / "config.json").is_symlink())
+        installed = root / "installed" / "openai--whisper-base"
+        copied = installed / "config.json"
+        self.assertTrue(copied.is_file())
+        self.assertFalse(copied.is_symlink())
+        self.assertEqual(copied.read_bytes(), body)
+
+        outside = root / "outside"
+        outside.mkdir()
+        (outside / "config.json").write_bytes(body)
+        (folder / "config.json").unlink()
+        (folder / "config.json").symlink_to(outside / "config.json")
+        touched.clear()
+        cli.setup.STATE = root
+        try:
+            with patch("os.geteuid", return_value=0), patch("os.chmod", spy_chmod), patch("os.lchown", spy_lchown), patch(
+                "lib.models.find_candidate", return_value=shaped
+            ), patch("lib.models.HF_DIR", lambda: root / "installed-escape"):
+                with self.assertRaises(SystemExit) as caught:
+                    cli.cmd_models_install(
+                        type("A", (), {"name": "openai/whisper-base", "engine": "ollama", "snapshot": str(folder)})()
+                    )
+        finally:
+            cli.setup.STATE = original
+        self.assertIn("points outside", str(caught.exception))
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), source_mode)
+        self.assertTrue((folder / "config.json").is_symlink())
+        for path in touched:
+            self.assertFalse(path == source or source in path.parents, path)
+        self.assertFalse((root / "installed-escape" / "openai--whisper-base").exists())
 
 
 class ProxyAndCatalogTests(unittest.TestCase):
