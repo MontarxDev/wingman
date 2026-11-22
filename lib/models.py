@@ -1026,20 +1026,30 @@ def verify_pull(candidate: Candidate, engine: str, actual: dict[str, str]) -> No
         verify_sha256(expected, (actual or {}).get(name, ""), label=f"{candidate.id} {name}")
 
 
-# Ollama may also ship a license or a params layer. Anything else, including an
-# adapter, is refused. A projector is allowed only when this catalog pins it.
+# Registry manifests for this catalog use model, template, params, license,
+# and system. Ollama's loader also reads messages into the chat transcript.
+# It has no case for the docker manifest type: after a pull, the local
+# manifest stores the upstream manifest bytes as a layer of that type.
+# That layer is a document, not a weight, and this check never hashes it
+# as one. Adapter and projector are GGUF sidecars the loader maps onto the
+# running model, so they are recognized only when this catalog pins them.
+_OLLAMA_MANIFEST_LAYER = "application/vnd.docker.distribution.manifest.v2+json"
+_OLLAMA_MANIFEST_LAYER_MAX = 1_000_000
 _OLLAMA_LAYER_ALLOWED = {
     "application/vnd.ollama.image.model",
     "application/vnd.ollama.image.template",
     "application/vnd.ollama.image.params",
     "application/vnd.ollama.image.license",
     "application/vnd.ollama.image.system",
+    "application/vnd.ollama.image.messages",
+    _OLLAMA_MANIFEST_LAYER,
 }
 _OLLAMA_LAYER_PINS = {
     "application/vnd.ollama.image.model": "ollama-model",
     "application/vnd.ollama.image.template": "ollama-template",
     "application/vnd.ollama.image.system": "ollama-system",
     "application/vnd.ollama.image.projector": "ollama-projector",
+    "application/vnd.ollama.image.adapter": "ollama-adapter",
 }
 
 
@@ -1052,6 +1062,17 @@ def verify_ollama_manifest(candidate: Candidate, manifest: dict, blob_sha256: st
         if media not in _OLLAMA_LAYER_ALLOWED and media not in _OLLAMA_LAYER_PINS:
             label = media or "empty"
             raise DigestError(f"{candidate.id} manifest has a layer type that is not allowed ({label}).")
+        if media == _OLLAMA_MANIFEST_LAYER:
+            # The upstream manifest document. Never a weight, and never hashed as one.
+            try:
+                size = int(layer.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            if size <= 0 or size > _OLLAMA_MANIFEST_LAYER_MAX:
+                raise DigestError(
+                    f"{candidate.id} manifest has a docker manifest layer that is not a small document."
+                )
+            continue
         pin_name = _OLLAMA_LAYER_PINS.get(media)
         if pin_name:
             seen[pin_name].append(str(layer.get("digest") or ""))
@@ -1061,11 +1082,15 @@ def verify_ollama_manifest(candidate: Candidate, manifest: dict, blob_sha256: st
     expected = dict(pins_for(candidate, "ollama"))["ollama-model"]
     verify_sha256(expected, model_layers[0], label=f"{candidate.id} manifest")
     verify_sha256(expected, blob_sha256, label=f"{candidate.id} model file")
-    for pin_name in ("ollama-template", "ollama-system", "ollama-projector"):
+    for pin_name in ("ollama-template", "ollama-system", "ollama-projector", "ollama-adapter"):
         wanted = pins.get(pin_name)
-        digests = seen[pin_name]
-        if pin_name == "ollama-projector" and digests and not wanted:
-            raise DigestError(f"{candidate.id} manifest has a projector layer and the catalog has no pin for it.")
+        digests = seen.get(pin_name) or []
+        if pin_name in {"ollama-projector", "ollama-adapter"} and digests and not wanted:
+            kind = pin_name.removeprefix("ollama-")
+            article = "an" if kind[:1] in "aeiou" else "a"
+            raise DigestError(
+                f"{candidate.id} manifest has {article} {kind} layer and the catalog has no pin for it."
+            )
         if not wanted:
             continue
         kind = pin_name.removeprefix("ollama-")

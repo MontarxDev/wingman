@@ -145,7 +145,8 @@ class ManifestLayerTests(unittest.TestCase):
         }
         with self.assertRaises(DigestError) as refused:
             verify_ollama_manifest(item, adapter, model)
-        self.assertIn("not allowed", str(refused.exception))
+        self.assertIn("adapter", str(refused.exception))
+        self.assertIn("no pin", str(refused.exception))
         projector = {
             "layers": good["layers"]
             + [{"mediaType": "application/vnd.ollama.image.projector", "digest": "sha256:" + "ef" * 32}]
