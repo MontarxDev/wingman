@@ -965,7 +965,7 @@ ADMIN_HELP: tuple[Help, ...] = (
             "The speed line is a planning estimate, not a measured benchmark.",
         ),
         (
-            "The base weights are not in the package and are not downloaded.",
+            "Transcription uses the speech model installed on this server.",
             "Speaker labels are not added. No trusted local diarization option is enabled.",
             "A long recording on CPU can take several times the meeting length.",
         ),

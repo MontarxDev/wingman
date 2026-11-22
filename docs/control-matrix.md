@@ -104,7 +104,7 @@ Office files, meeting notes, mailbox help, and spreadsheet questions. No new con
 | --- | --- | --- | --- |
 | Office files | built | Word, Excel, PowerPoint, and PDF are written on the server, scanned, and downloaded by the owner. Library text is included only when that person may see the document. | `tests/test_copilot.py` |
 | Company templates | built | An administrator can upload one template per group and file type. It is scanned. Saving needs a fresh authenticator code and the word SAVE. | `tests/test_copilot.py` |
-| Meeting notes | built | Audio and video stay local. The plan names faster-whisper, a planning estimate for GPU or CPU, and no speaker labels. WhisperX was reviewed and does not vet clean, so diarization stays unavailable. Weights are not downloaded. | `tests/test_copilot.py` |
+| Meeting notes | built | Audio and video stay local. Transcription uses the installed faster-whisper model. A planning estimate covers GPU or CPU. WhisperX was reviewed and does not vet clean, so speaker labels stay off. | `tests/test_copilot.py` |
 | Mailbox help | built | Summaries, drafts, and meeting times use the signed-in mailbox only. Send is refused. Drafts are local until the admin opts in, and even then this process does not call Graph and does not send. | `tests/test_copilot.py` |
 | Spreadsheet questions | built | A fixed script uses the pinned analysis imports and no network. The code is returned when asked. The container is not started here. | `tests/test_copilot.py` |
 | Group toggles | built | A fresh install turns office, meetings, and analysis on for each group chosen in the wizard. Mail stays off. An existing policy file is kept. The group name is case sensitive. Auditors can read the policy. Helpdesk cannot save it. | `tests/test_copilot.py`; `tests/test_rc9.py` |
@@ -140,7 +140,7 @@ The admin page Updates & Components and `wingman components` list every pinned i
 - LDAP, Microsoft Graph, a live WebSocket, restic, LUKS, and OpenSCAP are not executed on the machine that runs the unit tests.
 - The gate cannot close a socket it does not hold. A chat connection that never returns to this process stays up until it dies on its own.
 - A longer Open WebUI JWT applies after the container restarts.
-- Whisper weights are not in the package.
+- The speech model is Systran/faster-whisper-base, installed under /var/lib/wingman/hf.
 - The code-runner image is not rebuilt here, so the pinned pip line is not installed on an already-built runner.
 - `privacy.erase` deletes that person's Postgres chat rows when the agent is allowed to run SQL. A legal hold still refuses the erase. `privacy.purge` and the nightly retention job apply the retention window. `never` does not call the database.
 - The auditor role is the admin console, not Open WebUI's chat role.

@@ -12,7 +12,7 @@ from lib.security.auditlog import CARD, SSN, luhn_ok
 
 # Versions checked 2026-10-22. Pip pins are exact releases. Image pins are digests.
 PINS = {
-    "open-webui": "ghcr.io/open-webui/open-webui:v0.12.3-slim@sha256:5adfb0355bbe4a5860c0ba9482cc0b40f573de3749a21a64cf4789391a14fffc",
+    "open-webui": "ghcr.io/open-webui/open-webui:v0.12.3@sha256:a537bbe1e6b428820f52ed4a029d7fff97062e24d5cf32c365fba36fd0542def",
     "ms-365-mcp-server": "ghcr.io/softeria/ms-365-mcp-server:0.170.2@sha256:0e063c40f809448c184d55597db2b7a879a14d279f11c9cde881e411fbe056ec",
     "docling": "quay.io/docling-project/docling-serve-cpu:v1.37.0@sha256:6eda9c524992147c1b0b06a1a9be4894bd68b1f43c86d92c32f996c4c60d18a3",
     "pandas": "3.0.6",
@@ -29,7 +29,8 @@ CLOUD_STT = {"openai", "azure", "deepgram", "mistral"}
 def meeting_notes_env() -> dict[str, str]:
     """Open WebUI's bundled faster-whisper. An empty engine means local, not a cloud API."""
     return {
-        "WHISPER_MODEL": "base",
+        "WHISPER_MODEL": "",
+        "WHISPER_MODEL_DIR": "/var/lib/wingman/hf",
         "WHISPER_MODEL_AUTO_UPDATE": "false",
         "WHISPER_COMPUTE_TYPE": "int8",
         "WHISPER_VAD_FILTER": "true",

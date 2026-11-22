@@ -555,9 +555,11 @@ class CarryForwardTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 preseed_granite_cache(Path(tmp), fetch, {})
         self.assertEqual(seen["id"], GRANITE_RERANKER)
-        self.assertIn("models--ibm-granite--granite-embedding-reranker-english-r2", seen["folder"])
-        self.assertIn(find_candidate(GRANITE_RERANKER).revision, seen["folder"])
+        self.assertIn("ibm-granite--granite-embedding-reranker-english-r2", seen["folder"])
+        self.assertNotIn("hf-cache", seen["folder"])
+        self.assertEqual(seen["revision"], find_candidate(GRANITE_RERANKER).revision)
         self.assertIn("_preseed_reranker", (ROOT / "lib" / "setup.py").read_text())
+        self.assertIn("HF_DIR()", (ROOT / "lib" / "setup.py").read_text())
 
     def test_clearing_a_role_deactivates_the_alias_and_keeps_hand_edits(self):
         class FakeAPI:

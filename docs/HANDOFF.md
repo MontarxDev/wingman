@@ -64,7 +64,7 @@ Wingman can reset a local password and the Wingman authenticator from the admin 
 - `privacy.erase` deletes that person's Postgres chats when the agent is allowed to run SQL, including chats still inside the retention window. A legal hold refuses the erase. `privacy.purge` deletes only chats older than the retention window, and deletes nothing when retention is `never`.
 - The chat gate cannot close a socket it does not hold. The next request or websocket upgrade is refused.
 - A longer workday token applies inside Open WebUI after that container restarts.
-- Meeting-note speaker labels are not available. WhisperX was reviewed and does not vet clean (a hostile config can load a class, and the models are gated), so no diarizer was added. Whisper weights are not in the package. The speed line on that page is a planning estimate.
+- Meeting-note speaker labels stay off. WhisperX was reviewed and does not vet clean (a hostile config can load a class, and the models are gated), so no diarizer was added. Transcription uses the installed Systran/faster-whisper-base model. The speed line on that page is a planning estimate.
 - The code-runner image is not rebuilt in this package, so a runner built earlier does not gain new Python libraries until that image is replaced.
 - Alert email is sent when a relay is saved and this agent is allowed to open mail. Send a test alert writes a local copy either way. The messages are a virus hit, failed sign-ins, a full disk, a service down, a certificate close to expiry, and a backup failure. The password stays in a root-only file.
 - Firewall and egress scripts are shipped. Applying them is an office step (`WINGMAN_SKIP_EGRESS=1` skips it).

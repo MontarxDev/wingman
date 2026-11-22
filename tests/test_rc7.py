@@ -36,7 +36,7 @@ from lib.units import cleanup_legacy_install
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 10, 24, 16, 0, tzinfo=timezone.utc)
 PYTHON_IMAGE = "python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c"
-WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.12.3-slim@sha256:5adfb0355bbe4a5860c0ba9482cc0b40f573de3749a21a64cf4789391a14fffc"
+WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.12.3@sha256:a537bbe1e6b428820f52ed4a029d7fff97062e24d5cf32c365fba36fd0542def"
 CADDY_IMAGE = "caddy:2.11.7@sha256:3095ad245c353e3bdb27a38f22a095c1cfa9e295ab21c0214c3e72b0e2960525"
 REPLY = "Wingman model reply 480"
 

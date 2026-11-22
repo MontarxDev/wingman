@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import urllib.request
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from lib.catalog_data import FILE_PINS, MODEL_META
 
@@ -40,6 +40,10 @@ ROLES = ("main", "fast", "task", "embed", "rerank", "vision", "guard", "code", "
 CHAT_ALIAS_ROLES = frozenset({"main", "fast", "task", "vision", "code", "help"})
 NON_CHAT_ALIAS_ROLES = frozenset({"embed", "rerank", "guard", "speech"})
 GRANITE_RERANKER = "ibm-granite/granite-embedding-reranker-english-r2"
+# OpenAI Whisper base weights, converted to CTranslate2. Open WebUI's local
+# engine reads this layout. The Transformers snapshot cannot.
+FASTER_WHISPER = "Systran/faster-whisper-base"
+HF_MOUNT = "/var/lib/wingman/hf"
 BGE_RERANKER = "BAAI/bge-reranker-v2-m3"
 COUNTRY_NAMES = {
     "US": "United States",
@@ -518,6 +522,7 @@ EXTRA_CATALOG: tuple[Candidate, ...] = (
     _side(GRANITE_RERANKER, "granite-reranker", ollama_tag="", ollama_gb=0.56, params_b=0.3),
     _side(BGE_RERANKER, "bge-reranker", ollama_tag="", ollama_gb=2.12, params_b=0.6),
     _side("openai/whisper-base", "whisper", ollama_tag="", ollama_gb=0.27, params_b=0.07),
+    _side(FASTER_WHISPER, "faster-whisper", ollama_tag="", ollama_gb=0.5, params_b=0.07),
     _side("granite3-guardian:2b", "granite3-guardian", ollama_tag="granite3-guardian:2b", ollama_gb=2.51, params_b=2, context=32768),
     _side("llama3.2-vision:11b", "llama3.2-vision", ollama_tag="llama3.2-vision:11b", ollama_gb=7.28, params_b=11, context=131072),
 )
@@ -558,7 +563,70 @@ def find_candidate(model_id: str, catalog: tuple[Candidate, ...] | list[Candidat
 
 def HF_DIR() -> Path:
     """Hugging Face snapshot directory. WINGMAN_HF_DIR overrides the default."""
-    return Path(env_get("WINGMAN_HF_DIR") or "/var/lib/wingman/hf")
+    return Path(env_get("WINGMAN_HF_DIR") or HF_MOUNT)
+
+
+def installed_model_dir(model_id: str) -> Path:
+    return HF_DIR() / (model_id or "").replace("/", "--")
+
+
+def verified_model_path(model_id: str) -> str:
+    """In-container path of an installed snapshot whose pins match, or empty."""
+    item = find_candidate(model_id)
+    if item is None or item.ollama_tag:
+        return ""
+    folder = installed_model_dir(model_id)
+    if not folder.is_dir():
+        return ""
+    try:
+        verify_vllm_directory(item, folder)
+    except DigestError:
+        return ""
+    return f"{HF_MOUNT}/{model_id.replace('/', '--')}"
+
+
+def publish_local_model_settings(env: dict) -> dict:
+    """Point Open WebUI at installed folders. An empty path means that model is not installed."""
+    reranker = str(env.get("WINGMAN_RERANKER") or env.get("WINGMAN_ROLE_RERANK") or "")
+    env["RAG_RERANKING_MODEL"] = verified_model_path(reranker) if reranker else ""
+    env["RAG_RERANKING_MODEL_AUTO_UPDATE"] = "false"
+    env["TRANSFORMERS_OFFLINE"] = "1"
+    env["HF_HUB_OFFLINE"] = "1"
+    speech = str(env.get("WINGMAN_ROLE_SPEECH") or "")
+    speech_path = verified_model_path(speech) if speech else ""
+    env["WHISPER_MODEL_AUTO_UPDATE"] = "false"
+    env["AUDIO_STT_ENGINE"] = ""
+    if speech_path:
+        env["WHISPER_MODEL"] = speech_path
+        env["WHISPER_MODEL_DIR"] = speech_path
+    else:
+        env["WHISPER_MODEL"] = ""
+        env["WHISPER_MODEL_DIR"] = HF_MOUNT
+    env["WINGMAN_HF_DIR"] = str(env.get("WINGMAN_HF_DIR") or HF_MOUNT)
+    return env
+
+
+def retire_transformers_whisper() -> str:
+    """Move an installed Transformers whisper folder aside. The files stay on disk."""
+    source = HF_DIR() / "openai--whisper-base"
+    if not source.exists():
+        return ""
+    from datetime import datetime, timezone
+
+    quarantine = HF_DIR() / ".wingman-quarantine"
+    quarantine.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(quarantine, 0o700)
+    except OSError:
+        pass
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dest = quarantine / f"openai--whisper-base-{stamp}"
+    index = 0
+    while dest.exists():
+        index += 1
+        dest = quarantine / f"openai--whisper-base-{stamp}-{index}"
+    source.rename(dest)
+    return str(dest)
 
 
 def install_ollama_pulls(env: dict) -> list[str]:
@@ -930,7 +998,7 @@ OPEN_ROLES = {
     "vision": "qwen2.5vl:7b",
     "guard": "granite3-guardian:2b",
     "code": "qwen2.5:7b",
-    "speech": "openai/whisper-base",
+    "speech": FASTER_WHISPER,
     "help": "gemma2:2b",
 }
 
@@ -943,7 +1011,7 @@ FINANCE_ROLES = {
     "vision": "llama3.2-vision:11b",
     "guard": "granite3-guardian:2b",
     "code": "granite-code:3b",
-    "speech": "openai/whisper-base",
+    "speech": FASTER_WHISPER,
     "help": "phi3.5:3.8b",
 }
 
@@ -1307,8 +1375,7 @@ def preseed_granite_cache(cache, fetch, environ: dict | None = None):
     item = find_candidate(GRANITE_RERANKER)
     if item is None:
         raise ValueError("The Granite reranker is not in the catalog.")
-    revision = snapshot_revision(item, environ)
-    folder = Path(cache) / "hub" / ("models--" + item.id.replace("/", "--")) / "snapshots" / revision
+    folder = Path(cache) / item.id.replace("/", "--")
     if folder.is_dir():
         quarantine_legacy_formats(item, folder)
         try:
@@ -1324,9 +1391,10 @@ def preseed_granite_cache(cache, fetch, environ: dict | None = None):
 def _copy_pinned_snapshot(candidate: Candidate, snapshot: Path, folder: Path) -> None:
     """Copy pinned weight files into staging. The source directory is not changed.
 
-    Each name has to resolve to a regular file inside the snapshot. A symlink
-    whose target stays inside is copied as a new file. A path that resolves
-    outside the snapshot is refused.
+    Each name has to be a relative file name inside the snapshot. A symlink
+    whose target stays inside is copied as a new file. A hub-cache snapshot
+    may also point at a regular file under the enclosing models--*/blobs
+    directory. A path that resolves anywhere else is refused.
     """
     try:
         base = Path(snapshot).resolve(strict=True)
@@ -1335,20 +1403,47 @@ def _copy_pinned_snapshot(candidate: Candidate, snapshot: Path, folder: Path) ->
     if not base.is_dir():
         raise DigestError(f"{snapshot} is not a directory of model files.")
     for name, _digest in pins_for(candidate, "vllm"):
+        if _pin_name_refused(name):
+            raise DigestError(f"{name} is not a file name in the snapshot.")
         src = Path(snapshot) / name
         try:
             resolved = src.resolve(strict=True)
         except OSError as exc:
             raise DigestError(f"{candidate.id} is missing {name}.") from exc
+        inside = False
         try:
             resolved.relative_to(base)
-        except ValueError as exc:
-            raise DigestError(f"{name} points outside the snapshot.") from exc
+            inside = True
+        except ValueError:
+            inside = _contained_hub_blob(resolved, base)
+        if not inside:
+            raise DigestError(f"{name} points outside the snapshot.")
         if not stat.S_ISREG(resolved.stat().st_mode):
             raise DigestError(f"{name} is not a regular file.")
         target = Path(folder) / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(resolved, target)
+
+
+def _pin_name_refused(name: str) -> bool:
+    text = str(name or "")
+    path = PurePosixPath(text)
+    return (not text) or path.is_absolute() or ".." in path.parts or "\\" in text or text.startswith("/")
+
+
+def _contained_hub_blob(resolved: Path, snapshot: Path) -> bool:
+    """True when the real path is a file under the enclosing models--*/blobs directory."""
+    current = Path(snapshot)
+    while True:
+        if current.name.startswith("models--"):
+            try:
+                relative = Path(resolved).relative_to(current)
+            except ValueError:
+                return False
+            return bool(relative.parts) and relative.parts[0] == "blobs"
+        if current.parent == current:
+            return False
+        current = current.parent
 
 
 def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = None) -> str:
@@ -1526,6 +1621,11 @@ def _reclaim_root(path: Path) -> None:
             raise DigestError(f"The download could not be locked: {exc}") from exc
 
 
+def _timeout_text(detail: str) -> bool:
+    text = (detail or "").casefold()
+    return any(word in text for word in ("timed out", "timeouterror", "connecttimeout"))
+
+
 def _hub_blocked(detail: str) -> bool:
     text = detail.casefold()
     needles = (
@@ -1617,12 +1717,15 @@ def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
                 text=True,
                 env=env,
                 timeout=HF_WALL_SECONDS,
+                cwd=str(home),
                 user=uid,
                 group=gid,
                 extra_groups=[],
             )
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(f"The Hugging Face download of {repo} failed. {HUB_UNREACHABLE}") from exc
+            raise RuntimeError(f"The Hugging Face download of {repo} timed out. {HUB_UNREACHABLE}") from exc
+        except PermissionError as exc:
+            raise RuntimeError("Run this as root. A model download changes files owned by root.") from exc
     finally:
         shutil.rmtree(home, ignore_errors=True)
     if completed.returncode != 0:
@@ -1637,6 +1740,8 @@ def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
                 "A required component is missing. The Hugging Face download tool is not installed for this server."
             )
         if _hub_blocked(detail):
+            if _timeout_text(detail):
+                raise RuntimeError(f"The Hugging Face download of {repo} timed out. {HUB_UNREACHABLE}")
             raise RuntimeError(f"The Hugging Face download of {repo} failed. {HUB_UNREACHABLE}")
         raise RuntimeError(f"The Hugging Face download of {repo} failed.")
 

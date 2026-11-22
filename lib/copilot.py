@@ -612,7 +612,9 @@ def create_meeting(
     policy = load_policy(runtime)
     _require(policy, list(user.get("groups") or []), "meetings")
     owner = str(user.get("email") or "").strip().lower()
-    spoken = (transcript or "").strip()
+    supplied = (transcript or "").strip()
+    spoken = supplied
+    status = ""
     suffix = Path(name or "").suffix.lower()
     ident = _new_id(now)
     folder = runtime / "copilot" / "meetings"
@@ -621,6 +623,16 @@ def create_meeting(
             raise CopilotError("Upload an audio or video file.")
         raw = _decode(content_b64)
         meta = _store(folder, ident, f"{ident}{suffix}", owner, raw, now, "meeting")
+        if not supplied:
+            from lib.speech import NO_SPEECH_STATUS, SpeechMissing, transcribe_recording
+
+            try:
+                spoken = transcribe_recording(raw, f"{ident}{suffix}")
+            except SpeechMissing:
+                spoken = ""
+                status = NO_SPEECH_STATUS
+            else:
+                status = "The recording was transcribed on this server."
     elif not spoken:
         raise CopilotError("Add a recording or type the transcript.")
     else:
@@ -634,21 +646,26 @@ def create_meeting(
             "created": now.astimezone(timezone.utc).isoformat(),
             "retention_days": retention_days(),
         }
-    notes = structure_notes(transcript)
-    weights = "The base model is not in the cache. This package does not download it."
-    spoken = transcript.strip()
+    notes = structure_notes(spoken)
+    if supplied:
+        weights = "A transcript was supplied with the recording. Weights were not downloaded."
+    elif status:
+        weights = status
+    else:
+        weights = "The recording was saved."
     record = {
         **meta,
         "transcript": spoken,
-        "summary": notes["summary"] if spoken else "",
+        "summary": notes["summary"] if spoken else status,
+        "status": status,
         "decisions": notes["decisions"] if spoken else [],
         "actions": notes["actions"] if spoken else [],
         "diarization": DIARIZATION,
         "diarization_reason": DIARIZATION_REASON,
         "engine": "faster-whisper",
-        "model": "base",
+        "model": "Systran/faster-whisper-base",
         "compute": "int8",
-        "weights": weights if not spoken else "A transcript was supplied with the recording. Weights were not downloaded.",
+        "weights": weights,
         "speed_estimate": speed_estimate(_gpu_present() if gpu is None else gpu),
         "speakers": [],
         "local": True,
