@@ -18,6 +18,20 @@ COMPOSE = ROOT / "compose" / "docker-compose.yml"
 _FILE_SOURCES = {"chat-gate", "ollama-proxy", "webui-gate", "htpasswd", "Caddyfile"}
 
 
+def _flush_long(current: dict, pending: dict | None) -> None:
+    if not pending:
+        return
+    source = str(pending.get("source") or "")
+    target = str(pending.get("target") or "")
+    if not source or not target:
+        return
+    read_only = str(pending.get("read_only") or "").lower() == "true"
+    item = f"{source}:{target}"
+    if read_only:
+        item += ":ro"
+    current["volumes"].append(item)
+
+
 def _services(text: str) -> list[dict]:
     lines = text.splitlines()
     start = 0
@@ -28,8 +42,12 @@ def _services(text: str) -> list[dict]:
     services: list[dict] = []
     current: dict | None = None
     section = ""
+    pending: dict | None = None
     for line in lines[start:]:
         if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
+            if current is not None:
+                _flush_long(current, pending)
+            pending = None
             name = line.strip()[:-1]
             current = {"name": name, "read_only": False, "volumes": [], "tmpfs": []}
             services.append(current)
@@ -38,6 +56,13 @@ def _services(text: str) -> list[dict]:
         if current is None:
             continue
         stripped = line.strip()
+        if pending is not None and line.startswith("      ") and ":" in stripped and not stripped.startswith("-"):
+            key, value = stripped.split(":", 1)
+            pending[key.strip()] = value.strip().strip("'\"")
+            continue
+        if pending is not None:
+            _flush_long(current, pending)
+            pending = None
         if stripped == "<<: *lockdown" or stripped == "read_only: true":
             current["read_only"] = True
         elif stripped == "read_only: false":
@@ -53,10 +78,15 @@ def _services(text: str) -> list[dict]:
         if not stripped.startswith("- "):
             continue
         item = stripped[2:].strip().strip("'\"")
+        if section == "volumes" and item.startswith("type:"):
+            pending = {"type": item.split(":", 1)[1].strip()}
+            continue
         if section == "volumes":
             current["volumes"].append(item)
         elif section == "tmpfs":
             current["tmpfs"].append(item.split(":", 1)[0].strip())
+    if current is not None:
+        _flush_long(current, pending)
     return services
 
 
@@ -86,14 +116,23 @@ def _install_suffix(source: str) -> str | None:
 
 
 def _file_bind(source: str, target: str, root: Path) -> bool:
+    if source.endswith("/") or target.endswith("/"):
+        return False
     base = target.rstrip("/").rsplit("/", 1)[-1]
     if "." in base:
         return True
     src = source.rstrip("/").rsplit("/", 1)[-1]
-    if src in _FILE_SOURCES:
+    if src in _FILE_SOURCES or src in {"README", "LICENSE", "Makefile", "Dockerfile", "VERSION", "TOKEN"}:
         return True
     rel = _install_suffix(source)
     if rel and (root / rel).is_file():
+        return True
+    if rel and (root / rel).is_dir():
+        return False
+    # A host path with no trailing slash and no dot in the name is still a
+    # file when it is not the install tree. Directory mounts of that tree
+    # are recognized above.
+    if rel is None and "/" in source and not source.endswith("/"):
         return True
     return False
 
@@ -137,21 +176,35 @@ def readonly_file_mount_problems(text: str, root: Path | None = None) -> list[st
             directories.append(
                 {"source": "tmpfs", "target": path, "ro": False, "named": False, "writable": True}
             )
-        for parsed in files:
+        def _nested(parsed: dict, kind: str) -> None:
             parent = parsed["target"].rsplit("/", 1)[0] or "/"
-            covering = [row for row in directories if _covers(row["target"], parent)]
+            covering = [row for row in directories if row is not parsed and _covers(row["target"], parent)]
             if not covering:
-                continue
+                return
             chosen = max(covering, key=lambda row: len(row["target"].rstrip("/")))
             if chosen["writable"]:
-                continue
-            if _baked(chosen, parsed["target"], tree):
-                continue
+                return
+            if kind == "file" and _baked(chosen, parsed["target"], tree):
+                return
+            if kind == "directory":
+                prefix = _install_suffix(chosen["source"])
+                if prefix is not None:
+                    rel = parsed["target"][len(chosen["target"].rstrip("/")) :].lstrip("/")
+                    path = tree.joinpath(prefix, rel) if prefix else tree / rel
+                    if path.is_dir():
+                        return
             problems.append(
-                f"{service['name']} bind-mounts a file at {parsed['target']} inside "
-                f"read-only {chosen['target']}. The file is not in that tree, so runc "
-                "has to create it and openat fails with a read-only filesystem."
+                f"{service['name']} bind-mounts a {kind} at {parsed['target']} inside "
+                f"read-only {chosen['target']}. The path is not in that tree, so runc "
+                "has to create it and the write fails with a read-only filesystem."
             )
+
+        for parsed in files:
+            _nested(parsed, "file")
+        for parsed in directories:
+            if parsed.get("named") or parsed.get("source") == "tmpfs":
+                continue
+            _nested(parsed, "directory")
     return problems
 
 

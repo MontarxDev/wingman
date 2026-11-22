@@ -103,7 +103,8 @@ def require_netfilter() -> None:
         raise NetworkError(NEED_NETFILTER)
 
 
-UPDATES_WINDOW = "needs the updates window: run wingman network window open"
+WINDOW_COMMAND = 'sudo wingman network window --hours 2 --reason "<why>" --confirm WINDOW'
+UPDATES_WINDOW = f"This needs an online window. Run: {WINDOW_COMMAND}"
 
 
 def setup_package_line(missing: list[str]) -> str:
@@ -184,6 +185,28 @@ def supply_rows_from_lock(text: str) -> list[dict[str, str]]:
     return rows
 
 
+def _earlier_network_audit(folder: Path) -> bool:
+    """True when a network.* event was already written. The new migration is not counted."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        return False
+    for path in sorted(folder.glob("*.jsonl")):
+        try:
+            lines = path.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                event = str(json.loads(line).get("event") or "")
+            except json.JSONDecodeError:
+                continue
+            if event.startswith("network."):
+                return True
+    return False
+
+
 def read_supply_manifest(path: Path | None = None) -> dict[str, str] | None:
     """The recorded lock hashes, or None when the manifest is missing or unreadable."""
     manifest = SUPPLY_MANIFEST if path is None else Path(path)
@@ -205,8 +228,9 @@ def record_supply_digest(name: str, digest: str, path: Path | None = None) -> No
     current[str(name)] = str(digest)
     manifest.parent.mkdir(parents=True, exist_ok=True)
     payload = (json.dumps(current, indent=2, sort_keys=True) + "\n").encode()
+    temporary = manifest.with_name(manifest.name + ".tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(manifest, flags, 0o644)
+    fd = os.open(temporary, flags, 0o644)
     try:
         os.fchmod(fd, 0o644)
         if hasattr(os, "geteuid") and os.geteuid() == 0:
@@ -215,8 +239,11 @@ def record_supply_digest(name: str, digest: str, path: Path | None = None) -> No
             except OSError:
                 pass
         os.write(fd, payload)
+        os.fsync(fd)
     finally:
         os.close(fd)
+    os.replace(temporary, manifest)
+    os.chmod(manifest, 0o644)
 
 
 def supply_rows_match(rows: list[dict], dest: Path, manifest: Path | None = None) -> bool:
@@ -241,7 +268,7 @@ def ensure_setup_packages(root: Path | None = None, install=None) -> None:
     """Refuse before a mode file is written when a setup package is missing.
 
     An installed air-gapped server does not call apt. That fails on DNS in the
-    middle of the command. The operator opens the updates window instead.
+    middle of the command. The operator opens an online window instead.
     """
     missing = missing_setup_packages()
     if not missing:
@@ -523,7 +550,15 @@ def render_rules(
                 rules.append(
                     f"-A WINGMAN-NETMODE -i br-+ -s {CONTAINER_SUBNET} -d {shown} -p {proto} --dport {port} -j RETURN"
                 )
-                rules.append(f"-A WINGMAN-OUT -d {shown} -p {proto} --dport {port} -j ACCEPT")
+                # Air-gapped DNS is only for the resolver accounts. The named
+                # DNS server must not recurse, or this host ACCEPT is a tunnel.
+                if kind == "dns" and mode == "airgap":
+                    for user in _present_users("root", "systemd-resolve"):
+                        rules.append(
+                            f"-A WINGMAN-OUT -m owner --uid-owner {user} -d {shown} -p {proto} --dport {port} -j ACCEPT"
+                        )
+                else:
+                    rules.append(f"-A WINGMAN-OUT -d {shown} -p {proto} --dport {port} -j ACCEPT")
     if opening:
         chosen_resolvers = resolver_addresses() if resolvers is None else resolvers
         for address in chosen_resolvers:
@@ -532,7 +567,15 @@ def render_rules(
                 continue
             rules.append(f"-A WINGMAN-OUT -d {shown} -p udp --dport 53 -j ACCEPT")
             rules.append(f"-A WINGMAN-OUT -d {shown} -p tcp --dport 53 -j ACCEPT")
-        rules.append(f"-A WINGMAN-OUT -m set --match-set {ALLOW_SET} dst -j ACCEPT")
+        # Package mirrors and the catalog. Only root, apt, and ClamAV, and
+        # only tcp/80 and tcp/443. A missing account is skipped. Every other
+        # uid and port falls through to the final DROP.
+        for user in _present_users("root", "_apt", "clamav"):
+            for port in (80, 443):
+                rules.append(
+                    f"-A WINGMAN-OUT -m owner --uid-owner {user} -p tcp --dport {port} "
+                    f"-m set --match-set {ALLOW_SET} dst -j ACCEPT"
+                )
         rules.append(
             f"-A WINGMAN-OUT -m owner --uid-owner {DOWNLOAD_USER} -m set --match-set {HUB_SET} dst -j ACCEPT"
         )
@@ -553,8 +596,26 @@ def render_rules(
     return rules
 
 
+def _present_users(*names: str) -> list[str]:
+    """Account names that exist on this host. A missing name is skipped."""
+    import pwd
+
+    found = []
+    for name in names:
+        try:
+            pwd.getpwnam(name)
+        except KeyError:
+            continue
+        found.append(name)
+    return found
+
+
 def _proxy_https_rule() -> str:
-    """tcp/443 for the egress proxy only. The proxy still checks the hostname."""
+    """tcp/443 for the egress proxy only. The proxy still checks the hostname.
+
+    `render_ip6_rules` appends this same line while a window is open. That
+    IPv6 copy is in use. It is the proxy user on tcp/443, not a spare rule.
+    """
     return f"-A WINGMAN-OUT -m owner --uid-owner {DOWNLOAD_USER} -p tcp --dport 443 -j ACCEPT"
 
 
@@ -802,7 +863,16 @@ def render_ipset_swap(mode: str, catalog: str = "", *, lookup=None) -> str:
 
 
 def _accept_is_scoped(line: str) -> bool:
+    """An ACCEPT must name a match. A uid by itself is not enough.
+
+    The one exception is the exact egress-proxy rule from `_proxy_https_rule`.
+    That line is also appended to the IPv6 rules while a window is open. It is
+    the proxy's tcp/443 path, not an unused copy.
+    """
     if "-j ACCEPT" not in line and "-j RETURN" not in line:
+        return True
+    normalized = " ".join(line.split())
+    if normalized == " ".join(_proxy_https_rule().split()):
         return True
     markers = (
         "-d ",
@@ -811,7 +881,6 @@ def _accept_is_scoped(line: str) -> bool:
         "-o docker0",
         "-o br-+",
         "--match-set",
-        "--uid-owner",
         "-i docker0",
         "-i br-+",
         "-s ",
@@ -978,13 +1047,13 @@ def download_refusal(root: Path, *, now: datetime | None = None, boot_id: str = 
         flag = None
     readable = _mode_readable(root)
     if readable is None or (readable is False and _server_installed(root)):
-        return "Model downloads are off while the server is air-gapped."
+        return _airgap_download_text()
     if readable:
         state = load_state(root)
         if install_window_open(state, now=now, boot_id=boot_id):
             return ""
         if not downloads_open(effective_mode(state, now=now, boot_id=boot_id)):
-            return "Model downloads are off while the server is air-gapped."
+            return _airgap_download_text()
         if flag != "1":
             return "Model downloads are off. WINGMAN_OLLAMA_PULL is not 1."
         return ""
@@ -1005,6 +1074,10 @@ def _hours(value) -> int:
     return number
 
 
+def _airgap_download_text() -> str:
+    return f"Model downloads are off while the server is air-gapped. Run: {WINDOW_COMMAND}"
+
+
 def validate_switch(*, mode: str, confirm: str, reason: str, mfa_ok: bool, hours=None) -> tuple[str, str, int | None]:
     if not mfa_ok:
         raise NetworkError("This action needs a fresh authenticator code.")
@@ -1014,7 +1087,12 @@ def validate_switch(*, mode: str, confirm: str, reason: str, mfa_ok: bool, hours
     chosen = (mode or "").strip().lower()
     if chosen not in MODES:
         raise NetworkError("The network mode must be online, air-gapped, or a timed window.")
-    expected = "AIRGAP" if chosen == "airgap" else "ONLINE"
+    if chosen == "airgap":
+        expected = "AIRGAP"
+    elif chosen == "window":
+        expected = "WINDOW"
+    else:
+        expected = "ONLINE"
     if confirm != expected:
         raise NetworkError(f"Type {expected} to confirm.")
     window_hours = _hours(hours) if chosen == "window" else None
@@ -1116,16 +1194,69 @@ def status(root: Path, *, now: datetime | None = None, boot_id: str = "", groups
     return viewed
 
 
+def updates_download_locked(root: Path) -> bool:
+    """True while setup holds the download lock. A dead process does not."""
+    path = Path(root) / "egress-updates.lock"
+    if not path.exists():
+        return False
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        import fcntl
+
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def hold_updates_download(root: Path) -> int:
+    """Exclusive lock for one setup download. Close the fd to release it."""
+    path = Path(root) / "egress-updates.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o640)
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def release_updates_download(fd: int | None) -> None:
+    if fd is None:
+        return
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
 def _sync_updates_flag(root: Path, mode: str) -> None:
     """The proxy merges egress-updates.txt only while this file exists.
 
     The first install writes it for the install window and deletes it when
     that window ends. A later `network window` has to do the same, or the
-    standing hosts stay open and the model registry stays denied.
+    standing hosts stay open and the model registry stays denied. A setup
+    download holds egress-updates.lock. Switching to online must not delete
+    the flag while that lock is held. Process death releases the lock, so
+    reconcile can clear a flag left by a crashed setup.
     """
     flag = Path(root) / "egress-updates-open"
     if mode == "window":
         _write_text(flag, "open\n", mode=0o640, group="wingman")
+        return
+    if updates_download_locked(root):
         return
     try:
         flag.unlink()
@@ -1587,6 +1718,7 @@ def reconcile(
     # during install. The window stays open and the rules stay as they are.
     if install_window_open(state, now=now, boot_id=boot_id):
         return _view(state, now=now, boot_id=boot_id, root=root)
+    _sync_updates_flag(root, effective_mode(state, now=now, boot_id=boot_id))
     if state.get("applied") is False and not install_window_open(state, now=now, boot_id=boot_id):
         try:
             _finish_interrupted_install(
@@ -1596,7 +1728,9 @@ def reconcile(
             pass
         state = load_state(root)
     if state.get("mode") == "window" and effective_mode(state, now=now, boot_id=boot_id) == "airgap":
-        return revert_window(root, now=now, boot_id=boot_id, audit_root=audit_root)
+        viewed = revert_window(root, now=now, boot_id=boot_id, audit_root=audit_root)
+        _sync_updates_flag(root, effective_mode(load_state(root), now=now, boot_id=boot_id))
+        return viewed
     # CDN addresses change. Resolve them again while the mode is still open.
     mode = effective_mode(state, now=now, boot_id=boot_id)
     if mode in {"online", "window"} and state.get("applied") is not False:
@@ -1604,7 +1738,10 @@ def reconcile(
             apply_saved_rules(root, runner=runner, now=now, boot_id=boot_id)
         except NetworkError:
             pass
-    return _view(load_state(root), now=now, boot_id=boot_id, root=root)
+    current = load_state(root)
+    if not install_window_open(current, now=now, boot_id=boot_id):
+        _sync_updates_flag(root, effective_mode(current, now=now, boot_id=boot_id))
+    return _view(current, now=now, boot_id=boot_id, root=root)
 
 
 def _catalog_from_env(root: Path) -> str:
@@ -1706,14 +1843,18 @@ def apply_saved_rules(root: Path, *, runner=None, now: datetime | None = None, b
         )
     except NetworkError as exc:
         if str(exc) == NEED_NETFILTER or mode == "airgap":
+            _sync_updates_flag(root, "airgap")
             raise
-        airgap_rules = render_rules("airgap", internal=internal, catalog=catalog)
-        apply_network_rules(
-            airgap_rules,
-            runner=runner,
-            ipset_text=render_ipset("airgap", catalog),
-            ip6_rules=render_ip6_rules(internal=internal, opening=False),
-        )
+        try:
+            airgap_rules = render_rules("airgap", internal=internal, catalog=catalog)
+            apply_network_rules(
+                airgap_rules,
+                runner=runner,
+                ipset_text=render_ipset("airgap", catalog),
+                ip6_rules=render_ip6_rules(internal=internal, opening=False),
+            )
+        except NetworkError:
+            pass
         failed = dict(state)
         failed["mode"] = "airgap"
         failed["alert"] = "network-apply-failed"
@@ -1723,6 +1864,7 @@ def apply_saved_rules(root: Path, *, runner=None, now: datetime | None = None, b
         failed["window_opened"] = ""
         _write_state(root, failed)
         _sync_runtime_env(root, "airgap")
+        _sync_updates_flag(root, "airgap")
         raise NetworkError("The network rules could not be applied, so the server stayed air-gapped.")
     if state.get("alert") != alert_before:
         _write_state(root, state)
@@ -1773,11 +1915,15 @@ def migrate_installed_mode(
     moment = _now(now)
     if not _server_installed(root) or _mode_readable(root) is not False:
         return _view(load_state(root), now=moment, root=root)
+    folder = audit_root if audit_root is not None else root / "audit"
     chosen, took_preset = _mode_from_answers(root)
-    if took_preset:
+    if _earlier_network_audit(folder):
+        chosen, took_preset = "airgap", False
+        reason = "The network mode was set to air-gapped because an earlier network change is on record."
+    elif took_preset:
         reason = "The network mode was set from the preset."
     else:
-        reason = "The network mode was set to air-gap because the preset could not be read."
+        reason = "The network mode was set to air-gapped because the preset could not be read."
     state = dict(load_state(root))
     state["mode"] = chosen
     state["actor"] = "wingman"
@@ -1803,7 +1949,7 @@ def migrate_installed_mode(
     }
     _write_state(root, state)
     _sync_runtime_env(root, chosen)
-    folder = audit_root if audit_root is not None else root / "audit"
+    _sync_updates_flag(root, chosen)
     _audit(
         folder,
         "network.migrated",
@@ -2009,7 +2155,54 @@ def boot_unit() -> str:
     )
 
 
+def _local_clock(stamp: str) -> str:
+    text = str(stamp or "").strip()
+    if not text:
+        return ""
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    local = moment.astimezone()
+    return local.strftime("%Y-%m-%d %H:%M %Z").strip()
+
+
+def status_sentence(root: Path) -> str:
+    """One plain line for an operator. The mode word is air-gapped, not airgap."""
+    viewed = status(root)
+    mode = viewed.get("mode")
+    if mode == "window" and viewed.get("until"):
+        when = _local_clock(str(viewed.get("until") or ""))
+        return (
+            f"Network mode: Online window. It closes at {when} local time. "
+            "A reboot closes it and returns the server to air-gapped."
+        )
+    if mode == "online":
+        return "Network mode: Online. Only the update list is allowed. A reboot leaves this mode in place."
+    if mode == "airgap":
+        return "Network mode: Air-gapped. Outbound internet stays closed. A reboot leaves this mode in place."
+    return "Network mode unknown, check the server."
+
+
+def switch_sentence(viewed: dict) -> str:
+    mode = viewed.get("mode")
+    if mode == "window":
+        when = _local_clock(str(viewed.get("until") or ""))
+        return (
+            f"The online window is open until {when} local time. "
+            "A reboot closes it and returns the server to air-gapped."
+        )
+    if mode == "online":
+        return "The server is online. Only the update list is allowed. A reboot leaves this mode in place."
+    if mode == "airgap":
+        return "The server is air-gapped. Outbound internet is closed. A reboot leaves this mode in place."
+    return "Network mode unknown, check the server."
+
+
 def status_text(root: Path) -> str:
+    """key=value for --json. People should see status_sentence instead."""
     viewed = status(root)
     line = f"mode={viewed['mode']}"
     if viewed["mode"] == "window" and viewed["until"]:

@@ -167,7 +167,7 @@ class AirgapRerunTests(unittest.TestCase):
     def test_host_setup_skips_package_downloads_while_offline(self):
         text = (ROOT / "scripts" / "host_setup.sh").read_text()
         self.assertIn('WINGMAN_OFFLINE_HOST:-}', text)
-        self.assertIn("needs the updates window: run wingman network window open", text)
+        self.assertIn('sudo wingman network window --hours 2 --reason "<why>" --confirm WINDOW', text)
         self.assertLess(text.index("wingman_require_packages"), text.index("apt-get update"))
         self.assertLess(text.index("wingman_require_packages"), text.index("pacman -Sy --needed --noconfirm"))
 

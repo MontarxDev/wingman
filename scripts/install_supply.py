@@ -15,6 +15,11 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+except Exception:
+    pass
 
 from lib.compat import env_get
 
@@ -158,17 +163,17 @@ def install_rows(rows: list[dict], dest: Path, fetch, *, closed: bool) -> None:
     """Download each row. An air-gapped server reuses the local files or stops first."""
     if closed:
         if supply_ready(rows, dest):
-            print("Pinned supply tools are already installed. Nothing was downloaded.")
+            print("Pinned supply tools are already installed. Nothing was downloaded.", flush=True)
             return
         from lib.network import UPDATES_WINDOW
 
         raise SystemExit(UPDATES_WINDOW)
     for row in rows:
-        print(f"Downloading {row['name']}")
+        print(f"Downloading {row['name']}", flush=True)
         payload = fetch(row["url"])
         verify_bytes(payload, row["sha256"])
         install_payload(row["name"], row["kind"], payload, dest, sha256=row["sha256"])
-        print(f"Installed {row['name']}")
+        print(f"Installed {row['name']}", flush=True)
 
 
 def download(url: str) -> bytes:
@@ -217,7 +222,7 @@ def main() -> None:
     if os.geteuid() != 0:
         raise SystemExit("Supply tools are installed as root.")
     if env_get("WINGMAN_SKIP_SUPPLY") == "1":
-        print("Skipping pinned supply tools.")
+        print("Skipping pinned supply tools.", flush=True)
         return
     from lib.network import enforced_airgap
 
@@ -228,11 +233,11 @@ def main() -> None:
     if runsc.exists():
         changed = register_gvisor(runsc, Path("/etc/docker/daemon.json"))
         if env_get("WINGMAN_SKIP_DOCKER_RESTART") == "1":
-            print("gVisor runtime registered. Docker was not restarted.")
+            print("gVisor runtime registered. Docker was not restarted.", flush=True)
         elif changed:
-            print("gVisor runtime registered and Docker was restarted.")
+            print("gVisor runtime registered and Docker was restarted.", flush=True)
         else:
-            print("gVisor runtime was already registered.")
+            print("gVisor runtime was already registered.", flush=True)
 
 
 if __name__ == "__main__":

@@ -344,9 +344,17 @@ function loadHealth() {
     if (networkNode) {
       clear(networkNode);
       const last = network.last_switch || {};
-      networkNode.appendChild(el("p", "Network mode: " + (network.mode || "airgap") + ".", "note"));
+      const modeLabel = network.mode === "airgap" ? "Air-gapped" : network.mode === "online" ? "Online" : network.mode === "window" ? "Online window" : "";
+      if (!network.mode) {
+        networkNode.appendChild(el("p", "Network mode unknown, check the server", "note warn"));
+      } else {
+        networkNode.appendChild(el("p", "Network mode: " + modeLabel + ".", "note"));
+      }
       networkNode.appendChild(el("p", last.at ? "Last switch " + last.at + " by " + (last.actor || "unknown") + ". " + (last.reason || "") : "No network switch is recorded.", "note"));
-      networkNode.appendChild(el("p", catalog.banner || "Catalog revision 1, not refreshed yet.", "note"));
+      const catalogLine = network.mode === "airgap"
+        ? "Catalog refresh is off while air-gapped (revision " + (catalog.revision || 1) + ")."
+        : (catalog.banner || "Catalog revision 1, not refreshed yet.");
+      networkNode.appendChild(el("p", catalogLine, "note"));
       const age = catalog.age_days;
       networkNode.appendChild(el("p", age == null ? "Catalog age: not refreshed yet." : "Catalog age: " + age + " day(s).", "note"));
       networkNode.appendChild(el("p", "Blocked outbound attempts: " + ((health.blocked_outbound || []).length) + ".", "note"));
@@ -370,6 +378,14 @@ function loadHealth() {
     (health.alerts || []).forEach(function (item) {
       alerts.appendChild(el("p", names[item] || item, "banner warn"));
     });
+  }).catch(function (error) {
+    const networkNode = document.getElementById("network-health");
+    if (networkNode) {
+      clear(networkNode);
+      networkNode.appendChild(el("p", "Network mode unknown, check the server", "note warn"));
+    }
+    paintNetwork(null);
+    throw error;
   });
 }
 
@@ -1005,7 +1021,7 @@ function loadSecurity() {
     node.appendChild(el("h3", "Always-on outbound allowlist"));
     node.appendChild(pre(result.egress || "No allowlist file."));
     node.appendChild(el("h3", "Update-window allowlist"));
-    node.appendChild(el("p", result.updates_open ? "The update window is open." : "The update window is closed. Registries are not in the standing allowlist.", "note"));
+    node.appendChild(el("p", result.updates_open ? "The online window is open." : "The online window is closed. Registries are not in the standing allowlist.", "note"));
     node.appendChild(pre(result.egress_updates || ""));
     node.appendChild(el("h3", "CIS notes"));
     node.appendChild(pre(result.cis_script || ""));
@@ -1550,10 +1566,15 @@ document.getElementById("library-filter").addEventListener("click", function () 
 function paintNetwork(status) {
   const badge = document.getElementById("network-badge");
   if (!badge) return;
-  const mode = (status && status.mode) || "airgap";
+  const mode = status && status.mode;
   badge.hidden = false;
-  badge.className = "network-badge " + mode;
   clear(badge);
+  if (!mode) {
+    badge.className = "network-badge unknown";
+    badge.appendChild(document.createTextNode("Network mode unknown, check the server"));
+    return;
+  }
+  badge.className = "network-badge " + mode;
   if (mode === "online") badge.appendChild(document.createTextNode("Online"));
   else if (mode === "window") {
     const left = Number(status.remaining_seconds) || 0;
@@ -1563,7 +1584,7 @@ function paintNetwork(status) {
     const close = el("button", "Close now");
     close.type = "button";
     close.addEventListener("click", function () {
-      confirmed("AIRGAP", "Close the online window and return to air-gap.", function () {
+      confirmed("AIRGAP", "Close the online window and return to air-gapped.", function () {
         return call("network.set", { mode: "airgap", confirm: "AIRGAP", reason: "Close now" });
       }).then(paintNetworkFromServer);
     });
@@ -1572,7 +1593,7 @@ function paintNetwork(status) {
 }
 
 function paintNetworkFromServer() {
-  call("network.status").then(paintNetwork).catch(function () { paintNetwork({ mode: "airgap" }); });
+  call("network.status").then(paintNetwork).catch(function () { paintNetwork(null); });
 }
 
 document.getElementById("catalog-refresh").addEventListener("click", function () {

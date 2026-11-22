@@ -367,7 +367,10 @@ html[data-theme="dark"] #page-models .note.warn { color: #ffedd5; }
   font-weight: 700;
   line-height: 1.3;
 }
-.network-badge.online,
+.network-badge.online {
+  background: #1e3a8a;
+  color: #ffffff;
+}
 .network-badge.window {
   background: #7c2d12;
   color: #ffffff;
@@ -375,6 +378,14 @@ html[data-theme="dark"] #page-models .note.warn { color: #ffedd5; }
 .network-badge.airgap {
   background: #14532d;
   color: #ffffff;
+}
+.network-badge.unknown {
+  background: #f59e0b;
+  color: #1c1917;
+}
+.note.warn {
+  color: #7c2d12;
+  font-weight: 700;
 }
 .network-badge button {
   background: #ffffff;

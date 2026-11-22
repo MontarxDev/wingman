@@ -17,6 +17,10 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
+TasksMax=512
+MemoryMax=256M
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
 ReadOnlyPaths=/opt/wingman /etc/wingman
 ReadWritePaths=/var/lib/wingman/network-traffic.json
 

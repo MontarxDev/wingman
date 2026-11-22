@@ -9,6 +9,7 @@ path runs it before the stack starts.
 from __future__ import annotations
 
 import ast
+import os
 import unittest
 from pathlib import Path
 
@@ -344,6 +345,99 @@ class DebDependencyTests(unittest.TestCase):
             self.assertIn(package, built)
         self.assertIn("Recommends:", script)
         self.assertIn("build-essential", script[script.index("Recommends:") : script.index("Replaces:")])
+
+    def test_hugging_face_fetch_modules_import_in_the_deb_interpreter(self):
+        """The installed CLI is system python3. The fetch must still import.
+
+        /usr/bin/wingman execs `python3 -P -m lib.cli`. That interpreter does
+        not get a venv, and Ubuntu has no python3-huggingface-hub package.
+        The fetch therefore runs the same python3 with the pinned wheels the
+        deb unpacks onto its path.
+        """
+        import ast
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        import zipfile
+
+        launcher = (ROOT / "bin" / "wingman").read_text()
+        self.assertIn("exec python3 -P -m lib.cli", launcher)
+        source = (ROOT / "lib" / "models.py").read_text()
+        self.assertIn("HF_HUB_DISABLE_XET", source)
+        self.assertIn("ensure_hf_library", source)
+        tree = ast.parse(source)
+        script = ""
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "download_hf_snapshot":
+                for child in ast.walk(node):
+                    if isinstance(child, ast.Assign):
+                        for target in child.targets:
+                            if isinstance(target, ast.Name) and target.id == "script":
+                                if isinstance(child.value, ast.Constant) and isinstance(child.value.value, str):
+                                    script = child.value.value
+        self.assertIn("huggingface_hub", script)
+        modules = set()
+        for node in ast.walk(ast.parse(script)):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name.split(".", 1)[0] for alias in node.names)
+            if isinstance(node, ast.ImportFrom) and node.module:
+                modules.add(node.module.split(".", 1)[0])
+        stdlib = set(sys.stdlib_module_names)
+        third = sorted(name for name in modules if name not in stdlib)
+        self.assertEqual(third, ["huggingface_hub"])
+        lock = json.loads((ROOT / "supply" / "hf-hub.lock.json").read_text())
+        house = ROOT / "supply" / "hf-wheels"
+        names = {row["name"] for row in lock["wheels"]}
+        self.assertIn("huggingface_hub", names)
+        self.assertNotIn("hf-xet", names)
+        for row in lock["wheels"]:
+            blob = (house / row["filename"]).read_bytes()
+            self.assertEqual(hashlib.sha256(blob).hexdigest(), row["sha256"], row["filename"])
+            self.assertEqual(len(blob), row["bytes"])
+        unpacked = ROOT / "supply" / "hf-wheels"
+        dest = Path(__file__).resolve().parent / ".hf-lib-check"
+        if dest.exists():
+            import shutil
+
+            shutil.rmtree(dest)
+        dest.mkdir()
+        self.addCleanup(lambda: __import__("shutil").rmtree(dest, True))
+        for row in lock["wheels"]:
+            with zipfile.ZipFile(house / row["filename"]) as archive:
+                archive.extractall(dest)
+        probe = "import importlib, sys\n" + "\n".join(
+            f"importlib.import_module({name!r})" for name in sorted(modules)
+        )
+        completed = subprocess.run(
+            [sys.executable, "-P", "-c", probe],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={
+                "PATH": os.environ.get("PATH", ""),
+                "PYTHONPATH": str(dest),
+                "PYTHONNOUSERSITE": "1",
+                "HF_HUB_DISABLE_XET": "1",
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        # The same interpreter, without the unpacked wheels and without a
+        # user-site copy, does not have the module. sudo wingman is that case.
+        bare = subprocess.run(
+            [sys.executable, "-P", "-c", "import huggingface_hub"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={
+                "PATH": os.environ.get("PATH", ""),
+                "PYTHONNOUSERSITE": "1",
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
+        )
+        self.assertNotEqual(bare.returncode, 0)
+        self.assertIn("No module named", bare.stderr)
 
 
 if __name__ == "__main__":

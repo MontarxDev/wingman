@@ -246,7 +246,7 @@ class RunnerAndProxyTests(unittest.TestCase):
                     }
                 )
                 path = Path(tmp) / "oauth2.htpasswd"
-                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o640)
                 body = path.read_text()
                 self.assertIn("admin@example.edu:", body)
                 self.assertTrue(body.split(":", 1)[1].startswith("$2"))

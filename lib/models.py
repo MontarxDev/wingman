@@ -19,6 +19,9 @@ import json
 import os
 import re
 import shutil
+import stat
+import subprocess
+import tempfile
 import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -1123,15 +1126,151 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _snapshot_file_skipped(rel: str) -> bool:
+    """Documentation and the Hugging Face download cache are not model files.
+
+    config, tokenizer, and index files are not skipped. They have to be pinned.
+    A Python file, a pickle, or another weight format is never skipped.
+    """
+    if rel == ".cache/huggingface" or rel.startswith(".cache/huggingface/"):
+        return True
+    name = rel.rsplit("/", 1)[-1]
+    if name == ".gitattributes" or name == "LICENSE" or name.startswith("LICENSE.") or name.startswith("LICENSE-"):
+        return True
+    lower = name.lower()
+    if lower.endswith(".md"):
+        return True
+    return lower.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"))
+
+
+_LEGACY_FILE = (
+    r"pytorch_model(?:-\d+-of-\d+)?\.bin(?:\.index\.json)?"
+    r"|flax_model(?:-\d+-of-\d+)?\.msgpack(?:\.index\.json)?"
+    r"|tf_model(?:-\d+-of-\d+)?\.h5(?:\.index\.json)?"
+    r"|rust_model\.ot"
+)
+_LEGACY_FORMAT = re.compile(
+    rf"^(?:(?P<dir>onnx|openvino|coreml)(?:/.*)?"
+    rf"|(?:.+/)?(?P<file>{_LEGACY_FILE}))$"
+)
+
+
+def _pins_match(candidate: Candidate, folder: Path) -> bool:
+    """True only when every pinned file is present and the sha256 matches."""
+    try:
+        rows = pins_for(candidate, "vllm")
+    except DigestError:
+        return False
+    for name, expected in rows:
+        path = folder / name
+        if not path.is_file():
+            return False
+        try:
+            verify_sha256(expected, sha256_file(path), label=f"{candidate.id} {name}")
+        except DigestError:
+            return False
+    return True
+
+
+def _legacy_targets(folder: Path) -> list[str]:
+    chosen: list[str] = []
+    seen: set[str] = set()
+    for path in sorted(folder.rglob("*")):
+        rel = path.relative_to(folder).as_posix()
+        if rel == ".cache/huggingface" or rel.startswith(".cache/huggingface/"):
+            continue
+        match = _LEGACY_FORMAT.fullmatch(rel)
+        if not match:
+            continue
+        target = match.group("dir") or rel
+        if target in seen or any(target.startswith(top + "/") for top in seen):
+            continue
+        seen.add(target)
+        chosen.append(target)
+    return chosen
+
+
+def quarantine_legacy_formats(candidate: Candidate, folder: Path) -> None:
+    """Move old whole-repo weight formats out of a snapshot whose pins match.
+
+    The files are not deleted and they are not pinned. A mismatched pin moves
+    nothing. In the hub cache a snapshot entry is a symlink, and only that
+    symlink is moved.
+    """
+    folder = Path(folder)
+    if not folder.is_dir() or not _pins_match(candidate, folder):
+        return
+    targets = _legacy_targets(folder)
+    if not targets:
+        return
+    from datetime import datetime, timezone
+
+    from lib.security.auditlog import append_event
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    quarantine = folder.parent / ".wingman-quarantine"
+    dest_root = quarantine / f"{folder.name}-{stamp}"
+    quarantine.mkdir(parents=True, exist_ok=True)
+    dest_root.mkdir(parents=True, exist_ok=True)
+    os.chmod(quarantine, 0o700)
+    os.chmod(dest_root, 0o700)
+    for rel in targets:
+        dest = dest_root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        current = dest_root
+        for part in Path(rel).parent.parts:
+            current = current / part
+            os.chmod(current, 0o700)
+        os.rename(folder / rel, dest)
+    audit_root = Path(env_get("WINGMAN_AUDIT_DIR", "/srv/wingman/audit"))
+    append_event(
+        audit_root,
+        "model.legacy_quarantine",
+        {"model": candidate.id, "files": targets, "quarantine": str(dest_root)},
+    )
+
+
 def verify_vllm_directory(candidate: Candidate, root: Path) -> None:
     present: dict[str, str] = {}
     folder = Path(root)
-    for name, _expected in pins_for(candidate, "vllm"):
+    pinned = [name for name, _expected in pins_for(candidate, "vllm")]
+    allowed = set(pinned)
+    for path in sorted(folder.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(folder).as_posix()
+        if _snapshot_file_skipped(rel):
+            continue
+        if rel not in allowed:
+            raise DigestError(f"{candidate.id} includes an unpinned file: {rel}.")
+    for name in pinned:
         path = folder / name
         if not path.is_file():
             raise DigestError(f"{candidate.id} is missing {name}.")
         present[name] = sha256_file(path)
     verify_pull(candidate, "vllm", present)
+
+
+def hf_snapshot_ready(candidate: Candidate) -> bool:
+    """True when the Hugging Face folder is already on disk and every pin matches.
+
+    A mismatch leaves the folder where it is. Callers then show the air-gap
+    refusal instead of deleting a copy someone already installed.
+    """
+    folder = HF_DIR() / candidate.id.replace("/", "--")
+    if not folder.is_dir():
+        return False
+    try:
+        quarantine_legacy_formats(candidate, folder)
+    except OSError as exc:
+        import sys
+
+        sys.stderr.write(f"Could not move the old model files aside: {exc}\n")
+    try:
+        verify_vllm_directory(candidate, folder)
+    except DigestError:
+        return False
+    return True
 
 
 def model_layer_digest(manifest: dict) -> str:
@@ -1170,46 +1309,335 @@ def preseed_granite_cache(cache, fetch, environ: dict | None = None):
         raise ValueError("The Granite reranker is not in the catalog.")
     revision = snapshot_revision(item, environ)
     folder = Path(cache) / "hub" / ("models--" + item.id.replace("/", "--")) / "snapshots" / revision
+    if folder.is_dir():
+        quarantine_legacy_formats(item, folder)
+        try:
+            verify_vllm_directory(item, folder)
+        except DigestError:
+            pass
+        else:
+            return folder
     install_snapshot(item, folder, fetch, environ=environ)
     return folder
+
+
+def _copy_pinned_snapshot(candidate: Candidate, snapshot: Path, folder: Path) -> None:
+    """Copy pinned weight files into staging. The source directory is not changed.
+
+    Each name has to resolve to a regular file inside the snapshot. A symlink
+    whose target stays inside is copied as a new file. A path that resolves
+    outside the snapshot is refused.
+    """
+    try:
+        base = Path(snapshot).resolve(strict=True)
+    except OSError as exc:
+        raise DigestError(f"{snapshot} is not a directory of model files.") from exc
+    if not base.is_dir():
+        raise DigestError(f"{snapshot} is not a directory of model files.")
+    for name, _digest in pins_for(candidate, "vllm"):
+        src = Path(snapshot) / name
+        try:
+            resolved = src.resolve(strict=True)
+        except OSError as exc:
+            raise DigestError(f"{candidate.id} is missing {name}.") from exc
+        try:
+            resolved.relative_to(base)
+        except ValueError as exc:
+            raise DigestError(f"{name} points outside the snapshot.") from exc
+        if not stat.S_ISREG(resolved.stat().st_mode):
+            raise DigestError(f"{name} is not a regular file.")
+        target = Path(folder) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(resolved, target)
 
 
 def install_snapshot(candidate: Candidate, dest, fetch, environ: dict | None = None) -> str:
     """Download one Hugging Face snapshot and refuse it when a pin does not match.
 
-    `fetch(candidate, folder, revision)` writes the files. A failure removes the
-    folder only when this call created it, so a good snapshot already on disk stays.
+    `fetch(candidate, folder, revision)` writes into a temporary folder. A
+    failure deletes that temporary folder and leaves an older snapshot in place.
     """
     folder = Path(dest)
-    created = not folder.exists()
     revision = snapshot_revision(candidate, environ)
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=folder.name + ".part.", dir=str(folder.parent)))
     try:
-        fetch(candidate, folder, revision)
-        verify_vllm_directory(candidate, folder)
+        fetch(candidate, staging, revision)
+        _reclaim_root(staging)
+        cache = staging / ".cache" / "huggingface"
+        if cache.exists():
+            shutil.rmtree(staging / ".cache")
+        verify_vllm_directory(candidate, staging)
+        if folder.exists():
+            previous = Path(tempfile.mkdtemp(prefix=folder.name + ".old.", dir=str(folder.parent)))
+            shutil.rmtree(previous)
+            folder.rename(previous)
+            try:
+                staging.rename(folder)
+            except OSError:
+                previous.rename(folder)
+                raise
+            shutil.rmtree(previous, ignore_errors=True)
+        else:
+            staging.rename(folder)
     except Exception:
-        if created:
-            shutil.rmtree(folder, ignore_errors=True)
+        shutil.rmtree(staging, ignore_errors=True)
         raise
     return revision
 
 
+# Outside /opt/wingman. That tree is mode 0750, and the download account has
+# no supplementary groups, so it cannot traverse it. This directory is
+# root:root, mode 0755, and the files are mode 0644.
+HF_LIB = Path("/usr/lib/wingman/hf-lib")
+
+
+def _publish_hf_modes(target: Path) -> None:
+    """Directories 0755 and files 0644, owned by root.
+
+    A caller who is not root leaves the tree alone. Trying to chmod a
+    root-owned library and then reporting it missing is the wrong failure.
+    """
+    if os.geteuid() != 0:
+        return
+    for item in [target, *list(target.rglob("*"))]:
+        info = item.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            continue
+        os.chmod(item, 0o755 if stat.S_ISDIR(info.st_mode) else 0o644)
+        if os.geteuid() == 0:
+            os.lchown(item, 0, 0)
+
+
+def ensure_hf_library(dest: Path | None = None) -> str:
+    """Unpack the pinned Hugging Face wheels for the system Python the deb runs.
+
+    /usr/bin/wingman execs system python3. That interpreter has no
+    huggingface_hub, and the distro does not package it. The wheels under
+    supply/hf-wheels are the pin. hf-xet is not included; downloads disable it.
+    The unpacked tree is world-traversable and not writable except by root,
+    so the download account can import it without joining group wingman.
+    """
+    import zipfile
+
+    root = Path(__file__).resolve().parents[1]
+    target = Path(dest) if dest is not None else Path(os.environ.get("WINGMAN_HF_LIB") or HF_LIB)
+    lock_path = root / "supply" / "hf-hub.lock.json"
+    house = root / "supply" / "hf-wheels"
+    marker = target / ".complete"
+    try:
+        expected = lock_path.read_text()
+    except OSError:
+        return ""
+    if marker.is_file() and marker.read_text() == expected and (target / "huggingface_hub" / "__init__.py").is_file():
+        try:
+            _publish_hf_modes(target)
+        except OSError:
+            return ""
+        return str(target)
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        for wheel in sorted(house.glob("*.whl")):
+            with zipfile.ZipFile(wheel) as archive:
+                archive.extractall(target)
+        marker.write_text(expected)
+        _publish_hf_modes(target)
+    except OSError:
+        return ""
+    if (target / "huggingface_hub" / "__init__.py").is_file():
+        return str(target)
+    return ""
+
+
+# The hub firewall accepts only this account. Root is not on that list.
+HF_DOWNLOAD_USER = "wingman-download"
+# Connect and read idle time. A flowing download is not cut off at this mark.
+HF_CONNECT_TIMEOUT = "30"
+# Backstop when a hub call still has no timeout of its own. A large weight
+# file is allowed to keep arriving; a silent SYN is not allowed to sit for hours.
+HF_WALL_SECONDS = 1800
+HUB_UNREACHABLE = "This server can't reach the model hub — is the online window open?"
+
+
+def user_facing_runtime(exc: BaseException) -> str | None:
+    """A download error to show as written. Other runtime errors stay hash failures."""
+    text = str(exc)
+    if text.startswith("A required component is missing") or "can't reach the model hub" in text:
+        return text
+    return None
+
+
+def _download_account() -> tuple[int, int]:
+    import pwd
+
+    try:
+        record = pwd.getpwnam(HF_DOWNLOAD_USER)
+    except KeyError as exc:
+        raise RuntimeError(
+            "A required component is missing. The wingman-download account is not installed on this server."
+        ) from exc
+    return int(record.pw_uid), int(record.pw_gid)
+
+
+def _grant_download_dir(path: Path, uid: int, gid: int) -> None:
+    """0700 directory the downloader can write and nobody else can list."""
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    try:
+        os.chown(path, uid, gid)
+    except PermissionError:
+        if os.geteuid() == 0:
+            raise
+
+
+def _reclaim_root(path: Path) -> None:
+    """Lock the staging directory to root before the pin check.
+
+    The download account also runs the egress proxy, so it could swap a file
+    after the hash and before a later chown. The directory is closed first.
+    A symlink, a hard link, or anything other than a normal file or directory
+    is refused. Group and other write bits are removed.
+    """
+    if os.geteuid() != 0:
+        return
+    directory = Path(path)
+    try:
+        os.lchown(directory, 0, 0)
+        os.chmod(directory, 0o700)
+    except OSError as exc:
+        raise DigestError(f"The download could not be locked: {exc}") from exc
+    for item in directory.rglob("*"):
+        try:
+            info = item.lstat()
+        except OSError as exc:
+            raise DigestError(f"The download could not be locked: {exc}") from exc
+        name = item.relative_to(directory).as_posix()
+        if stat.S_ISLNK(info.st_mode):
+            raise DigestError(f"The download contains a symlink: {name}.")
+        if stat.S_ISREG(info.st_mode):
+            if info.st_nlink > 1:
+                raise DigestError(f"The download contains a hard link: {name}.")
+        elif not stat.S_ISDIR(info.st_mode):
+            raise DigestError(f"The download contains a file that is not a normal file: {name}.")
+        try:
+            os.lchown(item, 0, 0)
+            os.chmod(item, stat.S_IMODE(info.st_mode) & ~0o022)
+        except OSError as exc:
+            raise DigestError(f"The download could not be locked: {exc}") from exc
+
+
+def _hub_blocked(detail: str) -> bool:
+    text = detail.casefold()
+    needles = (
+        "timed out",
+        "timeouterror",
+        "connecttimeout",
+        "connecterror",
+        "network is unreachable",
+        "name or service not known",
+        "temporary failure in name resolution",
+        "connection refused",
+        "connection reset",
+        "nodename nor servname",
+        "failed to establish a new connection",
+    )
+    return any(needle in text for needle in needles)
+
+
 def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
-    """Download a pinned Hugging Face snapshot. Callers hash the result afterwards."""
-    import subprocess
+    """Download a pinned Hugging Face snapshot. Only pinned file names are fetched.
+
+    The hub firewall accepts uid wingman-download and drops root. The fetch
+    therefore drops to that account, drops any extra groups, and writes a
+    private staging directory. The caller locks that directory back to root
+    before checking the pins.
+    """
     import sys
 
     repo = candidate.vllm_repo or candidate.id
+    names = [name for name, _digest in pins_for(candidate, "vllm")]
+    # repo_info() passes timeout=None, and the shared client also defaults to
+    # no timeout, so a blocked SYN would otherwise sit forever. Force 30s on
+    # those calls. File reads still use HF_HUB_DOWNLOAD_TIMEOUT.
     script = (
-        "from huggingface_hub import snapshot_download\n"
-        "import sys\n"
-        "snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2] or None, local_dir=sys.argv[3])\n"
+        "import os, sys\n"
+        "lib = os.environ.get('PYTHONPATH', '')\n"
+        "try:\n"
+        "    from huggingface_hub import HfApi, snapshot_download\n"
+        "    import huggingface_hub.utils._pagination as _pages\n"
+        "except (ModuleNotFoundError, PermissionError):\n"
+        "    if lib:\n"
+        "        try:\n"
+        "            os.listdir(lib)\n"
+        "        except PermissionError:\n"
+        "            sys.stderr.write('the download account can\\'t read the Hugging Face library at %s\\n' % lib)\n"
+        "            raise SystemExit(1)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "    sys.stderr.write('A required component is missing. The Hugging Face download tool is not installed for this server.\\n')\n"
+        "    raise SystemExit(1)\n"
+        "_orig_info = HfApi.repo_info\n"
+        "def _info(self, *args, **kwargs):\n"
+        "    if kwargs.get('timeout') is None:\n"
+        "        kwargs['timeout'] = 30\n"
+        "    return _orig_info(self, *args, **kwargs)\n"
+        "HfApi.repo_info = _info\n"
+        "_orig_pages = _pages._paginate_pages\n"
+        "def _limited(path, params, headers, timeout=30):\n"
+        "    if timeout is None:\n"
+        "        timeout = 30\n"
+        "    return _orig_pages(path, params, headers, timeout=timeout)\n"
+        "_pages._paginate_pages = _limited\n"
+        "patterns = [line for line in sys.argv[4].split('\\n') if line]\n"
+        "snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2] or None, "
+        "local_dir=sys.argv[3], allow_patterns=patterns, etag_timeout=30)\n"
     )
-    completed = subprocess.run(
-        [sys.executable, "-c", script, repo, revision or "", str(dest)],
-        check=False,
-    )
+    uid, gid = _download_account()
+    folder = Path(dest)
+    home = folder.parent / (folder.name + ".hf-home")
+    library = ensure_hf_library()
+    env = os.environ.copy()
+    env["HF_HUB_DISABLE_XET"] = "1"
+    env["HF_HUB_ETAG_TIMEOUT"] = HF_CONNECT_TIMEOUT
+    env["HF_HUB_DOWNLOAD_TIMEOUT"] = HF_CONNECT_TIMEOUT
+    env["HF_HOME"] = str(home)
+    env["HOME"] = str(home)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONNOUSERSITE"] = "1"
+    if library:
+        env["PYTHONPATH"] = library
+    try:
+        _grant_download_dir(folder, uid, gid)
+        _grant_download_dir(home, uid, gid)
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-P", "-c", script, repo, revision or "", str(folder), "\n".join(names)],
+                check=False,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=HF_WALL_SECONDS,
+                user=uid,
+                group=gid,
+                extra_groups=[],
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"The Hugging Face download of {repo} failed. {HUB_UNREACHABLE}") from exc
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
     if completed.returncode != 0:
+        detail = f"{completed.stderr or ''}{completed.stdout or ''}"
+        if "can't read the Hugging Face library" in detail:
+            shown = library or str(HF_LIB)
+            raise RuntimeError(
+                f"A required component is missing. The download account can't read the Hugging Face library at {shown}."
+            )
+        if "No module named" in detail or "ModuleNotFoundError" in detail or "not installed for this server" in detail:
+            raise RuntimeError(
+                "A required component is missing. The Hugging Face download tool is not installed for this server."
+            )
+        if _hub_blocked(detail):
+            raise RuntimeError(f"The Hugging Face download of {repo} failed. {HUB_UNREACHABLE}")
         raise RuntimeError(f"The Hugging Face download of {repo} failed.")
 
 

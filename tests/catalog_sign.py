@@ -83,6 +83,7 @@ def signed_feed(payload: dict):
     """Sign a catalog document. Tests use this throwaway key and no other."""
     body = dict(payload)
     body.setdefault("revision", 1)
+    body.setdefault("expires", "2099-01-01")
     raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
     signature, public, fingerprint = sign_bytes(raw)
     checked = verify_feed_bytes(raw, signature, manifest_for(raw), public, fingerprint)

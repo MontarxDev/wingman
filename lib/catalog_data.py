@@ -1,9 +1,10 @@
 """Catalog metadata and SHA-256 pins for model files.
 
 Ollama pins are the model-layer digest from the library manifest (the GGUF
-blob). vLLM and Hugging Face pins are the safetensors LFS oids at the recorded
-revision. A later signed feed can replace this table; the schema lives in
-``lib.models``.
+blob). vLLM and Hugging Face pins are the safetensors LFS oids and the
+support files the loader reads (config, tokenizer, and the shard index) at
+the recorded revision. A later signed feed can replace this table; the schema
+lives in ``lib.models``.
 """
 
 from __future__ import annotations
@@ -15,18 +16,36 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
         ("ollama-system", "66b9ea09bd5b7099cbb4fc820f31b575c0366fa439b08245566692c6784e281e"),
         ("ollama-template", "eb4402837c7829a690fa845de4d7f3fd842c2adee476d5341da8a46ea9255175"),
         ("model.safetensors", "c50d807b7bed7ff314308972e0f4bcf4e5a70bc60ad88fc7df53940831ed0c1b"),
+        ("config.json", "bd20ae34a91eb38230b870d39f56677d1cda1e8b6688ad627e6efb6ca9f44090"),
+        ("generation_config.json", "091fc0fd8cf33ecb3ded1399ffe17cca80fefdb167ac4c241c1ca42c6bc116e5"),
+        ("merges.txt", "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"),
+        ("tokenizer.json", "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539"),
+        ("tokenizer_config.json", "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583"),
+        ("vocab.json", "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
     ),
     "qwen2.5:1.5b": (
         ("ollama-model", "183715c435899236895da3869489cc30ac241476b4971a20285b1a462818a5b4"),
         ("ollama-system", "66b9ea09bd5b7099cbb4fc820f31b575c0366fa439b08245566692c6784e281e"),
         ("ollama-template", "eb4402837c7829a690fa845de4d7f3fd842c2adee476d5341da8a46ea9255175"),
         ("model.safetensors", "5b29ed6f80e422c3ae7d40dc76fd8983501bbd7489cf84a72a5c5fe20bcf2813"),
+        ("config.json", "61cefa4671101141de551f7b46faa45dc792cba654848ee5bb8e55bebe8b6f5d"),
+        ("generation_config.json", "091fc0fd8cf33ecb3ded1399ffe17cca80fefdb167ac4c241c1ca42c6bc116e5"),
+        ("merges.txt", "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"),
+        ("tokenizer.json", "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539"),
+        ("tokenizer_config.json", "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583"),
+        ("vocab.json", "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
     ),
     "qwen2.5:3b": (
         ("ollama-model", "5ee4f07cdb9beadbbb293e85803c569b01bd37ed059d2715faa7bb405f31caa6"),
         ("ollama-system", "66b9ea09bd5b7099cbb4fc820f31b575c0366fa439b08245566692c6784e281e"),
         ("ollama-template", "eb4402837c7829a690fa845de4d7f3fd842c2adee476d5341da8a46ea9255175"),
         ("model.safetensors", "ff45904d41a1fe1ee1d3678d8b04e65d6270d04c05ab38ed3f68d41f121ed6d2"),
+        ("config.json", "9366ca39ab036f807f40ff93f03d77ce910d512174150821a87a87080c2b8c65"),
+        ("generation_config.json", "9df8ac8558514924f3481a609f1e5590ab4416efc600b12ad805155d79581c59"),
+        ("merges.txt", "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"),
+        ("tokenizer.json", "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539"),
+        ("tokenizer_config.json", "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583"),
+        ("vocab.json", "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
     ),
     "qwen2.5:7b": (
         ("ollama-model", "2bada8a7450677000f678be90653b85d364de7db25eb5ea54136ada5f3933730"),
@@ -34,6 +53,13 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
         ("ollama-template", "eb4402837c7829a690fa845de4d7f3fd842c2adee476d5341da8a46ea9255175"),
         ("model-00001-of-00002.safetensors", "4ad6e70f93823a9228931615e04b5e9293854c236fb4bd5f85e27f3b600605ad"),
         ("model-00002-of-00002.safetensors", "920a8cc9d3c81668f18014a69bb041ab8bab22a31640a713f90f5e7580e2f126"),
+        ("config.json", "ec0c1f5f875ad8bc1f78c5140c22dbdde1b55478442ad358e7a4d9ecf947a327"),
+        ("generation_config.json", "9df8ac8558514924f3481a609f1e5590ab4416efc600b12ad805155d79581c59"),
+        ("merges.txt", "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"),
+        ("model.safetensors.index.json", "559b6859f37625080bf49eea80806ecc2f859a13b316b7fae2ff4432b6308e36"),
+        ("tokenizer.json", "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539"),
+        ("tokenizer_config.json", "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583"),
+        ("vocab.json", "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
     ),
     "qwen2.5:14b": (
         ("ollama-model", "2049f5674b1e92b4464e5729975c9689fcfbf0b0e4443ccf10b5339f370f9a54"),
@@ -42,6 +68,13 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
         ("model-00001-of-00003.safetensors", "4e874dc3b1febb5b22fe74a8793066ae430d90cdbc51765d0a4eb44a82a1fbbd"),
         ("model-00002-of-00003.safetensors", "b3b25da74cc854cdc726956f8152f1dda8519c7bb7d4724ac12c1312463e61c8"),
         ("model-00003-of-00003.safetensors", "25b97bf28033ed4560387293ce76bd3dc55a22882fea005a10c137b6478dae85"),
+        ("config.json", "0c174aa8d52f5dec4c2e0d4b3ec4b1ff261d16bb80b58f03c1c06528e6ed6640"),
+        ("generation_config.json", "9df8ac8558514924f3481a609f1e5590ab4416efc600b12ad805155d79581c59"),
+        ("merges.txt", "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"),
+        ("model.safetensors.index.json", "ffa9ad9dba1428d7e924ab03ab51b28865ddfad58b60f4d3d786f4f811a723cc"),
+        ("tokenizer.json", "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539"),
+        ("tokenizer_config.json", "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583"),
+        ("vocab.json", "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
     ),
     "qwen2.5:32b": (
         ("ollama-model", "eabc98a9bcbfce7fd70f3e07de599f8fda98120fefed5881934161ede8bd1a41"),
@@ -52,6 +85,13 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
         ("model-00003-of-00005.safetensors", "f158db037c405677ea6ca21a5cb67a800ddc256217c722c0dee0eb31f3f75fb8"),
         ("model-00004-of-00005.safetensors", "ece82d2cd5ecc9691572aae55cf2d66fa52edd2c199d5a6dccb8182145bae59c"),
         ("model-00005-of-00005.safetensors", "1af3bf12ce80cf2f85bacb57a7d2fd584712a945f481cf394f0c7b17983269e5"),
+        ("config.json", "2bf6e9840c77e5ca4c5f8cada21b5530f4ebd36b2788dd2e2f0fe7ac62ec4284"),
+        ("generation_config.json", "9df8ac8558514924f3481a609f1e5590ab4416efc600b12ad805155d79581c59"),
+        ("merges.txt", "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"),
+        ("model.safetensors.index.json", "6b2c689e189baf9ad66f89403b9cf5c95a040a1e7926cda5056e9f48e0075ef8"),
+        ("tokenizer.json", "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539"),
+        ("tokenizer_config.json", "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583"),
+        ("vocab.json", "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
     ),
     "qwen2.5:72b": (
         ("ollama-model", "6e7fdda508e91cb0f63de5c15ff79ac63a1584ccafd751c07ca12b7f442101b8"),
@@ -68,6 +108,13 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
         ("model-00009-of-00011.safetensors", "2a04e8cf2754012f5964cf4a010041a675da17ddff754bf5c92fc1118546faea"),
         ("model-00010-of-00011.safetensors", "8103bf25f285e5e61c84b22a707717117ff3fee2f17bf3dbc95472af5d2183fa"),
         ("model-00011-of-00011.safetensors", "220efb428e7b47b14df2fd0e7afb1da052f6d9a1f0b5ea7beeb440dc8247f949"),
+        ("config.json", "ec4813b56d971f7a9c4490c7c148f997c468e97e9e8ae39e80f380d51a6dda1f"),
+        ("generation_config.json", "820aa2448a9f65ed65649ac4304d88ce7e446fe67df50f789183d0122851353f"),
+        ("merges.txt", "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
+        ("model.safetensors.index.json", "9f9e509271b4a2da37444f8a7ac3b3758279f6044c9c2f6eb40edc171329a65a"),
+        ("tokenizer.json", "22bfef58b74d2fa40f402ac0c8d638d9e54d12137da2e2c7e9f32a1e7534e42f"),
+        ("tokenizer_config.json", "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583"),
+        ("vocab.json", "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
     ),
     "qwen3:8b": (
         ("ollama-model", "a3de86cd1c132c822487ededd47a324c50491393e6565cd14bafa40d0b8e686f"),
@@ -80,6 +127,12 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
         ("ollama-params", "56bb8bd477a519ffa694fc449c2413c6f0e1d3b1c88fa7e3c9d88d3ae49d4dcb"),
         ("model-00001-of-00002.safetensors", "e152d461dbe23f8e7606edbd1cc859a2cdc85a46766d8cb6a629eb88832c5718"),
         ("model-00002-of-00002.safetensors", "3e9a36ad418b0cd9b253f65771552d7dc05cf1abf1170b94de4b4d546aac255d"),
+        ("config.json", "fbbacdf72b0a1e04d2a22cb4ece39c5be3f5eee12a206f6eb8c1502063d36b55"),
+        ("generation_config.json", "65a4ef2b5826e4440eac839184e0059e5753708a0a6eb630c9bb69d29ada43e0"),
+        ("model.safetensors.index.json", "57f0786ae70f875d7d4b12b308f078f7e443478c6d60544bbbe311de3bd4ce8a"),
+        ("special_tokens_map.json", "8482e6b67fa8244c2c5265ba4e9bc0f1fbfd150b140d6cf86722d5a37ac81e25"),
+        ("tokenizer.json", "76e48799b099d43365bd24ccd8ecc5aedac831718da780552f03b0a6eb4412aa"),
+        ("tokenizer_config.json", "177c7b61e616fecb84c17ce0591acb92c6c4d60e9ac5ababfb940ff23bbcd424"),
     ),
     "llama3.1:70b": (
         ("ollama-model", "de20d2cf2dc430b1717a8b07a9df029d651f3895dbffec4729a3902a6fe344c9"),
@@ -94,6 +147,12 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
         ("model-00007-of-00009.safetensors", "0c2757078c06ea33142d490664a77dfba021cffa4b2155ba7203481f3a72e3b9"),
         ("model-00008-of-00009.safetensors", "11f968a3247058e30fe184d0817c26f9f394d2bdea744f9491e50a8d2595f9d5"),
         ("model-00009-of-00009.safetensors", "c979ddf3feae9f9074a741187a2b4746a694b749d792c6b19a7956ad3ac84de8"),
+        ("config.json", "13b7dd33d3a3fe2779092c003e0e1cb47e1ae3032b8c12253d548bf19e463d46"),
+        ("generation_config.json", "65a4ef2b5826e4440eac839184e0059e5753708a0a6eb630c9bb69d29ada43e0"),
+        ("model.safetensors.index.json", "8fdd1c1b862fd349b746c5d5ffa96f7dd76a3a2cbd99cdc7612a50994d6f6de7"),
+        ("special_tokens_map.json", "8482e6b67fa8244c2c5265ba4e9bc0f1fbfd150b140d6cf86722d5a37ac81e25"),
+        ("tokenizer.json", "76e48799b099d43365bd24ccd8ecc5aedac831718da780552f03b0a6eb4412aa"),
+        ("tokenizer_config.json", "177c7b61e616fecb84c17ce0591acb92c6c4d60e9ac5ababfb940ff23bbcd424"),
     ),
     "qwen2.5vl:7b": (
         ("ollama-model", "a99b7f834d754b88f122d865f32758ba9f0994a83f8363df2c1e71c17605a025"),
@@ -102,6 +161,17 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
         ("ollama-params", "52d2a7aa3a380c606bd1cd3d6f777a9c65a1c77c2e0cb091eed2968a5ef04dc3"),
         ("model-00001-of-00002.safetensors", "4f75e3de726546ee43620d1227d3596cd3ba0fdd19f11faeea71de578d2d1052"),
         ("model-00002-of-00002.safetensors", "dae4128bbfd2b8d489e838048edc0bbe6e31f269d9b96fa3effe11cc534b8f0c"),
+        ("added_tokens.json", "58b54bbe36fc752f79a24a271ef66a0a0830054b4dfad94bde757d851968060b"),
+        ("chat_template.json", "94174d7176c52a7192f96fc34eb2cf23c7c2059d63cdbfadca1586ba89731fb7"),
+        ("config.json", "0ccd6378c18544511f59a2ffedb2a616974cd17b24f33ce9caaa40fdb53e187c"),
+        ("generation_config.json", "c685cb6ca7485922d0c1778c30da8102e0fbeeda9d1fbe58fc19c327ac79ea8c"),
+        ("merges.txt", "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
+        ("model.safetensors.index.json", "9bbb7f66770d7f0f3c2f880f257f991d0e6c756e0b2a86eedc37c7ad37d5581d"),
+        ("preprocessor_config.json", "549c158011407dfb750d9ec578047cf76f5bfe365cd0aa069a50137d3f98d9dd"),
+        ("special_tokens_map.json", "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd"),
+        ("tokenizer.json", "5eee858c5123a4279c3e1f7b81247343f356ac767940b2692a928ad929543214"),
+        ("tokenizer_config.json", "0a6be425d5d62ec1904deb45e569c809d0973bd39a411452388f268a855e3183"),
+        ("vocab.json", "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
     ),
     "gemma2:2b": (
         ("ollama-model", "7462734796d67c40ecec2ca98eddf970e171dbb6b370e43fd633ee75b69abe1b"),
@@ -167,12 +237,31 @@ FILE_PINS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "ibm-granite/granite-embedding-reranker-english-r2": (
         ("model.safetensors", "e72c8f7087dbfbdbfb9d75077f7b7b05b01b459730f735b468cbde71d66090e6"),
+        ("config.json", "bcefb1b941a5860a41cfe83a527cf50172cc59cd2b6275b67cbd228b02a9e12f"),
+        ("special_tokens_map.json", "ea97ecdbcc73713039d8d64dbb05e3689495c96657fbd9a18f5bed381be81049"),
+        ("tokenizer.json", "39bc3f741c62ba10b6f412f2bfaf2ee0e3241bd3801c3a056bb4e0dbdabcf416"),
+        ("tokenizer_config.json", "fd514e3fd112962cfd80ee86828cc970dfdfa2b8176eb5a469d200b241c656b5"),
     ),
     "BAAI/bge-reranker-v2-m3": (
         ("model.safetensors", "d9e3e081faff1eefb84019509b2f5558fd74c1a05a2c7db22f74174fcedb5286"),
+        ("config.json", "13dcd6c31d9fec9d1d8e158702072f62d7fa7d312a64b9fe057bec9a08cfe41a"),
+        ("sentencepiece.bpe.model", "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865"),
+        ("special_tokens_map.json", "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835"),
+        ("tokenizer.json", "69564b696052886ed0ac63fa393e928384e0f8caada38c1f4864a9bfbf379c15"),
+        ("tokenizer_config.json", "7e4c1cc848840aeccdd763458c18dd525eb0f795c992e00ebe9c28554e7db2d4"),
     ),
     "openai/whisper-base": (
         ("model.safetensors", "07cadb9f25677c8d50df603e66a98fbd842cce45047139baeb16e6219a1e807b"),
+        ("added_tokens.json", "9715fd2243b6f06a5858b5e32950d2853f73dd5bc201aafcf76f5082a2d8acd1"),
+        ("config.json", "a153c53883a6799b6f056b4a8d1a515c9926d03994682ba88a7616618d7da0c1"),
+        ("generation_config.json", "444b3f636d2fff89dd9ecf549e2a085b61f7ff0fa0246d4628bac6a3b8cc9ba4"),
+        ("merges.txt", "2df2990a395e35e8dfbc7511e08c12d56018d8d04691e0133e5d63b21e154dc6"),
+        ("normalizer.json", "bf1c507dc8724ca9cf9903640dacfb69dae2f00edee4f21ceba106a7392f26dd"),
+        ("preprocessor_config.json", "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666"),
+        ("special_tokens_map.json", "e67ae3a0aaa99abcd9f187138e12db1f65c16a14761c50ef10eef2c174a7a691"),
+        ("tokenizer.json", "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566"),
+        ("tokenizer_config.json", "2a4c4281cf9f51ac6ccc406fdc711a087afe6530f671fa7b80953edc498275ce"),
+        ("vocab.json", "8f680bba319e01a653d2e8a5dbc17a9157179e0576e6ce74ce0c06356c6e24f9"),
     ),
     "granite3-guardian:2b": (
         ("ollama-model", "ded6c5f885f542875cd549c05852a23fa75060aa36772854e3a7f20d099937f7"),

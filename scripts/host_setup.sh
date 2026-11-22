@@ -495,7 +495,7 @@ wingman_nvidia_list() {
 }
 
 wingman_need_window() {
-  echo "needs the updates window: run wingman network window open" >&2
+  echo 'This needs an online window. Run: sudo wingman network window --hours 2 --reason "<why>" --confirm WINDOW' >&2
   exit 1
 }
 

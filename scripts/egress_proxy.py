@@ -10,6 +10,7 @@ some other address.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import socket
 import struct
@@ -216,23 +217,19 @@ def decide(payload: bytes, port: int, allow: set[str]) -> str | None:
 
 def is_public_ipv4(ip: str) -> bool:
     try:
-        parts = tuple(int(piece) for piece in ip.split("."))
+        address = ipaddress.ip_address(ip)
     except ValueError:
         return False
-    if len(parts) != 4 or any(part < 0 or part > 255 for part in parts):
+    return address.version == 4 and bool(address.is_global)
+
+
+def peer_allowed(ip: str) -> bool:
+    """True when the peer is inside the egress bridge. The default is 172.30.80.0/24."""
+    network = os.environ.get("WINGMAN_EGRESS_SUBNET", "172.30.80.0/24")
+    try:
+        return ipaddress.ip_address(ip) in ipaddress.ip_network(network, strict=False)
+    except ValueError:
         return False
-    first, second = parts[0], parts[1]
-    if first in {0, 10, 127} or first >= 224:
-        return False
-    if first == 100 and 64 <= second <= 127:
-        return False
-    if first == 169 and second == 254:
-        return False
-    if first == 172 and 16 <= second <= 31:
-        return False
-    if first == 192 and second == 168:
-        return False
-    return True
 
 
 def public_addresses(host: str, port: int) -> list[tuple[str, int]]:
@@ -317,6 +314,8 @@ def _note_network(kind: str, host: str, nbytes: int = 0) -> None:
 
 
 def splice(left: socket.socket, right: socket.socket, host: str = "") -> None:
+    left.settimeout(300)
+    right.settimeout(300)
     moved = [0]
 
     def pump(src: socket.socket, dst: socket.socket) -> None:
@@ -465,6 +464,9 @@ def safe_handle(client: socket.socket) -> None:
             pass
 
 
+_LANES = threading.BoundedSemaphore(256)
+
+
 def main() -> None:
     port = listen_port()
     address = listen_address()
@@ -474,8 +476,23 @@ def main() -> None:
     server.listen(128)
     print(f"Wingman egress proxy is listening on {address}:{port}", flush=True)
     while True:
-        client, _addr = server.accept()
-        threading.Thread(target=safe_handle, args=(client,), daemon=True).start()
+        client, addr = server.accept()
+        peer = addr[0] if isinstance(addr, tuple) and addr else ""
+        if not peer_allowed(peer):
+            try:
+                client.close()
+            except OSError:
+                pass
+            continue
+        _LANES.acquire()
+
+        def _run(sock: socket.socket = client) -> None:
+            try:
+                safe_handle(sock)
+            finally:
+                _LANES.release()
+
+        threading.Thread(target=_run, daemon=True).start()
 
 
 if __name__ == "__main__":

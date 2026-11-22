@@ -4,10 +4,32 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Release builds keep the VERSION file. A dev build adds a suffix that sorts
+# in commit order: +git<unix time>.<short sha>. A bare sha does not.
+deb_version() {
+  local root="$1"
+  local version short
+  version="$(tr -d '[:space:]' < "${root}/VERSION")"
+  short="$(git -C "${root}" rev-parse --short=12 HEAD 2>/dev/null || echo nogit)"
+  if [[ "${WINGMAN_DEV_BUILD:-}" == "1" ]]; then
+    local stamp
+    stamp="$(git -C "${root}" log -1 --format=%ct 2>/dev/null || true)"
+    if [[ -z "${stamp}" || "${short}" == "nogit" ]]; then
+      printf '%s+dev\n' "${version}"
+    else
+      printf '%s+git%s.%s\n' "${version}" "${stamp}" "${short}"
+    fi
+  else
+    printf '%s\n' "${version}"
+  fi
+}
+
 VERSION="$(tr -d '[:space:]' < "${ROOT}/VERSION")"
+DEB_VERSION="$(deb_version "${ROOT}")"
 ARCH="amd64"
 STAGE="$(mktemp -d)"
-PKG="${STAGE}/wingman_${VERSION}_${ARCH}"
+PKG="${STAGE}/wingman_${DEB_VERSION}_${ARCH}"
 
 export TZ=UTC
 export LC_ALL=C
@@ -52,7 +74,7 @@ install -m 0755 "${ROOT}/packaging/postrm" "${PKG}/DEBIAN/postrm"
 
 cat > "${PKG}/DEBIAN/control" <<EOF
 Package: wingman
-Version: ${VERSION}
+Version: ${DEB_VERSION}
 Section: admin
 Priority: optional
 Architecture: ${ARCH}
@@ -147,11 +169,11 @@ normalize_modes "${PKG}"
 clamp_mtime "${PKG}"
 
 mkdir -p "${ROOT}/dist"
-DEB="${ROOT}/dist/wingman_${VERSION}_${ARCH}.deb"
+DEB="${ROOT}/dist/wingman_${DEB_VERSION}_${ARCH}.deb"
 dpkg-deb --root-owner-group --build "${PKG}" "${DEB}"
 (
   cd "${ROOT}/dist"
-  sha256sum "wingman_${VERSION}_${ARCH}.deb" > SHA256SUMS
+  sha256sum "wingman_${DEB_VERSION}_${ARCH}.deb" > SHA256SUMS
 )
 if command -v syft >/dev/null 2>&1; then
   syft "file:${DEB}" -o "spdx-json=${ROOT}/dist/sbom.spdx.json"

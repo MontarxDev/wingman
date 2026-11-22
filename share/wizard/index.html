@@ -156,7 +156,7 @@
     </section>
 
     <section id="step-hardware" hidden>
-      <h2>This computer</h2>
+      <h2>Chat engine</h2>
       <div class="stat"><b>Memory</b><span id="ram">Checking…</span></div>
       <div class="stat"><b>Processor</b><span id="cpu">Checking…</span></div>
       <div class="stat"><b>Free disk</b><span id="disk">Checking…</span></div>
@@ -173,6 +173,11 @@
       <div class="guide" data-guide="engine"></div>
       <div class="guide" data-guide="quantization"></div>
       <p class="note" id="concurrency-note">vLLM is the better engine for many simultaneous users. Ollama stays available for embeddings either way. Changing the engine later does not erase the database or downloaded weights.</p>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-users" hidden>
+      <h2>People chatting at once</h2>
       <div class="row">
         <div>
           <label for="users">People chatting at once</label>
@@ -180,8 +185,18 @@
         </div>
       </div>
       <div class="guide" data-guide="users"></div>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-vision" hidden>
+      <h2>Scanned documents</h2>
       <label class="check"><input id="vision" type="checkbox"> Scanned documents need a vision model</label>
       <div class="guide" data-guide="vision"></div>
+      <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
+    </section>
+
+    <section id="step-model" hidden>
+      <h2>Chat model</h2>
       <label for="model">Chat model</label>
       <select id="model">
         <option value="qwen2.5:0.5b">qwen2.5:0.5b — small, for CPU or a test</option>
@@ -220,11 +235,11 @@
 
     <section id="step-network" hidden>
       <h2>Network mode</h2>
-      <p class="note">One choice. Air-gap blocks outbound traffic except DNS, time, the directory, the log server, and backup. Online allows only the update list. The model hub is reached only by Wingman's downloader.</p>
+      <p class="note">Air-gapped means this server does not open outbound internet. DNS, time, the directory, logs, and backup can stay if you named them. That DNS server must not look up the wider internet. Online means only the update list is allowed. The model hub is reached only by Wingman's downloader. You can open a short online window later from the server.</p>
       <fieldset data-setting="network">
         <legend>Network</legend>
         <label class="check"><input type="radio" name="network" value="airgap" checked> Air-gapped. Finance and schools start here. Catalog refresh and model downloads stay off.</label>
-        <label class="check"><input type="radio" name="network" value="online"> Online, allowlist only. Small business starts here. Nothing is allowed that is not on the list.</label>
+        <label class="check"><input type="radio" name="network" value="online"> Online. Small business starts here. Only the update list is allowed.</label>
       </fieldset>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
@@ -578,7 +593,7 @@
     </section>
   </main>
   <script>
-    const steps = ["welcome", "hardware", "preset", "memory", "storage", "org", "branding", "auth", "groups", "m365", "addons", "security", "review"];
+    const steps = ["welcome", "hardware", "users", "vision", "model", "preset", "network", "memory", "storage", "org", "branding", "auth", "groups", "m365", "addons", "security", "review"];
     const labels = ["Welcome", "Hardware", "Preset", "Memory", "Storage", "Organization", "Branding", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Security", "Review"];
     const brandFiles = { logo_light: "", logo_dark: "", favicon: "" };
     const BRAND_ATTEST = "I attest that end users with direct access will not exceed 50 in any rolling 30 days.";
@@ -1402,7 +1417,7 @@
         if (state.answers.org_name) $("org-name").value = state.answers.org_name;
         if (state.answers.admin_email) $("admin-email").value = state.answers.admin_email;
         if (state.answers.groups) $("groups").value = state.answers.groups.join("\n");
-        ["step-hardware", "step-preset", "step-memory", "step-storage", "step-org", "step-branding", "step-auth", "step-groups", "step-m365", "step-addons", "step-security"].forEach(paneize);
+        ["step-hardware", "step-users", "step-vision", "step-model", "step-preset", "step-network", "step-memory", "step-storage", "step-org", "step-branding", "step-auth", "step-groups", "step-m365", "step-addons", "step-security"].forEach(paneize);
         index = 0;
         go(0);
         paintSteps();
