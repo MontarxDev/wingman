@@ -585,10 +585,32 @@ def verified_model_path(model_id: str) -> str:
     return f"{HF_MOUNT}/{model_id.replace('/', '--')}"
 
 
+def reranker_model_path(model_id: str) -> str:
+    """In-container path of an installed reranker. A pin mismatch still counts as installed."""
+    verified = verified_model_path(model_id)
+    if verified:
+        return verified
+    item = find_candidate(model_id)
+    if item is None or item.ollama_tag:
+        return ""
+    folder = installed_model_dir(model_id)
+    try:
+        present = folder.is_dir() and any(folder.iterdir())
+    except OSError:
+        present = False
+    if not present:
+        return ""
+    return f"{HF_MOUNT}/{model_id.replace('/', '--')}"
+
+
 def publish_local_model_settings(env: dict) -> dict:
     """Point Open WebUI at installed folders. An empty path means that model is not installed."""
-    reranker = str(env.get("WINGMAN_RERANKER") or env.get("WINGMAN_ROLE_RERANK") or "")
-    env["RAG_RERANKING_MODEL"] = verified_model_path(reranker) if reranker else ""
+    reranker = str(env.get("WINGMAN_ROLE_RERANK") or env.get("WINGMAN_RERANKER") or "").strip()
+    env["RAG_RERANKING_MODEL"] = reranker_model_path(reranker) if reranker else ""
+    if env["RAG_RERANKING_MODEL"]:
+        env["ENABLE_RAG_HYBRID_SEARCH"] = "true"
+    else:
+        env.setdefault("ENABLE_RAG_HYBRID_SEARCH", "false")
     env["RAG_RERANKING_MODEL_AUTO_UPDATE"] = "false"
     env["TRANSFORMERS_OFFLINE"] = "1"
     env["HF_HUB_OFFLINE"] = "1"
@@ -2963,9 +2985,17 @@ def grade(kind: str, payload: dict) -> tuple[bool, str]:
             return True, "markdown heading present"
         return False, "the report did not start with a markdown heading"
     if kind == "rag":
-        if CANARY in text and "Source:" in text:
+        has_code = CANARY in text
+        has_cite = "Source:" in text
+        if has_code and has_cite:
             return True, "cited the office code"
-        return False, "the reply missed the office code or the citation"
+        shown = text.strip() or "(empty reply)"
+        return False, (
+            "the reply missed the office code or the citation. "
+            f"office code={'present' if has_code else 'missing'}. "
+            f"citation={'present' if has_cite else 'missing'}. "
+            f"reply: {shown}"
+        )
     raise ValueError(f"unknown probe {kind}")
 
 

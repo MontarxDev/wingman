@@ -982,6 +982,7 @@ def cmd_models_set(args) -> None:
         for key in (
             "RAG_RERANKING_MODEL",
             "RAG_RERANKING_MODEL_AUTO_UPDATE",
+            "ENABLE_RAG_HYBRID_SEARCH",
             "TRANSFORMERS_OFFLINE",
             "HF_HUB_OFFLINE",
             "WHISPER_MODEL",

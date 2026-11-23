@@ -104,6 +104,55 @@ class ServingEnvTests(unittest.TestCase):
         self.assertEqual(ready["WHISPER_MODEL"], paths(FASTER_WHISPER))
         self.assertEqual(ready["WHISPER_MODEL_DIR"], paths(FASTER_WHISPER))
 
+    def test_an_installed_reranker_role_enables_the_local_path_and_hybrid_search(self) -> None:
+        from lib.env_scope import scoped_env
+        from lib.models import GRANITE_RERANKER, publish_local_model_settings
+        from lib.setup import normalize
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        folder = root / "ibm-granite--granite-embedding-reranker-english-r2"
+        folder.mkdir()
+        (folder / "config.json").write_text("{}\n")
+        old = {
+            "WINGMAN_ROLE_RERANK": GRANITE_RERANKER,
+            "WINGMAN_RERANKER": "",
+            "RAG_RERANKING_MODEL": "",
+            "ENABLE_RAG_HYBRID_SEARCH": "false",
+        }
+        with patch("lib.models.HF_DIR", lambda: root):
+            publish_local_model_settings(old)
+        path = "/var/lib/wingman/hf/ibm-granite--granite-embedding-reranker-english-r2"
+        self.assertEqual(old["RAG_RERANKING_MODEL"], path)
+        self.assertEqual(old["ENABLE_RAG_HYBRID_SEARCH"], "true")
+        served = scoped_env(old, "open-webui")
+        self.assertEqual(served["RAG_RERANKING_MODEL"], path)
+        self.assertEqual(served["ENABLE_RAG_HYBRID_SEARCH"], "true")
+
+        answers = normalize(
+            {
+                "org_name": "Library",
+                "admin_email": "admin@example.edu",
+                "auth": "later",
+                "groups": ["staff"],
+                "reranker": "",
+                "hybrid_search": False,
+                "role_map": {"main": "qwen2.5:0.5b", "rerank": GRANITE_RERANKER},
+            }
+        )
+        with patch("lib.models.HF_DIR", lambda: root):
+            rendered = build_env(answers, load_versions(ROOT / "VERSIONS"), {})
+        self.assertEqual(rendered["RAG_RERANKING_MODEL"], path)
+        self.assertEqual(rendered["ENABLE_RAG_HYBRID_SEARCH"], "true")
+
+    def test_a_failed_rag_check_logs_the_reply_and_the_citation(self) -> None:
+        from lib.models import grade
+
+        ok, detail = grade("rag", {"message": {"content": "I do not know the office code."}})
+        self.assertFalse(ok)
+        self.assertIn("I do not know the office code.", detail)
+        self.assertIn("citation", detail.casefold())
+
 
 class SnapshotNameTests(unittest.TestCase):
     def _item(self, name: str):
