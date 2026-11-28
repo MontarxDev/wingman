@@ -80,6 +80,22 @@ except Exception as exc:
 PY
 fi
 
+# $2 is the previously configured version. A first install has no chat
+# account yet. An upgrade places the install admin in the default group.
+if [[ -n "${2:-}" && -f /etc/wingman/env ]]; then
+  PYTHONPATH=/opt/wingman python3 - <<'PY' || echo "Wingman could not place the install admin in the default chat group. The upgrade will continue."
+try:
+    from pathlib import Path
+    from lib.webui import place_install_admin_when_ready
+    place_install_admin_when_ready(Path("/etc/wingman"))
+except Exception as exc:
+    print("Wingman could not place the install admin in the default chat group.")
+    print(exc)
+    print("The upgrade will continue.")
+    raise SystemExit(0)
+PY
+fi
+
 if [[ -f /etc/wingman/env || -f /etc/localdesk/env ]]; then
   echo "Wingman is already configured. The setup wizard was not started."
   echo "Change it later with: sudo wingman settings"
