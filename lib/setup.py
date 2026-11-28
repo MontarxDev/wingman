@@ -1924,8 +1924,12 @@ def _preseed_reranker(env: dict, log) -> None:
     if item is None or item.ollama_tag:
         return
     cache = HF_DIR()
-    log(f"Pre-seeding the reranker into {cache} so search works while the network is closed.")
+    dest = cache / model.replace("/", "--")
     reason = download_refusal(STATE)
+    if reason and not any(dest.glob("*")):
+        log("The reranker is not installed. Search stays on the embedding model while the network is closed.")
+        return
+    log(f"Pre-seeding the reranker into {cache} so search works while the network is closed.")
 
     def fetch(candidate, folder, revision):
         if reason and not any(Path(folder).glob("*")):

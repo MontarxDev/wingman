@@ -105,8 +105,15 @@ write_recovery
 if [[ -z "${root}" ]]; then
   for unit in "${units[@]}"; do
     if command -v systemctl >/dev/null 2>&1; then
-      systemctl stop "${unit}" || true
-      systemctl disable "${unit}" || true
+      if [[ "${unit}" == "localdesk-setup.service" ]]; then
+        if [[ -f /lib/systemd/system/${unit} || -f /usr/lib/systemd/system/${unit} || -f /etc/systemd/system/${unit} ]]; then
+          systemctl stop "${unit}" >/dev/null 2>&1 || true
+          systemctl disable "${unit}" >/dev/null 2>&1 || true
+        fi
+      else
+        systemctl stop "${unit}" || true
+        systemctl disable "${unit}" || true
+      fi
     fi
   done
 fi

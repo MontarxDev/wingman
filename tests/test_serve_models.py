@@ -145,6 +145,30 @@ class ServingEnvTests(unittest.TestCase):
         self.assertEqual(rendered["RAG_RERANKING_MODEL"], path)
         self.assertEqual(rendered["ENABLE_RAG_HYBRID_SEARCH"], "true")
 
+    def test_an_airgapped_preseed_skips_a_missing_reranker(self) -> None:
+        from lib.models import publish_local_model_settings
+        from lib.setup import _preseed_reranker
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        notes = []
+        env = {"WINGMAN_ROLE_RERANK": GRANITE_RERANKER, "WINGMAN_RERANKER": ""}
+        with patch("lib.models.HF_DIR", lambda: root), patch(
+            "lib.network.download_refusal",
+            return_value="Model downloads are blocked while air-gapped.",
+        ), patch("lib.models.download_hf_snapshot", side_effect=AssertionError("downloaded")):
+            _preseed_reranker(env, notes.append)
+        self.assertEqual(
+            notes,
+            ["The reranker is not installed. Search stays on the embedding model while the network is closed."],
+        )
+        self.assertEqual(list(root.iterdir()), [])
+        settings = {"WINGMAN_ROLE_RERANK": GRANITE_RERANKER, "WINGMAN_RERANKER": ""}
+        with patch("lib.models.HF_DIR", lambda: root):
+            publish_local_model_settings(settings)
+        self.assertEqual(settings["RAG_RERANKING_MODEL"], "")
+        self.assertEqual(settings["ENABLE_RAG_HYBRID_SEARCH"], "false")
+
     def test_a_failed_rag_check_logs_the_reply_and_the_citation(self) -> None:
         from lib.models import grade
 
