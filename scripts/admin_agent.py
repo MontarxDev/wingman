@@ -11,16 +11,19 @@ from lib.admin.agent import AdminAgent
 
 
 def _finish_pending_admin_group() -> None:
-    pending = Path("/etc/wingman/pending-admin-group")
-    if not pending.is_file():
-        return
-    from lib.webui import place_install_admin_when_ready
+    try:
+        pending = Path("/etc/wingman/pending-admin-group")
+        if not pending.is_file():
+            return
+        from lib.webui import place_install_admin_when_ready
 
-    place_install_admin_when_ready(Path("/etc/wingman"))
+        place_install_admin_when_ready(Path("/etc/wingman"))
+    except Exception as exc:
+        print(f"The install admin was not placed in the default chat group. {exc}", flush=True)
 
 
 def main() -> None:
-    _finish_pending_admin_group()
+    threading.Thread(target=_finish_pending_admin_group, daemon=True).start()
     agent = AdminAgent(Path("/etc/wingman"), Path("/srv/wingman"), Path("/opt/wingman"), execute=True)
     stop = threading.Event()
 

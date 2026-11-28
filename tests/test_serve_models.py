@@ -120,7 +120,7 @@ class ServingEnvTests(unittest.TestCase):
             "RAG_RERANKING_MODEL": "",
             "ENABLE_RAG_HYBRID_SEARCH": "false",
         }
-        with patch("lib.models.HF_DIR", lambda: root):
+        with patch("lib.models.HF_DIR", lambda: root), patch("lib.models.verify_vllm_directory"):
             publish_local_model_settings(old)
         path = "/var/lib/wingman/hf/ibm-granite--granite-embedding-reranker-english-r2"
         self.assertEqual(old["RAG_RERANKING_MODEL"], path)
@@ -140,7 +140,7 @@ class ServingEnvTests(unittest.TestCase):
                 "role_map": {"main": "qwen2.5:0.5b", "rerank": GRANITE_RERANKER},
             }
         )
-        with patch("lib.models.HF_DIR", lambda: root):
+        with patch("lib.models.HF_DIR", lambda: root), patch("lib.models.verify_vllm_directory"):
             rendered = build_env(answers, load_versions(ROOT / "VERSIONS"), {})
         self.assertEqual(rendered["RAG_RERANKING_MODEL"], path)
         self.assertEqual(rendered["ENABLE_RAG_HYBRID_SEARCH"], "true")
@@ -168,6 +168,36 @@ class ServingEnvTests(unittest.TestCase):
             publish_local_model_settings(settings)
         self.assertEqual(settings["RAG_RERANKING_MODEL"], "")
         self.assertEqual(settings["ENABLE_RAG_HYBRID_SEARCH"], "false")
+
+    def test_a_failed_file_check_is_not_published_and_hybrid_is_turned_off(self) -> None:
+        from lib.models import publish_local_model_settings
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        folder = root / "ibm-granite--granite-embedding-reranker-english-r2"
+        folder.mkdir()
+        (folder / "config.json").write_text("{}\n")
+        failed = {
+            "WINGMAN_ROLE_RERANK": GRANITE_RERANKER,
+            "WINGMAN_RERANKER": "",
+            "ENABLE_RAG_HYBRID_SEARCH": "true",
+        }
+        buf = io.StringIO()
+        with patch("lib.models.HF_DIR", lambda: root), redirect_stdout(buf):
+            publish_local_model_settings(failed)
+        self.assertEqual(failed["RAG_RERANKING_MODEL"], "")
+        self.assertEqual(failed["ENABLE_RAG_HYBRID_SEARCH"], "false")
+        self.assertIn("The reranker failed its file check and is not in use.", buf.getvalue())
+
+        empty = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(empty, True))
+        absent = {"WINGMAN_RERANKER": GRANITE_RERANKER, "ENABLE_RAG_HYBRID_SEARCH": "true"}
+        quiet = io.StringIO()
+        with patch("lib.models.HF_DIR", lambda: empty), redirect_stdout(quiet):
+            publish_local_model_settings(absent)
+        self.assertEqual(absent["RAG_RERANKING_MODEL"], "")
+        self.assertEqual(absent["ENABLE_RAG_HYBRID_SEARCH"], "false")
+        self.assertEqual(quiet.getvalue(), "")
 
     def test_a_failed_rag_check_logs_the_reply_and_the_citation(self) -> None:
         from lib.models import grade
@@ -453,6 +483,8 @@ class ModelsTestCommandTests(unittest.TestCase):
         self.assertIn("Where is the library?", text)
         self.assertIn("The library is on the second floor. 1.5", text)
         self.assertIn("The cafeteria serves lunch at noon. 0.2", text)
+        self.assertIn("A higher score means a better match.", text)
+        self.assertIn("PASS", text)
 
     def test_rerank_without_a_model_and_speech_with_a_wav(self) -> None:
         import lib.cli as cli
@@ -465,8 +497,7 @@ class ModelsTestCommandTests(unittest.TestCase):
         try:
             buf = io.StringIO()
             with patch("lib.models.verified_model_path", return_value=""), redirect_stdout(buf):
-                with self.assertRaises(SystemExit):
-                    cli.cmd_models_test(type("A", (), {"role": "rerank", "wav": ""})())
+                cli.cmd_models_test(type("A", (), {"role": "rerank", "wav": ""})())
             self.assertIn("No reranker is installed", buf.getvalue())
 
             missing = io.StringIO()
@@ -479,7 +510,7 @@ class ModelsTestCommandTests(unittest.TestCase):
 
             with self.assertRaises(SystemExit) as caught:
                 cli.cmd_models_test(type("A", (), {"role": "speech", "wav": ""})())
-            self.assertIn("Pass a recording with --wav", str(caught.exception))
+            self.assertIn("Pass a recording with --file", str(caught.exception))
         finally:
             cli.setup.STATE = original_state
             cli.os.geteuid = original_euid
@@ -566,7 +597,7 @@ class MeetingRequestTests(unittest.TestCase):
             transcribe_recording(b"RIFFfake", "note.wav", token="ada-token")
         self.assertEqual(captured["gate"], "gate-secret")
         self.assertGreaterEqual(captured["timeout"], TRANSCRIBE_SECONDS)
-        self.assertGreaterEqual(TRANSCRIBE_SECONDS, 180)
+        self.assertGreater(TRANSCRIBE_SECONDS, 180)
 
     def test_mp4_is_sent_as_audio_and_webm_stays_video(self) -> None:
         from lib.speech import _audio_body, _audio_type

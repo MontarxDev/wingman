@@ -404,7 +404,7 @@ class InstallPlanTests(unittest.TestCase):
         self.assertEqual(env["OPENAI_API_BASE_URLS"], "http://vllm:8000/v1")
         self.assertEqual(env["RAG_EMBEDDING_ENGINE"], "ollama")
         self.assertEqual(env["RAG_EMBEDDING_MODEL"], "nomic-embed-text:v1.5")
-        self.assertEqual(env["ENABLE_RAG_HYBRID_SEARCH"], "true")
+        self.assertEqual(env["ENABLE_RAG_HYBRID_SEARCH"], "false")
         self.assertEqual(env["VLLM_QUANTIZATION"], "awq")
         self.assertEqual(env["VLLM_MAX_MODEL_LEN"], "32768")
         self.assertIn("vllm", setup.profiles_for(env))

@@ -408,6 +408,89 @@ class GuardForwardTests(unittest.TestCase):
             else:
                 os.environ["WINGMAN_GUARD_KNOWLEDGE_TIMEOUT"] = previous_long
 
+    def test_transcription_slots_return_503_when_full_and_then_release(self):
+        import compose.webui_guard as guard
+        from compose.webui_guard import serve
+
+        previous = os.environ.pop("WINGMAN_GUARD_TRANSCRIBE_SLOTS", None)
+        try:
+            self.assertEqual(guard._transcribe_limit(), 2)
+        finally:
+            if previous is not None:
+                os.environ["WINGMAN_GUARD_TRANSCRIBE_SLOTS"] = previous
+        original = guard._TRANSCRIBE_SLOTS
+        guard._TRANSCRIBE_SLOTS = threading.BoundedSemaphore(1)
+        seen = []
+        stop = threading.Event()
+        ready = threading.Event()
+        port_box: list[int] = []
+
+        def upstream() -> None:
+            server = socket.socket()
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(4)
+            port_box.append(server.getsockname()[1])
+            ready.set()
+            while not stop.is_set():
+                server.settimeout(0.2)
+                try:
+                    client, _addr = server.accept()
+                except socket.timeout:
+                    continue
+                data = b""
+                client.settimeout(1)
+                try:
+                    while b"\r\n\r\n" not in data:
+                        chunk = client.recv(4096)
+                        if not chunk:
+                            break
+                        data += chunk
+                except OSError:
+                    pass
+                seen.append(data)
+                client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                client.close()
+            server.close()
+
+        thread = threading.Thread(target=upstream, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        guard_port = probe.getsockname()[1]
+        probe.close()
+        guard_thread = threading.Thread(
+            target=serve,
+            args=(f"127.0.0.1:{guard_port}", f"http://127.0.0.1:{port_box[0]}", SECRET),
+            daemon=True,
+        )
+        guard_thread.start()
+        self._wait(guard_port)
+        posted = (
+            b"POST /api/v1/audio/transcriptions HTTP/1.1\r\nHost: localhost\r\n"
+            b"X-Wingman-Gate: " + SECRET.encode() + b"\r\n\r\n"
+        )
+        other = (
+            b"GET /api/v1/groups/ HTTP/1.1\r\nHost: localhost\r\nX-Wingman-Gate: " + SECRET.encode() + b"\r\n\r\n"
+        )
+        try:
+            self.assertTrue(guard._TRANSCRIBE_SLOTS.acquire(blocking=False))
+            busy = self._send(guard_port, posted)
+            self.assertIn(b"503", busy)
+            self.assertIn(b"Transcription is busy", busy)
+            forwarded = self._send(guard_port, other)
+            self.assertIn(b"200", forwarded)
+            guard._TRANSCRIBE_SLOTS.release()
+            first = self._send(guard_port, posted)
+            second = self._send(guard_port, posted)
+            self.assertIn(b"200", first)
+            self.assertIn(b"200", second)
+            self.assertGreaterEqual(len(seen), 3)
+        finally:
+            stop.set()
+            guard._TRANSCRIBE_SLOTS = original
+
     def _wait(self, port: int) -> None:
         for _ in range(50):
             try:

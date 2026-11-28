@@ -16,8 +16,8 @@ from urllib.request import Request, urlopen
 
 NO_SPEECH_STATUS = "No speech model is installed. The recording was saved. There is no transcript."
 TRANSCRIBE_FAILED = "The recording was saved. Transcription did not finish."
-# Same budget as the speech self-test. The guard waits this long for headers.
-TRANSCRIBE_SECONDS = 180
+# The guard waits 180s for transcription headers. Stay above that so its 504 returns first.
+TRANSCRIBE_SECONDS = 190
 
 
 class SpeechMissing(RuntimeError):

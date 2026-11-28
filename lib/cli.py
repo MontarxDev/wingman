@@ -935,7 +935,7 @@ def cmd_models_set(args) -> None:
 
         chosen = find_candidate(args.model)
         if chosen is None or chosen.id != FASTER_WHISPER:
-            raise SystemExit(f"The speech role uses {FASTER_WHISPER}.")
+            raise SystemExit(f"Only {FASTER_WHISPER} can be the speech model.")
     env_path = setup.STATE / "env"
     if not env_path.exists():
         raise SystemExit("Wingman is not installed yet.")
@@ -1240,6 +1240,26 @@ def _open_webui_exec(
     return subprocess.run(argv, input=stdin, capture_output=True, cwd=setup.ROOT / "compose", timeout=timeout)
 
 
+def _check_log(name: str, detail: str) -> str:
+    path = Path("/var/log/wingman") / f"{name}-check.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((detail or "The container did not finish the check.").rstrip() + "\n")
+    except OSError:
+        return ""
+    return str(path)
+
+
+def _check_failed(name: str, completed: subprocess.CompletedProcess) -> None:
+    detail = (completed.stderr or completed.stdout or b"").decode(errors="replace").strip()
+    path = _check_log(name, detail)
+    if path:
+        print(f"The {name} check did not finish. Read {path}.")
+    else:
+        print(f"The {name} check did not finish. Read the open-webui container log.")
+    raise SystemExit(1)
+
+
 def _test_rerank(env: dict) -> None:
     from lib.models import verified_model_path
 
@@ -1247,13 +1267,10 @@ def _test_rerank(env: dict) -> None:
     folder = verified_model_path(model_id)
     if not folder:
         print("No reranker is installed. Search is still using the embedding model.")
-        raise SystemExit(1)
+        return
     completed = _open_webui_exec(RERANK_SCRIPT, extra_env={"RAG_RERANKING_MODEL": folder})
     if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or b"").decode(errors="replace").strip().splitlines()
-        tail = detail[-1] if detail else "the container did not finish the check"
-        print(f"The rerank check did not finish. {tail}")
-        raise SystemExit(1)
+        _check_failed("rerank", completed)
     scores = []
     for line in completed.stdout.decode(errors="replace").splitlines():
         if line.startswith("SCORE "):
@@ -1264,13 +1281,15 @@ def _test_rerank(env: dict) -> None:
     print(f'Rerank scores for "{RERANK_QUERY}":')
     for doc, score in zip(RERANK_DOCS, scores):
         print(f"{doc} {score}")
+    print("A higher score means a better match.")
+    print("PASS")
 
 
 def _test_speech(env: dict, wav: str) -> None:
     from lib.speech import NO_SPEECH_STATUS
 
     if not wav:
-        raise SystemExit("Pass a recording with --wav.")
+        raise SystemExit("Pass a recording with --file.")
     path = Path(wav)
     if not path.is_file():
         raise SystemExit(f"{path} is not a recording.")
@@ -1286,13 +1305,10 @@ def _test_speech(env: dict, wav: str) -> None:
             timeout=SPEECH_TEST_SECONDS,
         )
     except subprocess.TimeoutExpired:
-        print("The speech check timed out.")
+        print("The speech check timed out. Try a shorter recording, then run the check again.")
         raise SystemExit(1)
     if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or b"").decode(errors="replace").strip().splitlines()
-        tail = detail[-1] if detail else "the container did not finish"
-        print(f"The speech check did not finish. {tail}")
-        raise SystemExit(1)
+        _check_failed("speech", completed)
     print(f"Transcript: {(completed.stdout or b'').decode(errors='replace').strip()}")
 
 
@@ -1731,7 +1747,7 @@ def build_parser() -> argparse.ArgumentParser:
     role_set.set_defaults(func=cmd_models_set)
     test_model = models_sub.add_parser("test")
     test_model.add_argument("role", nargs="?")
-    test_model.add_argument("--wav", default="")
+    test_model.add_argument("--file", "--wav", dest="wav", default="")
     test_model.set_defaults(func=cmd_models_test)
     sessions_cmd = sub.add_parser("sessions")
     sessions_sub = sessions_cmd.add_subparsers(dest="sessions_command", required=True)

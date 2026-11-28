@@ -113,7 +113,7 @@ class EmbedWarmTests(unittest.TestCase):
                 os.environ["WINGMAN_GUARD_UPSTREAM_TIMEOUT"] = previous
         self.assertEqual(posted, 180)
         self.assertEqual(posted, SPEECH_TEST_SECONDS)
-        self.assertGreaterEqual(TRANSCRIBE_SECONDS, posted)
+        self.assertGreater(TRANSCRIBE_SECONDS, posted)
         self.assertEqual(fetched, 45)
         self.assertEqual(other, 45)
 

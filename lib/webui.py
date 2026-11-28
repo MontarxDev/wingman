@@ -380,7 +380,7 @@ def _member_ids(payload) -> set[str]:
     return found
 
 
-def place_install_admin(env: dict, *, base: str = "http://127.0.0.1") -> str:
+def place_install_admin(env: dict, *, base: str = "http://127.0.0.1", timeout: int = 120) -> str:
     """Add the install admin to the default chat group. Empty when no group is configured."""
     from lib.access import default_chat_group
 
@@ -388,6 +388,14 @@ def place_install_admin(env: dict, *, base: str = "http://127.0.0.1") -> str:
     if not email or not default_chat_group(env or {}):
         return ""
     client = WebUI(base, email, str((env or {}).get("WEBUI_ADMIN_PASSWORD") or ""))
+    request = getattr(client, "request", None)
+    if request is not None:
+
+        def limited(method, path, payload=None, **kwargs):
+            kwargs.setdefault("timeout", timeout)
+            return request(method, path, payload, **kwargs)
+
+        client.request = limited
     client.signin()
     return join_default_chat_group(client, env, email)
 
@@ -417,13 +425,13 @@ def place_install_admin_when_ready(
     tries = max(1, attempts)
     for attempt in range(tries):
         try:
-            group = place_install_admin(env, base=base)
+            group = place_install_admin(env, base=base, timeout=15)
         except WebUIError as exc:
             if exc.status not in {0, 502, 503, 504}:
                 print(f"The install admin was not placed in the default chat group. {exc}")
                 return ""
             last = str(exc)
-        except (OSError, TimeoutError) as exc:
+        except (OSError, TimeoutError, ValueError) as exc:
             last = str(exc)
         else:
             if pending.exists():

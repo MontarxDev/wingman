@@ -289,7 +289,11 @@ def main() -> None:
             {"name": name, "description": f"Directory group {name}"},
         )
         by_name[name] = created["id"]
-    placed = join_default_chat_group(client, env, env.get("WEBUI_ADMIN_EMAIL", ""))
+    try:
+        placed = join_default_chat_group(client, env, env.get("WEBUI_ADMIN_EMAIL", ""))
+    except WebUIError as exc:
+        print(f"The install admin was not placed in the default chat group. {exc}")
+        placed = ""
     if placed:
         print(f"Placed {env.get('WEBUI_ADMIN_EMAIL', '')} in {placed}, which can use the default chat model.")
     grants = grants_for_groups([by_name[name] for name in wanted])

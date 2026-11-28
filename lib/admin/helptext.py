@@ -1200,18 +1200,32 @@ ADMIN_HELP: tuple[Help, ...] = (
 )
 
 
+def _speech_model_installed() -> bool:
+    try:
+        from lib.models import FASTER_WHISPER, verified_model_path
+
+        return bool(verified_model_path(FASTER_WHISPER))
+    except OSError:
+        return False
+
+
 def help_catalog() -> list[dict]:
-    rows = [
-        {
-            "id": item.id,
-            "title": item.title,
-            "what": item.what,
-            "pros": list(item.pros),
-            "cons": list(item.cons),
-            "recommended": item.recommended,
-        }
-        for item in ADMIN_HELP
-    ]
+    speech_ready = _speech_model_installed()
+    rows = []
+    for item in ADMIN_HELP:
+        cons = list(item.cons)
+        if item.id == "copilot-meetings" and not speech_ready:
+            cons = [line for line in cons if "speech model installed" not in line]
+        rows.append(
+            {
+                "id": item.id,
+                "title": item.title,
+                "what": item.what,
+                "pros": list(item.pros),
+                "cons": cons,
+                "recommended": item.recommended,
+            }
+        )
     for key in ("engine", "retention", "alerts", "content-log", "sessions"):
         for option in OPTIONS[key]:
             rows.append(

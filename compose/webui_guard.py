@@ -82,6 +82,29 @@ def _upstream_wait(path: str = "", method: str = "") -> float:
     return _bounded(os.environ.get("WINGMAN_GUARD_UPSTREAM_TIMEOUT"), 45.0)
 
 
+def _transcribe_limit() -> int:
+    raw = os.environ.get("WINGMAN_GUARD_TRANSCRIBE_SLOTS", "")
+    try:
+        value = int(str(raw).strip() or "2")
+    except ValueError:
+        return 2
+    if value <= 0:
+        return 2
+    return value
+
+
+_TRANSCRIBE_SLOTS = threading.BoundedSemaphore(_transcribe_limit())
+_BUSY_BODY = b'{"detail":"Transcription is busy. Try again in a moment."}'
+BUSY = (
+    b"HTTP/1.1 503 Service Unavailable\r\n"
+    b"Content-Type: application/json\r\n"
+    b"Content-Length: " + str(len(_BUSY_BODY)).encode() + b"\r\n"
+    b"Connection: close\r\n"
+    b"\r\n"
+    + _BUSY_BODY
+)
+
+
 def _content_length(head: bytes) -> int:
     for line in head.split(b"\r\n")[1:]:
         if line.lower().startswith(b"content-length:"):
@@ -221,6 +244,7 @@ def _guard_note(method: str, path: str, elapsed: float, outcome: str) -> None:
 
 def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port: int, secret: str) -> None:
     client.settimeout(15)
+    slot = False
     try:
         raw = b""
         while b"\r\n\r\n" not in raw and len(raw) < 65536:
@@ -244,6 +268,15 @@ def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port:
         request_line = head.split("\r\n", 1)[0].split(" ")
         method = request_line[0] if request_line else ""
         path = _path(head)
+        target = path.split("?", 1)[0].rstrip("/")
+        if method.upper() == "POST" and target == "/api/v1/audio/transcriptions":
+            if not _TRANSCRIBE_SLOTS.acquire(blocking=False):
+                try:
+                    client.sendall(BUSY)
+                except OSError:
+                    pass
+                return
+            slot = True
         wait = _upstream_wait(path, method)
         started = time.monotonic()
         try:
@@ -293,6 +326,8 @@ def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port:
     except OSError:
         return
     finally:
+        if slot:
+            _TRANSCRIBE_SLOTS.release()
         try:
             client.close()
         except OSError:

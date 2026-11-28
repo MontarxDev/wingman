@@ -586,31 +586,29 @@ def verified_model_path(model_id: str) -> str:
 
 
 def reranker_model_path(model_id: str) -> str:
-    """In-container path of an installed reranker. A pin mismatch still counts as installed."""
-    verified = verified_model_path(model_id)
-    if verified:
-        return verified
-    item = find_candidate(model_id)
-    if item is None or item.ollama_tag:
-        return ""
+    """In-container path of a reranker whose file check passed, or empty."""
+    return verified_model_path(model_id)
+
+
+def _reranker_files_present(model_id: str) -> bool:
     folder = installed_model_dir(model_id)
     try:
-        present = folder.is_dir() and any(folder.iterdir())
+        return folder.is_dir() and any(folder.iterdir())
     except OSError:
-        present = False
-    if not present:
-        return ""
-    return f"{HF_MOUNT}/{model_id.replace('/', '--')}"
+        return False
 
 
 def publish_local_model_settings(env: dict) -> dict:
     """Point Open WebUI at installed folders. An empty path means that model is not installed."""
     reranker = str(env.get("WINGMAN_ROLE_RERANK") or env.get("WINGMAN_RERANKER") or "").strip()
-    env["RAG_RERANKING_MODEL"] = reranker_model_path(reranker) if reranker else ""
-    if env["RAG_RERANKING_MODEL"]:
+    path = verified_model_path(reranker) if reranker else ""
+    if reranker and not path and _reranker_files_present(reranker):
+        print("The reranker failed its file check and is not in use.")
+    env["RAG_RERANKING_MODEL"] = path
+    if path:
         env["ENABLE_RAG_HYBRID_SEARCH"] = "true"
     else:
-        env.setdefault("ENABLE_RAG_HYBRID_SEARCH", "false")
+        env["ENABLE_RAG_HYBRID_SEARCH"] = "false"
     env["RAG_RERANKING_MODEL_AUTO_UPDATE"] = "false"
     env["TRANSFORMERS_OFFLINE"] = "1"
     env["HF_HUB_OFFLINE"] = "1"
