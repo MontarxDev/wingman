@@ -93,6 +93,30 @@ class EmbedWarmTests(unittest.TestCase):
         self.assertEqual(other_guard, 45)
         self.assertEqual(other_gate, 60)
 
+    def test_transcription_waits_180s_and_other_calls_keep_45s(self) -> None:
+        import os
+
+        from compose.webui_guard import _upstream_wait
+        from lib.cli import SPEECH_TEST_SECONDS
+        from lib.speech import TRANSCRIBE_SECONDS
+
+        previous = os.environ.get("WINGMAN_GUARD_UPSTREAM_TIMEOUT")
+        os.environ["WINGMAN_GUARD_UPSTREAM_TIMEOUT"] = "45"
+        try:
+            posted = _upstream_wait("/api/v1/audio/transcriptions", "POST")
+            fetched = _upstream_wait("/api/v1/audio/transcriptions", "GET")
+            other = _upstream_wait("/api/v1/groups/", "POST")
+        finally:
+            if previous is None:
+                os.environ.pop("WINGMAN_GUARD_UPSTREAM_TIMEOUT", None)
+            else:
+                os.environ["WINGMAN_GUARD_UPSTREAM_TIMEOUT"] = previous
+        self.assertEqual(posted, 180)
+        self.assertEqual(posted, SPEECH_TEST_SECONDS)
+        self.assertGreaterEqual(TRANSCRIBE_SECONDS, posted)
+        self.assertEqual(fetched, 45)
+        self.assertEqual(other, 45)
+
 
 if __name__ == "__main__":
     unittest.main()

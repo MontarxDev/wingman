@@ -532,6 +532,42 @@ class MeetingRequestTests(unittest.TestCase):
         self.assertEqual(len(boundary), 32)
         self.assertNotEqual(boundary, "wingman-audio")
 
+    def test_transcription_sends_the_gate_secret(self) -> None:
+        from lib.speech import TRANSCRIBE_SECONDS, transcribe_recording
+
+        captured = {}
+
+        class Reply:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return b'{"text": "noted"}'
+
+        def opened(request, timeout=None):
+            captured["gate"] = request.get_header("X-wingman-gate")
+            captured["timeout"] = timeout
+            return Reply()
+
+        secret = Path(tempfile.mkdtemp()) / "webui-gate"
+        self.addCleanup(lambda: __import__("shutil").rmtree(secret.parent, True))
+        secret.write_text("gate-secret\n")
+        with patch.dict(
+            os.environ,
+            {
+                "WHISPER_MODEL": "/var/lib/wingman/hf/Systran--faster-whisper-base",
+                "WINGMAN_UPSTREAM": "http://webui-guard:8080",
+                "WINGMAN_GATE_SECRET_FILE": str(secret),
+            },
+        ), patch("lib.speech.urlopen", opened):
+            transcribe_recording(b"RIFFfake", "note.wav", token="ada-token")
+        self.assertEqual(captured["gate"], "gate-secret")
+        self.assertGreaterEqual(captured["timeout"], TRANSCRIBE_SECONDS)
+        self.assertGreaterEqual(TRANSCRIBE_SECONDS, 180)
+
     def test_mp4_is_sent_as_audio_and_webm_stays_video(self) -> None:
         from lib.speech import _audio_body, _audio_type
 

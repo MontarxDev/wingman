@@ -64,18 +64,21 @@ def _bounded(raw: str | None, default: float) -> float:
     return value
 
 
-def _upstream_wait(path: str = "") -> float:
+def _upstream_wait(path: str = "", method: str = "") -> float:
     """How long Open WebUI may sit before this guard answers 504.
 
     A knowledge create waits on the embedding call before it sends headers.
     That one route gets its own budget. It stays under chat-gate's budget for
-    the same route, and under ingest's 120 second client. Every other call
-    keeps the short budget.
+    the same route, and under ingest's 120 second client. A transcription
+    waits for the first faster-whisper load, the same 180s as the speech
+    self-test. Every other call keeps the short budget.
     """
     target = path.split("?", 1)[0].rstrip("/")
     if target == "/api/v1/knowledge/create":
         # 100s here, 110s at chat-gate, 120s at ingest.
         return min(_bounded(os.environ.get("WINGMAN_GUARD_KNOWLEDGE_TIMEOUT"), 100.0), 100.0)
+    if method.upper() == "POST" and target == "/api/v1/audio/transcriptions":
+        return 180.0
     return _bounded(os.environ.get("WINGMAN_GUARD_UPSTREAM_TIMEOUT"), 45.0)
 
 
@@ -241,7 +244,7 @@ def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port:
         request_line = head.split("\r\n", 1)[0].split(" ")
         method = request_line[0] if request_line else ""
         path = _path(head)
-        wait = _upstream_wait(path)
+        wait = _upstream_wait(path, method)
         started = time.monotonic()
         try:
             upstream = socket.create_connection((upstream_host, upstream_port), timeout=wait)

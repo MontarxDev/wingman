@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen
 
 NO_SPEECH_STATUS = "No speech model is installed. The recording was saved. There is no transcript."
 TRANSCRIBE_FAILED = "The recording was saved. Transcription did not finish."
+# Same budget as the speech self-test. The guard waits this long for headers.
+TRANSCRIBE_SECONDS = 180
 
 
 class SpeechMissing(RuntimeError):
@@ -30,19 +32,26 @@ def transcribe_recording(content: bytes, filename: str, token: str = "") -> str:
     model = (found if found is not None else os.environ).get("WHISPER_MODEL", "")
     if not str(model or "").strip():
         raise SpeechMissing(NO_SPEECH_STATUS)
+    from lib.compat import env_get
+    from lib.security.gate_secret import load_secret, stamp
+
     upstream = str(os.environ.get("WINGMAN_UPSTREAM") or "http://webui-guard:8080").rstrip("/")
     body, content_type = _audio_body(filename, content)
-    request = Request(
-        f"{upstream}/api/v1/audio/transcriptions",
-        data=body,
-        headers={
+    headers = stamp(
+        {
             "Content-Type": content_type,
             "Authorization": f"Bearer {token}",
         },
+        load_secret(env_get("WINGMAN_GATE_SECRET_FILE", "")),
+    )
+    request = Request(
+        f"{upstream}/api/v1/audio/transcriptions",
+        data=body,
+        headers=headers,
         method="POST",
     )
     try:
-        with urlopen(request, timeout=120) as response:
+        with urlopen(request, timeout=TRANSCRIBE_SECONDS) as response:
             payload = json.loads(response.read().decode() or "{}")
     except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
         raise RuntimeError(TRANSCRIBE_FAILED) from exc
