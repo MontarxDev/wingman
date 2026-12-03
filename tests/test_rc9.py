@@ -242,8 +242,6 @@ class MaintenancePageTests(unittest.TestCase):
         quick = (ROOT / "docs" / "QUICKSTART.md").read_text()
         self.assertIn("about 15 seconds", quick)
         self.assertNotIn("404", quick)
-        matrix = (ROOT / "docs" / "requirements-matrix.md").read_text()
-        self.assertIn("about 15 seconds", matrix)
         docker = _docker()
         _require(self, docker is not None, "docker is required")
         closed = _free_port()

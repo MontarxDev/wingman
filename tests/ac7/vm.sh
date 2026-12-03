@@ -717,6 +717,7 @@ main() {
   shift
   case "${cmd}" in
     base)
+      require_guest_size
       require_host_tools
       case "${1:-}" in
         debian13) cmd_base_debian ;;
@@ -725,11 +726,13 @@ main() {
       esac
       ;;
     test)
+      require_guest_size
       require_host_tools
       [[ $# -eq 4 ]] || usage
       cmd_test full "$@"
       ;;
     scan)
+      require_guest_size
       require_host_tools
       [[ $# -eq 4 ]] || usage
       cmd_test scan "$@"

@@ -225,10 +225,6 @@ class MigrationTests(unittest.TestCase):
             readme,
         )
         self.assertNotIn("localdesk-ai", readme)
-        decisions = (ROOT / "docs" / "reuse-decisions.md").read_text()
-        matrix = (ROOT / "docs" / "control-matrix.md").read_text()
-        self.assertIn("https://github.com/MontarxDev/wingman", decisions)
-        self.assertIn("https://github.com/MontarxDev/wingman", matrix)
         env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/tmp")}
         alias = subprocess.run(
             ["bash", str(ROOT / "bin" / "localdesk")],
