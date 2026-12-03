@@ -1,6 +1,6 @@
 # Wingman quick start
 
-One page for the person installing **1.0.2** on the office server. Staff instructions are in `docs/USER.md`. Directory work for Microsoft 365 or Active Directory is in `docs/HANDOFF.md`. The review of this version is `docs/v2-review.md`.
+One page for the person installing **1.0.2** on the office server. Staff instructions are in `docs/USER.md`. Directory work for Microsoft 365 or Active Directory is in `docs/HANDOFF.md`.
 
 ## What you need
 
