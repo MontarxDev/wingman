@@ -1,6 +1,6 @@
 # Wingman administration
 
-This guide is for the person who runs the server after **1.0.2** is installed. The one-page install is `docs/QUICKSTART.md`. What to hand a colleague, including hardware and the Microsoft 365 or Active Directory work, is `docs/HANDOFF.md`. What was asked for, and what is still limited, is `docs/requirements-matrix.md`. Staff language is `docs/USER.md`.
+This guide is for the person who runs the server after **1.0.2** is installed. The one-page install is `docs/QUICKSTART.md`. What to hand a colleague is `docs/HANDOFF.md`. What is still limited is `docs/requirements-matrix.md`. Staff language is `docs/USER.md`.
 
 The installer package includes the 66 locked SkillSpector wheels, so the scanner image does not download them. Install still downloads apt packages, container images, and models. It is not fully offline.
 

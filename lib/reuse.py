@@ -1,6 +1,6 @@
 """Adopted projects and the small checks that keep them inside this appliance.
 
-The notes in docs/reuse-decisions.md are the human version of this table.
+Pins are this table. Why a candidate was rejected is docs/reuse-decisions.md.
 """
 
 from __future__ import annotations

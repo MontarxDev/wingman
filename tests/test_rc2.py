@@ -13,7 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lib.admin.agent import AUDITOR_GROUP, HELPDESK_GROUP, AgentError, AdminAgent, sign_assertion
+from lib.admin.agent import AUDITOR_GROUP, HELPDESK_GROUP, REAUTH, AgentError, AdminAgent, sign_assertion
+from lib.copilot import DIARIZATION
 from lib.security.accounts import ENTRA_NOTE, classify, first_dn, interpret_ldap_reset, ldap_password_plan
 from lib.security.chats import DELETE_OLD, psql_argv
 from lib.security.controls import alerts_for, totp_code
@@ -565,11 +566,9 @@ class InstallerFlagTests(unittest.TestCase):
         docs = (ROOT / "docs" / "QUICKSTART.md").read_text()
         self.assertNotIn("--version cursor/localdesk-installer-4185", docs)
         self.assertNotIn("404", docs)
-        matrix = (ROOT / "docs" / "requirements-matrix.md").read_text()
-        self.assertIn("# Requirements matrix for 1.0.2", matrix)
-        self.assertIn("account.reset", matrix)
-        self.assertIn("Speaker labels", matrix.split("## Not done", 1)[1])
-        self.assertNotIn("Send alert email", matrix.split("## Not done", 1)[1])
+        self.assertIn("account.reset", REAUTH)
+        self.assertIn('"alerts.test"', (ROOT / "lib" / "admin" / "agent.py").read_text())
+        self.assertEqual(DIARIZATION, "not available")
 
 
 if __name__ == "__main__":
