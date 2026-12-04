@@ -286,13 +286,32 @@ def _upstream_timeout() -> float:
     return value
 
 
+def _transcribe_limit() -> int:
+    raw = os.environ.get("WINGMAN_GUARD_TRANSCRIBE_SLOTS", "")
+    try:
+        value = int(str(raw).strip() or "2")
+    except ValueError:
+        return 2
+    if value <= 0:
+        return 2
+    return value
+
+
+_TRANSCRIBE_SLOTS = threading.BoundedSemaphore(_transcribe_limit())
+_TRANSCRIBE_BUSY = b'{"detail":"Transcription is busy. Try again in a moment."}'
+
+
 def _call_budget(method: str, path: str) -> float:
     """Knowledge create waits on an embedding call. Other calls keep the short budget.
 
     The guard allows that route 100 seconds and then names open-webui. This
-    side waits 110, still inside ingest's 120 second client.
+    side waits 110, still inside ingest's 120 second client. A transcription
+    waits 190 seconds, above the guard's 180 second header budget, so the
+    guard's 504 is the one the client sees.
     """
     target = path.split("?", 1)[0].rstrip("/")
+    if method.upper() == "POST" and target == "/api/v1/audio/transcriptions":
+        return 190.0
     if method.upper() != "POST" or target != "/api/v1/knowledge/create":
         return _upstream_timeout()
     raw = os.environ.get("WINGMAN_KNOWLEDGE_TIMEOUT", "110")
@@ -1478,6 +1497,23 @@ class Gate:
         handler.wfile.write(raw)
 
     def _proxy(self, method: str, path: str, headers: dict, body: bytes, token: str = ""):
+        """Forward one call. Transcriptions share two slots in this process.
+
+        The guard has the same cap, but package upgrade and a speech restore
+        recreate this process and leave the guard running. The cap has to be
+        here, on the path the client actually calls.
+        """
+        target = path.split("?", 1)[0].rstrip("/")
+        if method.upper() != "POST" or target != "/api/v1/audio/transcriptions":
+            return self._proxy_upstream(method, path, headers, body, token)
+        if not _TRANSCRIBE_SLOTS.acquire(blocking=False):
+            return 503, [("Content-Type", "application/json")], _TRANSCRIBE_BUSY
+        try:
+            return self._proxy_upstream(method, path, headers, body, token)
+        finally:
+            _TRANSCRIBE_SLOTS.release()
+
+    def _proxy_upstream(self, method: str, path: str, headers: dict, body: bytes, token: str = ""):
         self.upstream_attempts += 1
         parts = urlsplit(self.upstream)
         outbound = {}

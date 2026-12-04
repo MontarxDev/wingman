@@ -97,6 +97,7 @@ class EmbedWarmTests(unittest.TestCase):
         import os
 
         from compose.webui_guard import _upstream_wait
+        from lib.chatgate import _call_budget
         from lib.cli import SPEECH_TEST_SECONDS
         from lib.speech import TRANSCRIBE_SECONDS
 
@@ -106,6 +107,7 @@ class EmbedWarmTests(unittest.TestCase):
             posted = _upstream_wait("/api/v1/audio/transcriptions", "POST")
             fetched = _upstream_wait("/api/v1/audio/transcriptions", "GET")
             other = _upstream_wait("/api/v1/groups/", "POST")
+            gate = _call_budget("POST", "/api/v1/audio/transcriptions")
         finally:
             if previous is None:
                 os.environ.pop("WINGMAN_GUARD_UPSTREAM_TIMEOUT", None)
@@ -113,6 +115,9 @@ class EmbedWarmTests(unittest.TestCase):
                 os.environ["WINGMAN_GUARD_UPSTREAM_TIMEOUT"] = previous
         self.assertEqual(posted, 180)
         self.assertEqual(posted, SPEECH_TEST_SECONDS)
+        self.assertGreaterEqual(gate, posted)
+        self.assertEqual(gate, 190)
+        self.assertGreaterEqual(TRANSCRIBE_SECONDS, gate)
         self.assertGreater(TRANSCRIBE_SECONDS, posted)
         self.assertEqual(fetched, 45)
         self.assertEqual(other, 45)
