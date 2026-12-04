@@ -120,7 +120,7 @@ class ComponentTests(unittest.TestCase):
         result = self.book.update("open-webui", actor="ada@example.edu", confirm="UPDATE")
         self.assertEqual(result["result"], "backup-failed")
         self.assertFalse(any("pull" in command for command in self.book.commands))
-        self.assertEqual(self._row("Open WebUI")["installed"], "v0.12.3-slim")
+        self.assertEqual(self._row("Open WebUI")["installed"], "v0.12.3")
 
     def test_update_verifies_the_digest_and_rolls_back_when_health_fails(self):
         installed = self._row("Open WebUI")["installed"]

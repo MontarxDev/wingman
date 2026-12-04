@@ -234,6 +234,7 @@ services:
       - ${WINGMAN_INSTALL_DIR}/share/filters:/opt/wingman/share/filters:ro
       - ${WINGMAN_STATE_DIR}/access.yaml:/etc/wingman/access.yaml:ro
       - ${WINGMAN_STATE_DIR}/runtime:/etc/wingman/runtime:ro
+      - ${WINGMAN_HF_DIR:-/var/lib/wingman/hf}:/var/lib/wingman/hf:ro
     environment:
       # Listener is only for the guard on webui_origin. No host port.
       PORT: "8090"
@@ -246,7 +247,7 @@ services:
       - /tmp
       - /run
       - /root/.cache
-    mem_limit: 2g
+    mem_limit: 6g
     pids_limit: 256
     depends_on:
       db:

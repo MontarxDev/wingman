@@ -242,8 +242,8 @@ _TOPICS: tuple[Topic, ...] = (
         when="Turn a feature on for one directory group after you have read the tradeoff. Leave it off when that work should stay in the original application.",
         tip="Files are scanned before they are kept. Meeting audio is not sent away. Mail is never sent, and a draft is saved only when you opt in.",
         more=(
-            "Office files use pinned python-docx, openpyxl, and python-pptx when those libraries are installed. A small local writer covers the slim chat image. "
-            "Meeting notes use the bundled faster-whisper engine. The base weights are not in this package and are not downloaded. Speaker labels are not available. "
+            "Office files use pinned python-docx, openpyxl, and python-pptx when those libraries are installed. A small local writer covers a chat image without those libraries. "
+            "Meeting notes use the bundled faster-whisper engine and the speech model installed on this server. Speaker labels stay off. "
             "Mailbox help uses each person's own Microsoft 365 token. The default scopes stay read-only. Mail.ReadWrite is a separate opt-in and does not include send. "
             "Spreadsheet questions run from a fixed script in the sandboxed code runner, which has no network. The script is shown when someone asks to see it."
         ),

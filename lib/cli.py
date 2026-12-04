@@ -860,7 +860,6 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
         download_hf_snapshot,
         ensure_allowed,
         find_candidate,
-        hf_snapshot_ready,
         install_snapshot,
         parse_flag,
     )
@@ -872,7 +871,16 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
     if parse_flag(env.get("WINGMAN_US_ONLY")):
         ensure_allowed(model_id, us_only=True)
     if not item.ollama_tag:
-        if hf_snapshot_ready(item):
+        from lib.models import FASTER_WHISPER, quarantine_legacy_formats, retire_transformers_whisper, verify_vllm_directory
+
+        folder = HF_DIR() / model_id.replace("/", "--")
+        if folder.is_dir():
+            # An existing folder is a hash check. The air-gap gate applies only
+            # when the folder is absent and a download would start.
+            quarantine_legacy_formats(item, folder)
+            verify_vllm_directory(item, folder)
+            if model_id == FASTER_WHISPER:
+                retire_transformers_whisper()
             return item.id
         _refuse_model_download()
         dest = HF_DIR() / model_id.replace("/", "--")
@@ -880,6 +888,8 @@ def fetch_role_model(env: dict, model_id: str, env_path: Path) -> str:
             install_snapshot(item, dest, download_hf_snapshot, environ=env)
         except DigestError as exc:
             raise SystemExit(str(exc)) from exc
+        if model_id == FASTER_WHISPER:
+            retire_transformers_whisper()
         return item.id
     pull_name = pin_embed(item.ollama_tag)
     if _ollama_pull_in_use(env, pull_name):
@@ -920,6 +930,12 @@ def cmd_models_set(args) -> None:
     role = args.role
     if role not in ROLES:
         raise SystemExit(f"Unknown role {role}.")
+    if role == "speech":
+        from lib.models import FASTER_WHISPER, find_candidate
+
+        chosen = find_candidate(args.model)
+        if chosen is None or chosen.id != FASTER_WHISPER:
+            raise SystemExit(f"Only {FASTER_WHISPER} can be the speech model.")
     env_path = setup.STATE / "env"
     if not env_path.exists():
         raise SystemExit("Wingman is not installed yet.")
@@ -955,6 +971,26 @@ def cmd_models_set(args) -> None:
     if role == "task":
         updates["WINGMAN_TASK_MODEL"] = updated[role]
         updates["TASK_MODEL"] = alias_for("task")
+    if role == "rerank":
+        updates["WINGMAN_RERANKER"] = updated[role]
+    if role in {"rerank", "speech"}:
+        from lib.models import publish_local_model_settings
+
+        preview = dict(env)
+        preview.update(updates)
+        publish_local_model_settings(preview)
+        for key in (
+            "RAG_RERANKING_MODEL",
+            "RAG_RERANKING_MODEL_AUTO_UPDATE",
+            "ENABLE_RAG_HYBRID_SEARCH",
+            "TRANSFORMERS_OFFLINE",
+            "HF_HUB_OFFLINE",
+            "WHISPER_MODEL",
+            "WHISPER_MODEL_DIR",
+            "WHISPER_MODEL_AUTO_UPDATE",
+            "WINGMAN_HF_DIR",
+        ):
+            updates[key] = preview[key]
     from lib.env_scope import write_service_envs
     from lib.models import RoleSyncError, containers_for_role_change, find_candidate, group_ids_for_models, stage_role_change, sync_role_aliases
     from lib.webui import WebUI
@@ -1129,13 +1165,151 @@ def cmd_models_install(args) -> None:
     print(f"Downloaded {pull_name} into Ollama. Chats and the database were left as they are.")
 
 
-def cmd_models_test(_args) -> None:
+SPEECH_TEST_SECONDS = 180
+SPEECH_SCRIPT = (
+    "import io, os, sys\n"
+    "from faster_whisper import WhisperModel\n"
+    "path = os.environ.get('WHISPER_MODEL') or ''\n"
+    "raw = sys.stdin.buffer.read()\n"
+    "model = WhisperModel(path, device='cpu', compute_type='int8', local_files_only=True)\n"
+    "segments, _info = model.transcribe(io.BytesIO(raw), vad_filter=True)\n"
+    "sys.stdout.write(''.join(segment.text for segment in segments))\n"
+)
+
+
+RERANK_QUERY = "Where is the library?"
+RERANK_DOCS = (
+    "The library is on the second floor.",
+    "The cafeteria serves lunch at noon.",
+)
+RERANK_SCRIPT = (
+    "import os\n"
+    "from sentence_transformers import CrossEncoder\n"
+    "path = os.environ.get('RAG_RERANKING_MODEL') or ''\n"
+    "model = CrossEncoder(path, device='cpu')\n"
+    "pairs = [\n"
+    "    ('Where is the library?', 'The library is on the second floor.'),\n"
+    "    ('Where is the library?', 'The cafeteria serves lunch at noon.'),\n"
+    "]\n"
+    "for score in model.predict(pairs):\n"
+    "    print('SCORE', float(score))\n"
+)
+
+
+def cmd_models_test(args) -> None:
     _require_root("models test")
     path = setup.STATE / "env"
     if not path.exists():
         raise SystemExit("Wingman is not installed yet.")
     env = parse_env(path.read_text())
-    setup._capability_check(env, print)
+    role = str(getattr(args, "role", "") or "").strip()
+    if not role:
+        setup._capability_check(env, print)
+        return
+    if role == "rerank":
+        _test_rerank(env)
+        return
+    if role == "speech":
+        _test_speech(env, str(getattr(args, "wav", "") or ""))
+        return
+    raise SystemExit(f"{role} has no serving test. Use rerank or speech.")
+
+
+def _open_webui_exec(
+    script: str,
+    *,
+    extra_env: dict | None = None,
+    stdin: bytes | None = None,
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess:
+    argv = [
+        "docker",
+        "compose",
+        "--env-file",
+        str(setup.STATE / "env"),
+        "--project-directory",
+        str(setup.ROOT / "compose"),
+        "-f",
+        str(setup.COMPOSE),
+        "exec",
+        "-T",
+    ]
+    for key, value in (extra_env or {}).items():
+        argv.extend(["-e", f"{key}={value}"])
+    argv.extend(["open-webui", "python3", "-c", script])
+    return subprocess.run(argv, input=stdin, capture_output=True, cwd=setup.ROOT / "compose", timeout=timeout)
+
+
+def _check_log(name: str, detail: str) -> str:
+    path = Path("/var/log/wingman") / f"{name}-check.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((detail or "The container did not finish the check.").rstrip() + "\n")
+    except OSError:
+        return ""
+    return str(path)
+
+
+def _check_failed(name: str, completed: subprocess.CompletedProcess) -> None:
+    detail = (completed.stderr or completed.stdout or b"").decode(errors="replace").strip()
+    path = _check_log(name, detail)
+    if path:
+        print(f"The {name} check did not finish. Read {path}.")
+    else:
+        print(f"The {name} check did not finish. Read the open-webui container log.")
+    raise SystemExit(1)
+
+
+def _test_rerank(env: dict) -> None:
+    from lib.models import verified_model_path
+
+    model_id = str(env.get("WINGMAN_RERANKER") or "")
+    folder = verified_model_path(model_id)
+    if not folder:
+        print("No reranker is installed. Search is still using the embedding model.")
+        return
+    completed = _open_webui_exec(RERANK_SCRIPT, extra_env={"RAG_RERANKING_MODEL": folder})
+    if completed.returncode != 0:
+        _check_failed("rerank", completed)
+    scores = []
+    for line in completed.stdout.decode(errors="replace").splitlines():
+        if line.startswith("SCORE "):
+            scores.append(line.split(" ", 1)[1].strip())
+    if len(scores) != len(RERANK_DOCS):
+        print("The rerank check did not finish. The scores were missing.")
+        raise SystemExit(1)
+    print(f'Rerank scores for "{RERANK_QUERY}":')
+    for doc, score in zip(RERANK_DOCS, scores):
+        print(f"{doc} {score}")
+    print("A higher score means a better match.")
+    print("PASS")
+
+
+def _test_speech(env: dict, wav: str) -> None:
+    from lib.speech import NO_SPEECH_STATUS
+
+    if not wav:
+        raise SystemExit("Pass a recording with --file.")
+    path = Path(wav)
+    if not path.is_file():
+        raise SystemExit(f"{path} is not a recording.")
+    folder = str(env.get("WHISPER_MODEL") or "").strip()
+    if not folder:
+        print(NO_SPEECH_STATUS)
+        raise SystemExit(1)
+    try:
+        completed = _open_webui_exec(
+            SPEECH_SCRIPT,
+            extra_env={"WHISPER_MODEL": folder},
+            stdin=path.read_bytes(),
+            timeout=SPEECH_TEST_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        print("The speech check timed out. Try a shorter recording, then run the check again.")
+        raise SystemExit(1)
+    if completed.returncode != 0:
+        _check_failed("speech", completed)
+    print(f"Transcript: {(completed.stdout or b'').decode(errors='replace').strip()}")
 
 
 def cmd_help(args) -> None:
@@ -1572,6 +1746,8 @@ def build_parser() -> argparse.ArgumentParser:
     role_set.add_argument("model")
     role_set.set_defaults(func=cmd_models_set)
     test_model = models_sub.add_parser("test")
+    test_model.add_argument("role", nargs="?")
+    test_model.add_argument("--file", "--wav", dest="wav", default="")
     test_model.set_defaults(func=cmd_models_test)
     sessions_cmd = sub.add_parser("sessions")
     sessions_sub = sessions_cmd.add_subparsers(dest="sessions_command", required=True)

@@ -36,7 +36,7 @@ from lib.units import cleanup_legacy_install
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 10, 24, 16, 0, tzinfo=timezone.utc)
 PYTHON_IMAGE = "python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c"
-WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.12.3-slim@sha256:5adfb0355bbe4a5860c0ba9482cc0b40f573de3749a21a64cf4789391a14fffc"
+WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.12.3@sha256:a537bbe1e6b428820f52ed4a029d7fff97062e24d5cf32c365fba36fd0542def"
 CADDY_IMAGE = "caddy:2.11.7@sha256:3095ad245c353e3bdb27a38f22a095c1cfa9e295ab21c0214c3e72b0e2960525"
 REPLY = "Wingman model reply 480"
 
@@ -294,6 +294,114 @@ class RateLimitTests(unittest.TestCase):
         status, _headers, _body = gate.serve("GET", "/static/logo.png", {}, b"", "203.0.113.10")
         self.assertNotEqual(status, 429)
         self.assertNotIn(b"token", body)
+
+    def test_an_encoded_path_is_refused_and_a_normal_path_is_not(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        notes = []
+        gate = Gate(
+            upstream="http://127.0.0.1:1",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "catalog.json",
+            membership_path=root / "membership.json",
+            secrets_dir=root / "secrets",
+            sessions_path=root / "chat-sessions.json",
+            log=notes.append,
+        )
+        plain, _headers, _body = gate.serve("GET", "/api/v1/files/abc/content", {}, b"", "203.0.113.30")
+        normal, _headers, _body = gate.serve("POST", "/api/v1/audio/transcriptions", {}, b"RIFFxx", "203.0.113.30")
+        encoded, _headers, raw = gate.serve("GET", "/api/v1/%66iles/abc/content", {}, b"", "203.0.113.30")
+        knowledge, _headers, _kraw = gate.serve("GET", "/api/v1/%6Bnowledge/abc", {}, b"", "203.0.113.30")
+        spoken, _headers, spoken_raw = gate.serve("POST", "/api/v1/audio/%74ranscriptions", {}, b"RIFFxx", "203.0.113.30")
+        dotted, _headers, _draw = gate.serve("GET", "/api/v1/files/../knowledge/abc", {}, b"", "203.0.113.30")
+        disguised, _headers, _sraw = gate.serve("GET", "/static/%2e%2e/api/v1/files/abc/content", {}, b"", "203.0.113.30")
+        suffix, _headers, suffix_raw = gate.serve("GET", "/api/v1/%66iles/abc/content/x.js", {}, b"", "203.0.113.30")
+        style, _headers, _style = gate.serve("GET", "/api/v1/%6Bnowledge/abc/x.css", {}, b"", "203.0.113.30")
+        static, _headers, _static = gate.serve("GET", "/static/fonts/a%20b.woff2", {}, b"", "203.0.113.30")
+        self.assertEqual(plain, 401)
+        self.assertEqual(normal, 401)
+        self.assertEqual(encoded, 400)
+        self.assertIn(b"That address is not accepted.", raw)
+        self.assertEqual(knowledge, 400)
+        self.assertEqual(spoken, 400)
+        self.assertIn(b"That address is not accepted.", spoken_raw)
+        self.assertEqual(dotted, 400)
+        self.assertEqual(disguised, 400)
+        self.assertEqual(suffix, 400)
+        self.assertIn(b"That address is not accepted.", suffix_raw)
+        self.assertEqual(style, 400)
+        self.assertEqual(static, 401)
+        from lib.gate_http import accepted_target
+
+        self.assertFalse(accepted_target("/api/v1/%66iles/abc/content/x.js"))
+        self.assertFalse(accepted_target("/api/v1/%6Bnowledge/abc/x.css"))
+        self.assertTrue(accepted_target("/static/fonts/a%20b.woff2"))
+        self.assertTrue(any("address is not accepted" in line for line in notes))
+
+    def test_an_oversize_content_length_is_refused_before_the_body_is_read(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        gate = Gate(
+            upstream="http://127.0.0.1:1",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "catalog.json",
+            membership_path=root / "membership.json",
+            secrets_dir=root / "secrets",
+            sessions_path=root / "chat-sessions.json",
+        )
+        self.assertEqual(gate.handler().timeout, 30)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler())
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        previous = os.environ.get("WINGMAN_GATE_MAX_BODY")
+        previous_upload = os.environ.get("WINGMAN_MAX_UPLOAD_BYTES")
+        os.environ["WINGMAN_GATE_MAX_BODY"] = "8"
+        os.environ["WINGMAN_MAX_UPLOAD_BYTES"] = "104857600"
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=2)
+            sock.sendall(b"POST /api/v1/files/ HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\n\r\n")
+            sock.settimeout(2)
+            data = b""
+            try:
+                while True:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+            except OSError:
+                pass
+            sock.close()
+            self.assertTrue(data.startswith(b"HTTP/1.1 413"), data)
+            self.assertIn(b"Files can be up to 100 MB.", data)
+        finally:
+            server.shutdown()
+            server.server_close()
+            if previous is None:
+                os.environ.pop("WINGMAN_GATE_MAX_BODY", None)
+            else:
+                os.environ["WINGMAN_GATE_MAX_BODY"] = previous
+            if previous_upload is None:
+                os.environ.pop("WINGMAN_MAX_UPLOAD_BYTES", None)
+            else:
+                os.environ["WINGMAN_MAX_UPLOAD_BYTES"] = previous_upload
+
+    def test_the_body_cap_sits_above_the_upload_limit(self) -> None:
+        from lib.chatgate import _max_body
+
+        previous_gate = os.environ.pop("WINGMAN_GATE_MAX_BODY", None)
+        previous_upload = os.environ.get("WINGMAN_MAX_UPLOAD_BYTES")
+        os.environ["WINGMAN_MAX_UPLOAD_BYTES"] = "104857600"
+        try:
+            self.assertEqual(_max_body(), 104857600 + 1024 * 1024)
+            self.assertGreater(_max_body(), 104857600)
+        finally:
+            if previous_gate is None:
+                os.environ.pop("WINGMAN_GATE_MAX_BODY", None)
+            else:
+                os.environ["WINGMAN_GATE_MAX_BODY"] = previous_gate
+            if previous_upload is None:
+                os.environ.pop("WINGMAN_MAX_UPLOAD_BYTES", None)
+            else:
+                os.environ["WINGMAN_MAX_UPLOAD_BYTES"] = previous_upload
 
 
 class ForceSignOutTests(unittest.TestCase):

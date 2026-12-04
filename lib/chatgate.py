@@ -19,6 +19,8 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from lib.security.malware import DEFAULT_LIMIT
+
 from lib.retrieval import (
     Catalog,
     annotate_citations,
@@ -40,6 +42,7 @@ from lib.skills import list_visible, submit as submit_skill, update as update_sk
 from lib.skillspector import audit_fields
 from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
 from lib.security.lockout import locked, note_failure, note_success
+from lib.gate_http import BUSY_DETAIL, accepted_target, routed_target, static_asset, transcribe_limit
 from lib.security.gate_secret import load_secret, stamp
 from lib.security.ratelimit import RateWindow
 from lib.sessions import SessionBook, SessionError, client_ip, device_label
@@ -90,18 +93,6 @@ _AUTH_PAGES = {
 }
 _SIGNIN_PAGE = ("index.html", "text/html; charset=utf-8")
 LOCKDOWN = "Ordinary sign-in is stopped. The break-glass account on this server is still accepted."
-_STATIC_PREFIXES = ("/_app/", "/static/", "/assets/", "/favicon", "/audio/", "/manifest")
-_STATIC_SUFFIXES = (".js", ".css", ".png", ".svg", ".woff", ".woff2", ".map", ".ico", ".webp", ".gif", ".jpg", ".jpeg")
-
-
-def _static_asset(target: str) -> bool:
-    """The chat page loads many files at once. Those must not trip the sign-in limit."""
-    path = target.split("?", 1)[0]
-    if path.startswith(_STATIC_PREFIXES):
-        return True
-    return path.endswith(_STATIC_SUFFIXES)
-
-
 def _skill_flags(payload: dict) -> dict:
     return {
         "tools": bool(payload.get("tools")),
@@ -286,13 +277,50 @@ def _upstream_timeout() -> float:
     return value
 
 
+def _upload_limit() -> int:
+    raw = env_get("WINGMAN_MAX_UPLOAD_BYTES", str(DEFAULT_LIMIT))
+    try:
+        value = int(str(raw).strip() or str(DEFAULT_LIMIT))
+    except ValueError:
+        return DEFAULT_LIMIT
+    if value <= 0:
+        return DEFAULT_LIMIT
+    return value
+
+
+def _max_body() -> int:
+    """Largest body this process will read. Over that, the reply is 413 and the socket is not read.
+
+    The default sits one mebibyte above WINGMAN_MAX_UPLOAD_BYTES, so a file
+    the upload check allows is not refused here.
+    """
+    raw = os.environ.get("WINGMAN_GATE_MAX_BODY", "")
+    if str(raw).strip():
+        try:
+            value = int(str(raw).strip())
+        except ValueError:
+            value = 0
+        if value > 0:
+            return value
+    return _upload_limit() + 1024 * 1024
+
+
+# Same count as webui-guard (lib.gate_http.transcribe_limit). Each process has its own semaphore.
+_TRANSCRIBE_SLOTS = threading.BoundedSemaphore(transcribe_limit())
+_TRANSCRIBE_BUSY = ('{"detail":"' + BUSY_DETAIL + '"}').encode()
+
+
 def _call_budget(method: str, path: str) -> float:
     """Knowledge create waits on an embedding call. Other calls keep the short budget.
 
     The guard allows that route 100 seconds and then names open-webui. This
-    side waits 110, still inside ingest's 120 second client.
+    side waits 110, still inside ingest's 120 second client. A transcription
+    waits 190 seconds, above the guard's 180 second header budget, so the
+    guard's 504 is the one the client sees.
     """
-    target = path.split("?", 1)[0].rstrip("/")
+    target = routed_target(path).rstrip("/")
+    if method.upper() == "POST" and target == "/api/v1/audio/transcriptions":
+        return 190.0
     if method.upper() != "POST" or target != "/api/v1/knowledge/create":
         return _upstream_timeout()
     raw = os.environ.get("WINGMAN_KNOWLEDGE_TIMEOUT", "110")
@@ -352,6 +380,7 @@ class Gate:
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
             server_version = "WingmanChat"
+            timeout = 30
 
             def log_message(self, fmt: str, *args) -> None:
                 return
@@ -393,6 +422,15 @@ class Gate:
                 if length < 0:
                     message = b'{"detail":"That content length is not accepted."}'
                     self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(message)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(message)
+                    return
+                if length > _max_body():
+                    message = json.dumps({"detail": f"Files can be up to {_upload_limit() // (1024 * 1024)} MB."}).encode()
+                    self.send_response(413)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(message)))
                     self.send_header("Connection", "close")
@@ -523,6 +561,10 @@ class Gate:
     def serve(self, method: str, path: str, headers: dict, body: bytes, client: str = "") -> tuple[int, list[tuple[str, str]], bytes]:
         client = client_ip(headers, client)
         target = path.split("?", 1)[0]
+        if not accepted_target(target):
+            self._note(f"refused {method} {target}: address is not accepted")
+            return self._json(400, {"detail": "That address is not accepted."})
+        target = routed_target(target)
         if method == "GET" and target in _SKILL_PAGES:
             return self._skill_file(target)
         if method == "GET" and target in _COPILOT_PAGES:
@@ -537,7 +579,7 @@ class Gate:
             return self._static_page("auth", _AUTH_PAGES[target])
         if (
             target not in {"/health", "/healthz"}
-            and not _static_asset(target)
+            and not static_asset(target)
             and client
             and not self.rates.allow(client, self.clock())
         ):
@@ -566,7 +608,7 @@ class Gate:
         if target.startswith("/api/wingman/skills"):
             return self._skill_api(method, user, body)
         if target.startswith("/api/wingman/copilot"):
-            return self._copilot_api(method, path, user, body)
+            return self._copilot_api(method, path, user, body, self._bearer(headers))
         if action == "pause" and (self._content_path(target) or self._upgrade(headers)):
             self._note(f"paused {method} {target}: directory unreachable")
             return self._pause()
@@ -1168,7 +1210,7 @@ class Gate:
             return self._json(404, {"detail": "That page is not on this server."})
         return 200, [("Content-Type", content_type)], path.read_bytes()
 
-    def _copilot_api(self, method: str, path: str, user: dict, body: bytes):
+    def _copilot_api(self, method: str, path: str, user: dict, body: bytes, token: str = ""):
         email = str(user.get("email") or "")
         runtime = self.sessions_path.parent
         target = path.split("?", 1)[0]
@@ -1217,8 +1259,15 @@ class Gate:
                     str(payload.get("content_b64") or ""),
                     str(payload.get("transcript") or ""),
                     self.clock(),
+                    token=token,
                 )
-                self._audit("copilot.meeting", {"user": email, "file_id": result["id"], "outcome": "ok", "diarization": result["diarization"]})
+                from lib.speech import TRANSCRIBE_BUSY, TRANSCRIBE_FAILED
+
+                outcome = "saved_no_transcript" if result.get("status") in {TRANSCRIBE_FAILED, TRANSCRIBE_BUSY} else "ok"
+                self._audit(
+                    "copilot.meeting",
+                    {"user": email, "file_id": result["id"], "outcome": outcome, "diarization": result["diarization"]},
+                )
             elif action == "mail":
                 result = mail_help(
                     runtime,
@@ -1471,6 +1520,23 @@ class Gate:
         handler.wfile.write(raw)
 
     def _proxy(self, method: str, path: str, headers: dict, body: bytes, token: str = ""):
+        """Forward one call. Transcriptions share two slots in this process.
+
+        The guard has the same cap, but package upgrade and a speech restore
+        recreate this process and leave the guard running. The cap has to be
+        here, on the path the client actually calls.
+        """
+        target = routed_target(path).rstrip("/")
+        if method.upper() != "POST" or target != "/api/v1/audio/transcriptions":
+            return self._proxy_upstream(method, path, headers, body, token)
+        if not _TRANSCRIBE_SLOTS.acquire(blocking=False):
+            return 503, [("Content-Type", "application/json")], _TRANSCRIBE_BUSY
+        try:
+            return self._proxy_upstream(method, path, headers, body, token)
+        finally:
+            _TRANSCRIBE_SLOTS.release()
+
+    def _proxy_upstream(self, method: str, path: str, headers: dict, body: bytes, token: str = ""):
         self.upstream_attempts += 1
         parts = urlsplit(self.upstream)
         outbound = {}

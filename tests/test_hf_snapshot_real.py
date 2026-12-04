@@ -238,7 +238,8 @@ class RealSnapshotTests(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
         item = find_candidate("ibm-granite/granite-embedding-reranker-english-r2")
         revision = snapshot_revision(item, {})
-        installed = root / "hub" / ("models--" + item.id.replace("/", "--")) / "snapshots" / revision
+        del revision
+        installed = root / item.id.replace("/", "--")
         installed.mkdir(parents=True)
         calls = []
 

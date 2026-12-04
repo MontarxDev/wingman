@@ -42,7 +42,8 @@ class ReuseGlueTests(unittest.TestCase):
 
     def test_meeting_notes_use_the_bundled_whisper_and_not_a_cloud_engine(self) -> None:
         env = meeting_notes_env()
-        self.assertEqual(env["WHISPER_MODEL"], "base")
+        self.assertEqual(env["WHISPER_MODEL"], "")
+        self.assertEqual(env["WHISPER_MODEL_DIR"], "/var/lib/wingman/hf")
         self.assertEqual(env["WHISPER_MODEL_AUTO_UPDATE"], "false")
         self.assertEqual(env["AUDIO_STT_ENGINE"], "")
         self.assertEqual(env["AUDIO_TTS_ENGINE"], "")

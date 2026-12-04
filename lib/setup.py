@@ -1356,8 +1356,10 @@ def _apply(raw: dict, log=log_print) -> dict:
     if hasattr(log, "begin"):
         log.begin("embed")
     _pull_or_keep_model(env, log, embed_pull)
-    if env.get("WINGMAN_RERANKER") == "ibm-granite/granite-embedding-reranker-english-r2" and not answers.get("e2e"):
+    if not answers.get("e2e"):
         _preseed_reranker(env, log)
+        _preseed_speech(env, log)
+        _publish_installed_models(env, log)
     if not pull_only:
         # Direct to the proxy, not through the guard. The first call loads the
         # model. The second shows whether a later knowledge create is past that.
@@ -1902,17 +1904,32 @@ def _retire_laya(log, runner=None, *, env_path=None, src=None, functions_dir=Non
 
 
 def _preseed_reranker(env: dict, log) -> None:
-    """Download the pinned Granite reranker into the Hugging Face cache.
+    """Download the rerank role into the model directory Open WebUI mounts.
 
     Search can keep using it after the server returns to air-gap. A later
     air-gapped run keeps a snapshot that is already there.
     """
-    from lib.models import download_hf_snapshot, preseed_granite_cache
+    from lib.models import (
+        GRANITE_RERANKER,
+        HF_DIR,
+        download_hf_snapshot,
+        find_candidate,
+        install_snapshot,
+        preseed_granite_cache,
+    )
     from lib.network import download_refusal
 
-    cache = Path(env.get("WINGMAN_HF_CACHE") or "/var/lib/wingman/hf-cache")
-    log(f"Pre-seeding the Granite reranker into {cache} so search works while the network is closed.")
+    model = str(env.get("WINGMAN_ROLE_RERANK") or env.get("WINGMAN_RERANKER") or "").strip()
+    item = find_candidate(model) if model else None
+    if item is None or item.ollama_tag:
+        return
+    cache = HF_DIR()
+    dest = cache / model.replace("/", "--")
     reason = download_refusal(STATE)
+    if reason and not any(dest.glob("*")):
+        log("The reranker is not installed. Search stays on the embedding model while the network is closed.")
+        return
+    log(f"Pre-seeding the reranker into {cache} so search works while the network is closed.")
 
     def fetch(candidate, folder, revision):
         if reason and not any(Path(folder).glob("*")):
@@ -1922,11 +1939,96 @@ def _preseed_reranker(env: dict, log) -> None:
         download_hf_snapshot(candidate, folder, revision)
 
     try:
-        preseed_granite_cache(cache, fetch, env)
+        if model == GRANITE_RERANKER:
+            preseed_granite_cache(cache, fetch, env)
+            return
+        dest = cache / model.replace("/", "--")
+        if dest.is_dir():
+            try:
+                from lib.models import DigestError, verify_vllm_directory
+
+                verify_vllm_directory(item, dest)
+            except (DigestError, OSError):
+                pass
+            else:
+                return
+        install_snapshot(item, dest, fetch, environ=env)
     except RuntimeError as exc:
         if str(exc) == NEED_WINDOW:
             _refuse_new_download(reason)
         raise
+
+
+def _preseed_speech(env: dict, log) -> None:
+    """Install the CTranslate2 speech model into the same directory Open WebUI mounts."""
+    from lib.models import (
+        FASTER_WHISPER,
+        HF_DIR,
+        download_hf_snapshot,
+        find_candidate,
+        install_snapshot,
+        retire_transformers_whisper,
+    )
+    from lib.network import download_refusal
+
+    model = str(env.get("WINGMAN_ROLE_SPEECH") or "")
+    if model == "openai/whisper-base":
+        env["WINGMAN_ROLE_SPEECH"] = FASTER_WHISPER
+        model = FASTER_WHISPER
+        log("The speech role now uses Systran/faster-whisper-base. The old Transformers folder is kept.")
+    if model != FASTER_WHISPER:
+        return
+    item = find_candidate(model)
+    if item is None:
+        return
+    dest = HF_DIR() / model.replace("/", "--")
+    log(f"Pre-seeding the speech model into {dest}.")
+    reason = download_refusal(STATE)
+
+    def fetch(candidate, folder, revision):
+        if reason and not any(Path(folder).glob("*")):
+            raise RuntimeError(NEED_WINDOW)
+        if reason:
+            return
+        download_hf_snapshot(candidate, folder, revision)
+
+    if dest.is_dir():
+        try:
+            from lib.models import DigestError, verify_vllm_directory
+
+            verify_vllm_directory(item, dest)
+        except (DigestError, OSError):
+            pass
+        else:
+            moved = retire_transformers_whisper()
+            if moved:
+                log(f"Moved the old Transformers whisper folder to {moved}. The files were kept.")
+            return
+    try:
+        install_snapshot(item, dest, fetch, environ=env)
+    except RuntimeError as exc:
+        if str(exc) == NEED_WINDOW:
+            _refuse_new_download(reason)
+        raise
+    moved = retire_transformers_whisper()
+    if moved:
+        log(f"Moved the old Transformers whisper folder to {moved}. The files were kept.")
+
+
+def _publish_installed_models(env: dict, log) -> None:
+    """Rewrite the service env so Open WebUI reads the folders that just installed."""
+    from lib.env_scope import write_service_envs
+    from lib.models import publish_local_model_settings
+    from lib.render_env import format_env
+
+    publish_local_model_settings(env)
+    env_path = STATE / "env"
+    env_path.write_text(format_env(env))
+    env_path.chmod(0o600)
+    write_service_envs(env, env_path.parent / "env.d")
+    if env.get("RAG_RERANKING_MODEL") or env.get("WHISPER_MODEL"):
+        log("Search and speech now use the models installed on this server.")
+        _compose(env, log, "up", "-d", "--no-deps", "--force-recreate", "open-webui", check=False)
 
 
 NEED_WINDOW = (

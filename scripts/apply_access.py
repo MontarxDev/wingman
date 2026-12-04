@@ -17,7 +17,7 @@ from lib.compat import env_get
 
 from lib.access import access_model_ids, grants_for_groups
 from lib.render_env import format_env, parse_env
-from lib.webui import WebUI, WebUIError
+from lib.webui import WebUI, WebUIError, join_default_chat_group
 
 
 def sign_in(client: WebUI) -> None:
@@ -289,6 +289,13 @@ def main() -> None:
             {"name": name, "description": f"Directory group {name}"},
         )
         by_name[name] = created["id"]
+    try:
+        placed = join_default_chat_group(client, env, env.get("WEBUI_ADMIN_EMAIL", ""))
+    except WebUIError as exc:
+        print(f"The install admin was not placed in the default chat group. {exc}")
+        placed = ""
+    if placed:
+        print(f"Placed {env.get('WEBUI_ADMIN_EMAIL', '')} in {placed}, which can use the default chat model.")
     grants = grants_for_groups([by_name[name] for name in wanted])
     from lib.models import ROLES, alias_for, sync_role_aliases
 

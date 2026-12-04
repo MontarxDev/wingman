@@ -408,6 +408,236 @@ class GuardForwardTests(unittest.TestCase):
             else:
                 os.environ["WINGMAN_GUARD_KNOWLEDGE_TIMEOUT"] = previous_long
 
+    def test_transcription_slots_return_503_when_full_and_then_release(self):
+        import compose.webui_guard as guard
+        from compose.webui_guard import serve
+
+        previous = os.environ.pop("WINGMAN_GUARD_TRANSCRIBE_SLOTS", None)
+        try:
+            self.assertEqual(guard._transcribe_limit(), 2)
+        finally:
+            if previous is not None:
+                os.environ["WINGMAN_GUARD_TRANSCRIBE_SLOTS"] = previous
+        original = guard._TRANSCRIBE_SLOTS
+        guard._TRANSCRIBE_SLOTS = threading.BoundedSemaphore(1)
+        seen = []
+        stop = threading.Event()
+        ready = threading.Event()
+        port_box: list[int] = []
+
+        def upstream() -> None:
+            server = socket.socket()
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(4)
+            port_box.append(server.getsockname()[1])
+            ready.set()
+            while not stop.is_set():
+                server.settimeout(0.2)
+                try:
+                    client, _addr = server.accept()
+                except socket.timeout:
+                    continue
+                data = b""
+                client.settimeout(1)
+                try:
+                    while b"\r\n\r\n" not in data:
+                        chunk = client.recv(4096)
+                        if not chunk:
+                            break
+                        data += chunk
+                except OSError:
+                    pass
+                seen.append(data)
+                client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                client.close()
+            server.close()
+
+        thread = threading.Thread(target=upstream, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        guard_port = probe.getsockname()[1]
+        probe.close()
+        guard_thread = threading.Thread(
+            target=serve,
+            args=(f"127.0.0.1:{guard_port}", f"http://127.0.0.1:{port_box[0]}", SECRET),
+            daemon=True,
+        )
+        guard_thread.start()
+        self._wait(guard_port)
+        posted = (
+            b"POST /api/v1/audio/transcriptions HTTP/1.1\r\nHost: localhost\r\n"
+            b"X-Wingman-Gate: " + SECRET.encode() + b"\r\n\r\n"
+        )
+        other = (
+            b"GET /api/v1/groups/ HTTP/1.1\r\nHost: localhost\r\nX-Wingman-Gate: " + SECRET.encode() + b"\r\n\r\n"
+        )
+        try:
+            self.assertTrue(guard._TRANSCRIBE_SLOTS.acquire(blocking=False))
+            busy = self._send(guard_port, posted)
+            self.assertIn(b"503", busy)
+            self.assertIn(b"Transcription is busy", busy)
+            forwarded = self._send(guard_port, other)
+            self.assertIn(b"200", forwarded)
+            guard._TRANSCRIBE_SLOTS.release()
+            first = self._send(guard_port, posted)
+            second = self._send(guard_port, posted)
+            self.assertIn(b"200", first)
+            self.assertIn(b"200", second)
+            self.assertGreaterEqual(len(seen), 3)
+        finally:
+            stop.set()
+            guard._TRANSCRIBE_SLOTS = original
+
+    def test_chat_gate_returns_503_for_the_third_transcription_and_releases_the_slot(self):
+        import tempfile
+        from http.client import HTTPConnection
+        from http.server import ThreadingHTTPServer
+
+        import lib.chatgate as chatgate
+        from lib.chatgate import Gate
+
+        original = chatgate._TRANSCRIBE_SLOTS
+        chatgate._TRANSCRIBE_SLOTS = threading.BoundedSemaphore(2)
+        release = threading.Event()
+        arrived = threading.Event()
+        accepted = []
+        stop = threading.Event()
+        ready = threading.Event()
+        port_box: list[int] = []
+
+        def upstream() -> None:
+            server = socket.socket()
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(8)
+            port_box.append(server.getsockname()[1])
+            ready.set()
+            while not stop.is_set():
+                server.settimeout(0.2)
+                try:
+                    client, _addr = server.accept()
+                except socket.timeout:
+                    continue
+
+                def work(sock: socket.socket) -> None:
+                    data = b""
+                    sock.settimeout(2)
+                    try:
+                        while b"\r\n\r\n" not in data:
+                            chunk = sock.recv(4096)
+                            if not chunk:
+                                break
+                            data += chunk
+                    except OSError:
+                        sock.close()
+                        return
+                    line = data.split(b"\r\n", 1)[0]
+                    if b"POST /api/v1/audio/transcriptions" in line:
+                        accepted.append(line)
+                        if len(accepted) >= 2:
+                            arrived.set()
+                        release.wait(3)
+                    try:
+                        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    except OSError:
+                        pass
+                    sock.close()
+
+                threading.Thread(target=work, args=(client,), daemon=True).start()
+            server.close()
+
+        thread = threading.Thread(target=upstream, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        gate = Gate(
+            upstream=f"http://127.0.0.1:{port_box[0]}",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "catalog.json",
+            membership_path=root / "members.json",
+            secrets_dir=root / "secrets",
+            sessions_path=root / "sessions.json",
+        )
+        gate._authenticate = lambda headers, touch=True: ("ada@example.edu", None)
+        gate._directory = lambda email, headers: ("keep", ["staff"])
+        server = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler())
+        gate_port = server.server_address[1]
+        gate_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        gate_thread.start()
+
+        def post(path: str) -> tuple[int, bytes]:
+            conn = HTTPConnection("127.0.0.1", gate_port, timeout=5)
+            conn.request(
+                "POST",
+                path,
+                body=b"RIFFxx",
+                headers={"Authorization": "Bearer t", "Content-Type": "audio/wav"},
+            )
+            resp = conn.getresponse()
+            raw = resp.read()
+            status = resp.status
+            conn.close()
+            return status, raw
+
+        results: list[tuple[int, bytes]] = []
+
+        def record() -> None:
+            results.append(post("/api/v1/audio/transcriptions"))
+
+        try:
+            workers = [threading.Thread(target=record) for _ in range(2)]
+            for worker in workers:
+                worker.start()
+            self.assertTrue(arrived.wait(2), results)
+            busy = post("/api/v1/audio/transcriptions")
+            other = post("/api/v1/groups/")
+            self.assertEqual(busy[0], 503)
+            self.assertIn(b"Transcription is busy", busy[1])
+            self.assertEqual(other[0], 200)
+            release.set()
+            for worker in workers:
+                worker.join(3)
+            self.assertEqual(sorted(status for status, _raw in results), [200, 200])
+            again = post("/api/v1/audio/transcriptions")
+            self.assertEqual(again[0], 200)
+            self.assertEqual(chatgate._TRANSCRIBE_SLOTS._value, 2)
+        finally:
+            release.set()
+            stop.set()
+            server.shutdown()
+            server.server_close()
+            thread.join(1)
+            chatgate._TRANSCRIBE_SLOTS = original
+
+    def test_an_encoded_transcription_is_400_and_takes_no_slot(self):
+        import compose.webui_guard as guard
+        from compose.webui_guard import serve
+
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        guard_port = probe.getsockname()[1]
+        probe.close()
+        threading.Thread(
+            target=serve,
+            args=(f"127.0.0.1:{guard_port}", "http://127.0.0.1:1", SECRET),
+            daemon=True,
+        ).start()
+        self._wait(guard_port)
+        before = guard._TRANSCRIBE_SLOTS._value
+        reply = self._send(
+            guard_port,
+            b"POST /api/v1/audio/%74ranscriptions HTTP/1.1\r\nHost: localhost\r\nX-Wingman-Gate: "
+            + SECRET.encode()
+            + b"\r\nContent-Length: 0\r\n\r\n",
+        )
+        self.assertTrue(reply.startswith(b"HTTP/1.1 400"), reply)
+        self.assertIn(b"That address is not accepted.", reply)
+        self.assertEqual(guard._TRANSCRIBE_SLOTS._value, before)
+
     def _wait(self, port: int) -> None:
         for _ in range(50):
             try:

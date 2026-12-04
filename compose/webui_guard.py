@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from lib.gate_http import BUSY_DETAIL, accepted_target, routed_target, transcribe_limit
 from lib.security.gate_secret import HEADER, load_secret, request_allowed
 
 UPSTREAM = os.environ.get("WINGMAN_UPSTREAM", "http://127.0.0.1:8090")
@@ -43,6 +44,15 @@ UPSTREAM_TIMEOUT = (
     b"\r\n"
     + _UPSTREAM_BODY
 )
+_BAD_ADDRESS = b'{"detail":"That address is not accepted."}'
+BAD_ADDRESS = (
+    b"HTTP/1.1 400 Bad Request\r\n"
+    b"Content-Type: application/json\r\n"
+    b"Content-Length: " + str(len(_BAD_ADDRESS)).encode() + b"\r\n"
+    b"Connection: close\r\n"
+    b"\r\n"
+    + _BAD_ADDRESS
+)
 _TOO_LARGE_BODY = b'{"detail":"Request headers did not end."}'
 TOO_LARGE = (
     b"HTTP/1.1 431 Request Header Fields Too Large\r\n"
@@ -64,19 +74,39 @@ def _bounded(raw: str | None, default: float) -> float:
     return value
 
 
-def _upstream_wait(path: str = "") -> float:
+def _upstream_wait(path: str = "", method: str = "") -> float:
     """How long Open WebUI may sit before this guard answers 504.
 
     A knowledge create waits on the embedding call before it sends headers.
     That one route gets its own budget. It stays under chat-gate's budget for
-    the same route, and under ingest's 120 second client. Every other call
-    keeps the short budget.
+    the same route, and under ingest's 120 second client. A transcription
+    waits for the first faster-whisper load, the same 180s as the speech
+    self-test. Every other call keeps the short budget.
     """
-    target = path.split("?", 1)[0].rstrip("/")
+    target = routed_target(path).rstrip("/")
     if target == "/api/v1/knowledge/create":
         # 100s here, 110s at chat-gate, 120s at ingest.
         return min(_bounded(os.environ.get("WINGMAN_GUARD_KNOWLEDGE_TIMEOUT"), 100.0), 100.0)
+    if method.upper() == "POST" and target == "/api/v1/audio/transcriptions":
+        return 180.0
     return _bounded(os.environ.get("WINGMAN_GUARD_UPSTREAM_TIMEOUT"), 45.0)
+
+
+def _transcribe_limit() -> int:
+    """Slot count. The rule lives in lib.gate_http so chat-gate uses the same one."""
+    return transcribe_limit()
+
+
+_TRANSCRIBE_SLOTS = threading.BoundedSemaphore(_transcribe_limit())
+_BUSY_BODY = ('{"detail":"' + BUSY_DETAIL + '"}').encode()
+BUSY = (
+    b"HTTP/1.1 503 Service Unavailable\r\n"
+    b"Content-Type: application/json\r\n"
+    b"Content-Length: " + str(len(_BUSY_BODY)).encode() + b"\r\n"
+    b"Connection: close\r\n"
+    b"\r\n"
+    + _BUSY_BODY
+)
 
 
 def _content_length(head: bytes) -> int:
@@ -218,6 +248,7 @@ def _guard_note(method: str, path: str, elapsed: float, outcome: str) -> None:
 
 def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port: int, secret: str) -> None:
     client.settimeout(15)
+    slot = False
     try:
         raw = b""
         while b"\r\n\r\n" not in raw and len(raw) < 65536:
@@ -241,7 +272,23 @@ def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port:
         request_line = head.split("\r\n", 1)[0].split(" ")
         method = request_line[0] if request_line else ""
         path = _path(head)
-        wait = _upstream_wait(path)
+        raw_target = path.split("?", 1)[0]
+        if not accepted_target(raw_target):
+            try:
+                client.sendall(BAD_ADDRESS)
+            except OSError:
+                pass
+            return
+        target = routed_target(raw_target).rstrip("/")
+        if method.upper() == "POST" and target == "/api/v1/audio/transcriptions":
+            if not _TRANSCRIBE_SLOTS.acquire(blocking=False):
+                try:
+                    client.sendall(BUSY)
+                except OSError:
+                    pass
+                return
+            slot = True
+        wait = _upstream_wait(path, method)
         started = time.monotonic()
         try:
             upstream = socket.create_connection((upstream_host, upstream_port), timeout=wait)
@@ -290,6 +337,8 @@ def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port:
     except OSError:
         return
     finally:
+        if slot:
+            _TRANSCRIBE_SLOTS.release()
         try:
             client.close()
         except OSError:

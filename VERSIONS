@@ -1,7 +1,7 @@
 # Pinned upstream images. Each digest is the registry manifest list, checked 2026-10-22.
 # Docker checks the digest on pull. wingman update refuses a tag whose registry digest moved.
 # Minimums: Open WebUI >=0.11.1, Ollama >=0.40.8, vLLM >=0.18, n8n >=2.41.4, ms-365-mcp-server >=0.137.
-OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.12.3-slim@sha256:5adfb0355bbe4a5860c0ba9482cc0b40f573de3749a21a64cf4789391a14fffc
+OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.12.3@sha256:a537bbe1e6b428820f52ed4a029d7fff97062e24d5cf32c365fba36fd0542def
 OLLAMA_IMAGE=ollama/ollama:0.40.8@sha256:2b8eecdb85aa6ea67c381c8ecffec04b2658496cf2821a8f88b0485bdff198e8
 POSTGRES_IMAGE=pgvector/pgvector:0.8.7-pg16@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
 CADDY_IMAGE=caddy:2.11.7@sha256:3095ad245c353e3bdb27a38f22a095c1cfa9e295ab21c0214c3e72b0e2960525

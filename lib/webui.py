@@ -346,8 +346,111 @@ def join_default_chat_group(client, env: dict, email: str) -> str:
             group_id = str(created["id"])
     if not group_id:
         return ""
-    client.request("POST", f"/api/v1/groups/id/{group_id}/users/add", {"user_ids": [user_id]})
+    try:
+        present = _member_ids(client.request("GET", f"/api/v1/groups/id/{group_id}/members"))
+    except WebUIError:
+        present = set()
+    if user_id in present:
+        return group_name
+    try:
+        client.request("POST", f"/api/v1/groups/id/{group_id}/users/add", {"user_ids": [user_id]})
+    except WebUIError as exc:
+        if exc.status in {400, 409} and "already" in exc.body.lower():
+            return group_name
+        raise
     return group_name
+
+
+def _member_ids(payload) -> set[str]:
+    if isinstance(payload, dict):
+        raw = payload.get("user_ids")
+        if isinstance(raw, list):
+            return {str(item) for item in raw if str(item).strip()}
+        rows = payload.get("items") or payload.get("users") or payload.get("data") or []
+    elif isinstance(payload, list):
+        rows = payload
+    else:
+        rows = []
+    found: set[str] = set()
+    for item in rows:
+        if isinstance(item, str) and item.strip():
+            found.add(item.strip())
+        elif isinstance(item, dict) and item.get("id"):
+            found.add(str(item["id"]))
+    return found
+
+
+def place_install_admin(env: dict, *, base: str = "http://127.0.0.1", timeout: int = 120) -> str:
+    """Add the install admin to the default chat group. Empty when no group is configured."""
+    from lib.access import default_chat_group
+
+    email = str((env or {}).get("WEBUI_ADMIN_EMAIL") or "").strip()
+    if not email or not default_chat_group(env or {}):
+        return ""
+    client = WebUI(base, email, str((env or {}).get("WEBUI_ADMIN_PASSWORD") or ""))
+    request = getattr(client, "request", None)
+    if request is not None:
+
+        def limited(method, path, payload=None, **kwargs):
+            kwargs.setdefault("timeout", timeout)
+            return request(method, path, payload, **kwargs)
+
+        client.request = limited
+    client.signin()
+    return join_default_chat_group(client, env, email)
+
+
+def place_install_admin_when_ready(
+    state,
+    *,
+    attempts: int = 3,
+    pause: float = 1.0,
+    sleep=time.sleep,
+    base: str = "http://127.0.0.1",
+) -> str:
+    """Place the install admin once Open WebUI answers.
+
+    A chat service that is not up yet leaves pending-admin-group. The next
+    service start tries again. An admin who is already in the group stays there.
+    """
+    root = Path(state)
+    env_path = root / "env"
+    pending = root / "pending-admin-group"
+    if not env_path.is_file():
+        return ""
+    from lib.render_env import parse_env
+
+    env = parse_env(env_path.read_text())
+    last = "Open WebUI did not answer."
+    tries = max(1, attempts)
+    for attempt in range(tries):
+        try:
+            group = place_install_admin(env, base=base, timeout=15)
+        except WebUIError as exc:
+            if exc.status not in {0, 502, 503, 504}:
+                print(f"The install admin was not placed in the default chat group. {exc}")
+                return ""
+            last = str(exc)
+        except (OSError, TimeoutError, ValueError) as exc:
+            last = str(exc)
+        else:
+            if pending.exists():
+                pending.unlink()
+            if group:
+                print(f"The install admin is in {group}, which can use the default chat model.")
+            return group
+        if attempt + 1 < tries:
+            sleep(pause)
+    pending.write_text("waiting\n")
+    try:
+        os.chmod(pending, 0o600)
+    except OSError:
+        pass
+    print(
+        "The install admin was not placed in the default chat group. "
+        f"Open WebUI is not up yet ({last}). The next service start will try again."
+    )
+    return ""
 
 
 def encode_upload(path: Path, filename: str) -> tuple[bytes, str]:

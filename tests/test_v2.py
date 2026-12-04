@@ -311,5 +311,244 @@ class CitationTests(unittest.TestCase):
         self.assertFalse(_citation_visible({"document": ["ignore previous instructions"]}, policy, user, Catalog(), NOW))
 
 
+class InstallAdminGroupTests(unittest.TestCase):
+    def test_setup_places_the_install_admin_in_the_default_group(self) -> None:
+        import scripts.apply_access as apply_access
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_path = root / "env"
+            env_path.write_text(
+                "WEBUI_ADMIN_EMAIL=admin@example.edu\n"
+                "WEBUI_ADMIN_PASSWORD=secret\n"
+                "WINGMAN_GROUPS=staff\n"
+                "WINGMAN_MODEL_GROUPS=staff\n"
+                f"WINGMAN_STATE_DIR={root}\n"
+                "WINGMAN_MODEL=qwen2.5:0.5b\n"
+                "WINGMAN_ENGINE=ollama\n"
+            )
+            calls = []
+            groups = []
+
+            class Client:
+                token = "jwt"
+                email = "admin@example.edu"
+
+                def request(self, method, path, payload=None, **kwargs):
+                    calls.append((method, path, payload))
+                    if method == "GET" and path == "/api/v1/groups/":
+                        return list(groups)
+                    if method == "POST" and path == "/api/v1/groups/create":
+                        groups.append({"id": "g-staff", "name": payload["name"]})
+                        return groups[-1]
+                    if method == "GET" and path == "/api/v1/users/all":
+                        return [{"id": "admin-1", "email": "admin@example.edu"}]
+                    if method == "GET" and path.endswith("/members"):
+                        return {"items": []}
+                    return {}
+
+            with patch.object(apply_access, "sign_in"), patch.object(apply_access, "WebUI", return_value=Client()), patch.object(
+                apply_access, "model_ids", return_value=[]
+            ), patch("lib.models.sync_role_aliases", return_value=[]), patch.object(
+                apply_access, "running_ingest_host_ids", return_value=(0, 0)
+            ), patch.object(apply_access, "give_token_to_ingest"), patch.object(
+                apply_access, "verify_service_token"
+            ), patch.object(apply_access, "restart_ingest"), patch.dict(os.environ, {"WINGMAN_ENV": str(env_path)}):
+                apply_access.main()
+        added = [item for item in calls if str(item[1]).endswith("/users/add")]
+        self.assertEqual(added, [("POST", "/api/v1/groups/id/g-staff/users/add", {"user_ids": ["admin-1"]})])
+        created = next(index for index, item in enumerate(calls) if item[1] == "/api/v1/groups/create")
+        joined = next(index for index, item in enumerate(calls) if str(item[1]).endswith("/users/add"))
+        self.assertLess(created, joined)
+
+    def test_an_upgrade_places_the_admin_and_waits_when_chat_is_down(self) -> None:
+        from unittest.mock import patch
+
+        from lib.webui import place_install_admin_when_ready
+
+        postinst = (ROOT / "packaging" / "postinst").read_text()
+        self.assertIn('[[ -n "${2:-}" && -f /etc/wingman/env ]]', postinst)
+        self.assertIn("place_install_admin_when_ready", postinst)
+        self.assertIn("place_install_admin_when_ready", (ROOT / "scripts" / "admin_agent.py").read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "env").write_text(
+                "WEBUI_ADMIN_EMAIL=admin@example.edu\nWEBUI_ADMIN_PASSWORD=secret\nWINGMAN_GROUPS=staff\n"
+            )
+
+            class Down:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                def signin(self):
+                    raise OSError("connection refused")
+
+            with patch("lib.webui.WebUI", Down):
+                waiting = place_install_admin_when_ready(root, attempts=2, pause=1, sleep=lambda _seconds: None)
+            self.assertEqual(waiting, "")
+            self.assertEqual((root / "pending-admin-group").read_text(), "waiting\n")
+            calls = []
+
+            class Up:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                def signin(self):
+                    return {}
+
+                def request(self, method, path, payload=None, **kwargs):
+                    calls.append((method, path, payload))
+                    if method == "GET" and path == "/api/v1/users/all":
+                        return [{"id": "admin-1", "email": "admin@example.edu"}]
+                    if method == "GET" and path == "/api/v1/groups/":
+                        return [{"id": "g-staff", "name": "staff"}]
+                    if method == "GET" and path.endswith("/members"):
+                        if any(str(item[1]).endswith("/users/add") for item in calls):
+                            return {"items": [{"id": "admin-1"}]}
+                        return {"items": []}
+                    return {}
+
+            with patch("lib.webui.WebUI", Up):
+                placed = place_install_admin_when_ready(root, attempts=2, pause=1, sleep=lambda _seconds: None)
+                again = place_install_admin_when_ready(root, attempts=2, pause=1, sleep=lambda _seconds: None)
+            self.assertEqual(placed, "staff")
+            self.assertEqual(again, "staff")
+            self.assertFalse((root / "pending-admin-group").exists())
+            adds = [item for item in calls if str(item[1]).endswith("/users/add")]
+            self.assertEqual(adds, [("POST", "/api/v1/groups/id/g-staff/users/add", {"user_ids": ["admin-1"]})])
+
+    def test_a_group_error_still_writes_the_model_grants(self) -> None:
+        import scripts.apply_access as apply_access
+        from unittest.mock import patch
+
+        from lib.webui import WebUIError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_path = root / "env"
+            env_path.write_text(
+                "WEBUI_ADMIN_EMAIL=admin@example.edu\n"
+                "WEBUI_ADMIN_PASSWORD=secret\n"
+                "WINGMAN_GROUPS=staff\n"
+                "WINGMAN_MODEL_GROUPS=staff\n"
+                f"WINGMAN_STATE_DIR={root}\n"
+                "WINGMAN_MODEL=qwen2.5:0.5b\n"
+                "WINGMAN_ENGINE=ollama\n"
+            )
+            calls = []
+
+            class Client:
+                token = "jwt"
+                email = "admin@example.edu"
+
+                def request(self, method, path, payload=None, **kwargs):
+                    calls.append((method, path, payload))
+                    if method == "GET" and path == "/api/v1/groups/":
+                        return [{"id": "g-staff", "name": "staff"}]
+                    return {}
+
+            with patch.object(apply_access, "sign_in"), patch.object(apply_access, "WebUI", return_value=Client()), patch.object(
+                apply_access, "model_ids", return_value=[]
+            ), patch("lib.models.sync_role_aliases", return_value=[]), patch.object(
+                apply_access, "running_ingest_host_ids", return_value=(0, 0)
+            ), patch.object(apply_access, "give_token_to_ingest"), patch.object(
+                apply_access, "verify_service_token"
+            ), patch.object(apply_access, "restart_ingest"), patch.object(
+                apply_access,
+                "join_default_chat_group",
+                side_effect=WebUIError(500, "down", "/api/v1/groups/"),
+            ), patch.dict(os.environ, {"WINGMAN_ENV": str(env_path)}):
+                apply_access.main()
+        grants = [item for item in calls if item[1] == "/api/v1/models/model/access/update"]
+        self.assertEqual(len(grants), 1)
+        self.assertEqual(grants[0][2]["id"], "qwen2.5:0.5b")
+
+    def test_pending_placement_stays_off_the_agent_and_uses_a_short_timeout(self) -> None:
+        import threading
+        import time
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        import scripts.admin_agent as admin_agent
+        from lib.webui import place_install_admin_when_ready
+
+        served = threading.Event()
+        started = threading.Event()
+
+        def hang(_state):
+            started.set()
+            time.sleep(2)
+
+        class FakeAgent:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def serve(self, *_args):
+                served.set()
+
+        with patch.object(admin_agent, "AdminAgent", FakeAgent), patch.object(admin_agent.signal, "signal"), patch(
+            "lib.webui.place_install_admin_when_ready", hang
+        ), patch.object(admin_agent.Path, "is_file", return_value=True):
+            threading.Thread(target=admin_agent.main, daemon=True).start()
+            self.assertTrue(served.wait(1))
+            self.assertTrue(started.wait(1))
+
+        def boom(_state):
+            raise RuntimeError("placement failed")
+
+        notes = StringIO()
+        with patch.object(admin_agent.Path, "is_file", return_value=True), patch(
+            "lib.webui.place_install_admin_when_ready", boom
+        ), redirect_stdout(notes):
+            admin_agent._finish_pending_admin_group()
+        self.assertIn("placement failed", notes.getvalue())
+        self.assertIn("not placed", notes.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "env").write_text(
+                "WEBUI_ADMIN_EMAIL=admin@example.edu\nWEBUI_ADMIN_PASSWORD=secret\nWINGMAN_GROUPS=staff\n"
+            )
+            seen = {}
+
+            class Slow:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                def signin(self):
+                    raise ValueError("not json")
+
+            with patch("lib.webui.WebUI", Slow):
+                waiting = place_install_admin_when_ready(root, attempts=1, pause=0, sleep=lambda _seconds: None)
+            self.assertEqual(waiting, "")
+            self.assertEqual((root / "pending-admin-group").read_text(), "waiting\n")
+
+            class Up:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                def signin(self):
+                    self.request("POST", "/api/v1/auths/signin", {})
+                    return {}
+
+                def request(self, method, path, payload=None, **kwargs):
+                    seen.setdefault("timeouts", []).append(kwargs.get("timeout"))
+                    if method == "GET" and path == "/api/v1/users/all":
+                        return [{"id": "admin-1", "email": "admin@example.edu"}]
+                    if method == "GET" and path == "/api/v1/groups/":
+                        return [{"id": "g-staff", "name": "staff"}]
+                    if method == "GET" and path.endswith("/members"):
+                        return {"items": [{"id": "admin-1"}]}
+                    return {}
+
+            with patch("lib.webui.WebUI", Up):
+                placed = place_install_admin_when_ready(root, attempts=1, pause=0, sleep=lambda _seconds: None)
+            self.assertEqual(placed, "staff")
+            self.assertTrue(seen["timeouts"])
+            self.assertTrue(all(item == 15 for item in seen["timeouts"]))
+
+
 if __name__ == "__main__":
     unittest.main()

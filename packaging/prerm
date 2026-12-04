@@ -8,7 +8,9 @@ fi
 
 if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl disable --now wingman-setup.service || true
-  systemctl disable --now localdesk-setup.service || true
+  if [[ -f /lib/systemd/system/localdesk-setup.service || -f /usr/lib/systemd/system/localdesk-setup.service || -f /etc/systemd/system/localdesk-setup.service ]]; then
+    systemctl disable --now localdesk-setup.service >/dev/null 2>&1 || true
+  fi
 fi
 
 # Upgrade must leave the admin agent running until the new files are in place.

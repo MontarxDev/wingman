@@ -965,7 +965,7 @@ ADMIN_HELP: tuple[Help, ...] = (
             "The speed line is a planning estimate, not a measured benchmark.",
         ),
         (
-            "The base weights are not in the package and are not downloaded.",
+            "Transcription uses the speech model installed on this server.",
             "Speaker labels are not added. No trusted local diarization option is enabled.",
             "A long recording on CPU can take several times the meeting length.",
         ),
@@ -1200,18 +1200,34 @@ ADMIN_HELP: tuple[Help, ...] = (
 )
 
 
+def _speech_model_installed() -> bool:
+    """The snapshot is on disk. Help does not re-hash the pins on every request."""
+    try:
+        from lib.models import FASTER_WHISPER, installed_model_dir
+
+        folder = installed_model_dir(FASTER_WHISPER)
+        return (folder / "config.json").is_file() or (folder / "model.bin").is_file()
+    except OSError:
+        return False
+
+
 def help_catalog() -> list[dict]:
-    rows = [
-        {
-            "id": item.id,
-            "title": item.title,
-            "what": item.what,
-            "pros": list(item.pros),
-            "cons": list(item.cons),
-            "recommended": item.recommended,
-        }
-        for item in ADMIN_HELP
-    ]
+    speech_ready = _speech_model_installed()
+    rows = []
+    for item in ADMIN_HELP:
+        cons = list(item.cons)
+        if item.id == "copilot-meetings" and not speech_ready:
+            cons = [line for line in cons if "speech model installed" not in line]
+        rows.append(
+            {
+                "id": item.id,
+                "title": item.title,
+                "what": item.what,
+                "pros": list(item.pros),
+                "cons": cons,
+                "recommended": item.recommended,
+            }
+        )
     for key in ("engine", "retention", "alerts", "content-log", "sessions"):
         for option in OPTIONS[key]:
             rows.append(

@@ -359,6 +359,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "WINGMAN_AUTO_REBOOT": answers.get("auto_reboot") or "off",
             "WINGMAN_TLS_SOURCE": answers.get("tls_source") or "acme",
             "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_OFFLINE": "1",
             "WINGMAN_NETWORK_MODE": answers.get("network_mode") or "airgap",
             "WINGMAN_OLLAMA_PULL": "0" if (answers.get("network_mode") or "airgap") == "airgap" else "1",
             "WINGMAN_RERANKER_REVISION": (find_candidate(reranker).revision if reranker and find_candidate(reranker) else ""),
@@ -502,6 +503,9 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
         brand = normalize_record({}, org_name=answers.get("org_name") or "Wingman")
     env["WINGMAN_ORG_NAME"] = brand["organization_name"]
     apply_webui_env(env, brand)
+    from lib.models import publish_local_model_settings
+
+    publish_local_model_settings(env)
     return env
 
 
@@ -520,7 +524,7 @@ MAINTENANCE_HTML = """<!DOCTYPE html>
 </body>
 </html>
 """
-# Hashes are the three inline scripts in Open WebUI v0.12.3-slim index.html.
+# Hashes are the three inline scripts in Open WebUI v0.12.3 index.html.
 # style-src allows the style attributes Svelte sets. There is no unsafe-eval.
 CHAT_CSP = (
     "default-src 'self'; "
