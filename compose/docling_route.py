@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from lib.docling_v2 import NOT_READY, fallback_response, is_scanned_pdf, prepare_request
+from lib.docling_v2 import NOT_READY, document_bytes, fallback_response, is_scanned_pdf, prepare_request
 
 _CONVERT = {"/v1/convert/file", "/v1/convert/file/async"}
 _HOP = {"host", "content-length", "transfer-encoding", "connection"}
@@ -74,14 +74,15 @@ class Handler(BaseHTTPRequestHandler):
         headers = {key: value for key, value in self.headers.items() if key.lower() not in _HOP}
         if content_type:
             headers["Content-Type"] = content_type
-        timeout = 25 if raw.startswith(b"%PDF") and not is_scanned_pdf(raw) else 620
+        pdf = document_bytes(raw) if raw else b""
+        timeout = 25 if pdf.startswith(b"%PDF") and not is_scanned_pdf(pdf) else 620
         request = Request(upstream.rstrip("/") + self.path, data=body or None, headers=headers, method=self.command)
         try:
             response = urlopen(request, timeout=timeout)
         except HTTPError as exc:
             response = exc
         except (URLError, TimeoutError, OSError):
-            if raw.startswith(b"%PDF") and b"/Font" in raw[:200_000]:
+            if pdf.startswith(b"%PDF") and b"/Font" in pdf[:200_000]:
                 finished = fallback_response(raw, healthy=False)
                 if finished is not None:
                     self._send(*finished)

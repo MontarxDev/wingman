@@ -15,27 +15,36 @@ install_readable() {
 
 ROOT="${WINGMAN_ROOT:-/opt/wingman}"
 
-# The desktop shortcut runs `wingman admin` as a normal user. This check used
-# to run before the admin subcommand. /opt/wingman is mode 0750, so a desktop
-# user cannot read it, and the command stopped here. /etc/wingman/admin.url
-# is mode 0644 and is enough to print and open the console.
+# The desktop shortcut runs `wingman admin` as a normal user. /opt/wingman and
+# /etc/wingman are mode 0750, so a user who is not in group wingman cannot
+# read the address stored there. /usr/lib/wingman is mode 0755 and holds a
+# second copy of that address.
+LAYOUT="${WINGMAN_LAYOUT_ROOT:-}"
 open_admin_for_desktop_user() {
-  local url_file="${WINGMAN_ADMIN_URL_FILE:-/etc/wingman/admin.url}"
-  local url=""
-  if [[ -r "${url_file}" ]]; then
-    IFS= read -r url < "${url_file}" || true
+  local candidate url=""
+  local files=()
+  if [[ -n "${WINGMAN_ADMIN_URL_FILE:-}" ]]; then
+    files+=("${WINGMAN_ADMIN_URL_FILE}")
   fi
-  url="${url//$'\r'/}"
-  if [[ -z "${url}" ]]; then
-    return 1
-  fi
-  printf '%s\n' "${url}"
-  if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "${url}" >/dev/null 2>&1 || true
-  else
-    echo "Open that address in a browser. A desktop menu entry is named Open Wingman Admin."
-  fi
-  return 0
+  files+=("${LAYOUT}/usr/lib/wingman/admin.url" "${LAYOUT}/etc/wingman/admin.url")
+  for candidate in "${files[@]}"; do
+    if [[ ! -r "${candidate}" ]]; then
+      continue
+    fi
+    IFS= read -r url < "${candidate}" || true
+    url="${url//$'\r'/}"
+    if [[ -z "${url}" ]]; then
+      continue
+    fi
+    printf '%s\n' "${url}"
+    if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v xdg-open >/dev/null 2>&1; then
+      xdg-open "${url}" >/dev/null 2>&1 || true
+    else
+      echo "Open that address in a browser. A desktop menu entry is named Open Wingman Admin."
+    fi
+    return 0
+  done
+  return 1
 }
 
 if [[ "${1:-}" == "admin" ]] && open_admin_for_desktop_user; then

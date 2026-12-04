@@ -39,6 +39,17 @@ def _totp_for(email: str) -> str:
     return totp_code(secret, int(time.time()))
 
 
+def _redirect_target(current: str, location: str) -> str:
+    return urllib.parse.urljoin(current, location.strip())
+
+
+def _https_loopback(url: str) -> bool:
+    """https://127.0.0.1 has no SNI. A redirect there stays unanswered."""
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").strip("[]").lower()
+    return parsed.scheme == "https" and host in {"127.0.0.1", "localhost", "::1"}
+
+
 class WebUIError(RuntimeError):
     def __init__(self, status: int, body: str, path: str):
         super().__init__(f"{path} -> {status}: {body[:500]}")
@@ -110,7 +121,7 @@ class WebUI:
         self._remember_token(str(data.get("token") or ""))
         return data
 
-    def request(self, method: str, path: str, payload=None, *, auth: bool = True, ok=(200, 201), timeout: int = 120, _retry: bool = False):
+    def request(self, method: str, path: str, payload=None, *, auth: bool = True, ok=(200, 201), timeout: int = 120, _retry: bool = False, _redirected: bool = False, _url: str | None = None):
         body = None if payload is None else json.dumps(payload).encode()
         headers = {"Accept": "application/json", **self.extra_headers}
         if payload is not None:
@@ -119,17 +130,37 @@ class WebUI:
             if not self.token:
                 self.reauth()
             headers["Authorization"] = f"Bearer {self.token}"
-        request = urllib.request.Request(self.base_url + path, data=body, headers=headers, method=method)
+        target = _url or (self.base_url + path)
+        location = ""
         try:
             # Do not follow a 308 onto https://127.0.0.1. That handshake has no SNI.
+            # A 301 from the public name is re-sent once, still as POST.
             from lib.setup import open_without_redirect
 
-            with open_without_redirect(self.base_url + path, timeout=timeout, data=body, headers=headers, method=method) as response:
+            with open_without_redirect(target, timeout=timeout, data=body, headers=headers, method=method) as response:
                 raw = response.read().decode()
                 status = response.status
+                found = getattr(response, "headers", None)
+                location = (found.get("Location") if found is not None else "") or ""
         except urllib.error.HTTPError as exc:
             raw = exc.read().decode()
             status = exc.code
+            if exc.headers is not None:
+                location = exc.headers.get("Location") or ""
+        if status in {301, 302, 307, 308} and not _redirected and location:
+            follow = _redirect_target(target, location)
+            if not _https_loopback(follow):
+                return self.request(
+                    method,
+                    path,
+                    payload,
+                    auth=auth,
+                    ok=ok,
+                    timeout=timeout,
+                    _retry=_retry,
+                    _redirected=True,
+                    _url=follow,
+                )
         if status == 401 and auth and not _retry:
             self._forget_token()
             self.reauth(force=True)

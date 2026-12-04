@@ -23,7 +23,7 @@ from lib.render_env import DOCLING_PARAMS, build_env, load_versions
 from lib.setup import normalize, profiles_for
 
 ROOT = Path(__file__).resolve().parents[1]
-OCR = '{"pipeline":"standard","do_ocr":true,"ocr_engine":"tesseract","ocr_lang":["eng"],"table_mode":"accurate"}'
+OCR = '{"pipeline":"standard","do_ocr":true,"ocr_lang":["eng"],"ocr_custom_config":{"kind":"tesseract_cli","lang":["eng"],"psm":1},"table_mode":"accurate"}'
 
 
 def _answers() -> dict:
@@ -57,6 +57,8 @@ class DoclingDefaultTests(unittest.TestCase):
         env = build_env(_answers(), versions, {})
         self.assertEqual(env["DOCLING_PARAMS"], OCR)
         self.assertEqual(DOCLING_PARAMS, OCR)
+        self.assertIn('"psm":1', DOCLING_PARAMS)
+        self.assertIn("tesseract_cli", DOCLING_PARAMS)
         self.assertEqual(env["DOCLING_SERVER_URL"], "http://docling-route:5001")
         self.assertEqual(env["WINGMAN_DOCLING_VLM"], "0")
         self.assertNotIn("docling-vlm", profiles_for(env))
@@ -266,6 +268,85 @@ class ImageGuardTests(unittest.TestCase):
         refused = tag_loaded_image("Loaded image ID: sha256:deadbeef\n", [pin], mismatch)
         self.assertIn("does not match a pinned image", refused)
         self.assertIn("sha256:ffff", refused)
+
+    def test_the_loaded_image_id_matches_the_pin_when_repo_digests_are_empty(self) -> None:
+        from lib.docling_v2 import tag_loaded_image
+
+        loaded = "sha256:01150ae379e663bfd8667a499d056f0ec6464fc2952c5ca01f7af58216239453"
+        pin = "quay.io/docling-project/docling-serve-cpu:v1.41.0@" + loaded
+        mismatch_id = "sha256:d9b8459d4e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293"
+        bare = loaded.split(":", 1)[1]
+        tagged: list[list[str]] = []
+
+        def runner(argv, **_kwargs):
+            if argv[1] == "tag":
+                tagged.append(list(argv))
+                return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            ref = argv[-1]
+            # RepoDigests is empty. The image id is only on the load line.
+            if ref == loaded:
+                return type("R", (), {"returncode": 0, "stdout": "null\n", "stderr": ""})()
+            if tagged:
+                return type("R", (), {"returncode": 0, "stdout": loaded + "\n", "stderr": ""})()
+            return type("R", (), {"returncode": 1, "stdout": "", "stderr": "Error: No such image"})()
+
+        note = tag_loaded_image("Loaded image ID: " + loaded + "\n", [pin], runner)
+        self.assertEqual(
+            tagged,
+            [["docker", "tag", loaded, "quay.io/docling-project/docling-serve-cpu:v1.41.0"]],
+        )
+        self.assertIn("Imported and tagged quay.io/docling-project/docling-serve-cpu:v1.41.0", note)
+        self.assertIn("The pin resolves", note)
+
+        tagged.clear()
+
+        def named(argv, **_kwargs):
+            if argv[1] == "tag":
+                tagged.append(list(argv))
+                return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            ref = argv[-1]
+            # The named tar's inspect id is bare hex. RepoDigests is null.
+            if ref == "quay.io/docling-project/docling-serve-cpu:v1.41.0":
+                return type("R", (), {"returncode": 0, "stdout": bare + " null\n", "stderr": ""})()
+            if tagged:
+                return type("R", (), {"returncode": 0, "stdout": loaded + "\n", "stderr": ""})()
+            return type("R", (), {"returncode": 1, "stdout": "", "stderr": "Error: No such image"})()
+
+        named_note = tag_loaded_image(
+            "Loaded image: quay.io/docling-project/docling-serve-cpu:v1.41.0\n",
+            [pin],
+            named,
+        )
+        self.assertEqual(
+            tagged,
+            [["docker", "tag", "quay.io/docling-project/docling-serve-cpu:v1.41.0", "quay.io/docling-project/docling-serve-cpu:v1.41.0"]],
+        )
+        self.assertIn("The pin resolves", named_note)
+
+        def mismatch(argv, **_kwargs):
+            if argv[1] == "tag":
+                raise AssertionError("a mismatched digest was tagged")
+            return type("R", (), {"returncode": 0, "stdout": "null\n", "stderr": ""})()
+
+        refused = tag_loaded_image("Loaded image ID: " + mismatch_id + "\n", [pin], mismatch)
+        self.assertIn("does not match a pinned image", refused)
+        self.assertIn(mismatch_id, refused)
+        self.assertNotIn("Imported and tagged", refused)
+
+    def test_a_text_pdf_in_a_form_is_read_and_a_scan_is_not(self) -> None:
+        from lib.docling_v2 import NOT_READY, fallback_response
+
+        text = b"%PDF-1.4\n/Font <</F1 1 0 R>>\n(Hello) Tj\n%%EOF\n"
+        scan = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+        _ctype, text_form = _multipart({}, text)
+        _ctype, scan_form = _multipart({}, scan)
+        self.assertFalse(text_form.startswith(b"%PDF"))
+        status, payload = fallback_response(text_form, healthy=False)
+        self.assertEqual(status, 200)
+        self.assertIn(b"Hello", payload)
+        status, payload = fallback_response(scan_form, healthy=False)
+        self.assertEqual(status, 503)
+        self.assertIn(NOT_READY.encode(), payload)
 
 
 class SpeechHelpTests(unittest.TestCase):

@@ -336,6 +336,57 @@ class CoverageTests(unittest.TestCase):
         finally:
             locked.chmod(0o755)
 
+    def test_admin_prints_the_url_when_etc_wingman_cannot_be_traversed(self):
+        self.assertNotEqual(os.geteuid(), 0)
+        layout = Path(self.tmp.name) / "layout"
+        etc = layout / "etc" / "wingman"
+        etc.mkdir(parents=True)
+        hidden = etc / "admin.url"
+        hidden.write_text("https://hidden.example/admin\n")
+        public = layout / "usr" / "lib" / "wingman" / "admin.url"
+        public.parent.mkdir(parents=True)
+        public.write_text("https://assistant.example.edu/admin\n")
+        public.chmod(0o644)
+        etc.chmod(0)
+        locked = layout / "opt" / "wingman"
+        locked.mkdir(parents=True)
+        locked.chmod(0)
+        script = ROOT / "bin" / "wingman"
+        env = os.environ.copy()
+        env["WINGMAN_ROOT"] = str(locked)
+        env["WINGMAN_LAYOUT_ROOT"] = str(layout)
+        env.pop("WINGMAN_ADMIN_URL_FILE", None)
+        env.pop("DISPLAY", None)
+        env.pop("WAYLAND_DISPLAY", None)
+        postinst = (ROOT / "packaging" / "postinst").read_text()
+        self.assertIn("/usr/lib/wingman/admin.url", postinst)
+        self.assertNotIn("xdg-open", postinst)
+        try:
+            opened = subprocess.run(
+                ["bash", str(script), "admin"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(opened.returncode, 0, opened.stderr)
+            self.assertIn("https://assistant.example.edu/admin", opened.stdout)
+            self.assertNotIn("needs root", opened.stderr)
+            public.unlink()
+            refused = subprocess.run(
+                ["bash", str(script), "admin"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("wingman needs root for this command", refused.stderr)
+            self.assertNotIn("https://", refused.stdout)
+        finally:
+            etc.chmod(0o755)
+            locked.chmod(0o755)
+
     def test_import_names_the_folder_the_admin_service_can_see(self):
         session = self.login()
         from lib.admin.agent import AgentError
@@ -425,7 +476,46 @@ class CoverageTests(unittest.TestCase):
             refused = self.agent.updates_import({"path": str(tar), "confirm": "IMPORT"}, "admin")
         self.assertEqual(tagged, [])
         self.assertFalse(refused["imported"])
+        self.assertFalse(refused["pin_resolves"])
         self.assertIn("does not match a pinned image", refused["note"])
+
+    def test_import_tags_the_manifest_pin_for_the_loaded_image_id(self):
+        loaded = "sha256:01150ae379e663bfd8667a499d056f0ec6464fc2952c5ca01f7af58216239453"
+        pin = "quay.io/docling-project/docling-serve-cpu:v1.41.0@" + loaded
+        mismatch = "sha256:d9b8459d4e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293"
+        old = "quay.io/docling-project/docling-serve-cpu:v1.37.0@" + mismatch
+        (self.install / "VERSIONS").write_text(f"DOCLING_IMAGE={pin}\n")
+        (self.state / "env").write_text(f"DOCLING_IMAGE={old}\n")
+        folder = Path(self.tmp.name) / "imports-pin"
+        folder.mkdir()
+        tar = folder / "docling.tar"
+        tar.write_bytes(b"tar")
+        self.agent.import_dir = folder
+        self.agent.execute = True
+        tagged: list[list[str]] = []
+
+        def runner(argv, **_kwargs):
+            if argv[:3] == ["docker", "load", "-i"]:
+                return subprocess.CompletedProcess(argv, 0, f"Loaded image ID: {loaded}\n", "")
+            if argv[:2] == ["docker", "tag"]:
+                tagged.append(list(argv))
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[:3] == ["docker", "image", "inspect"]:
+                if tagged:
+                    return subprocess.CompletedProcess(argv, 0, loaded + "\n", "")
+                return subprocess.CompletedProcess(argv, 0, "null\n", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        self.agent.runner = runner
+        with mock.patch("shutil.which", return_value="/usr/bin/docker"):
+            result = self.agent.updates_import({"path": str(tar), "confirm": "IMPORT"}, "admin")
+        self.assertEqual(
+            tagged,
+            [["docker", "tag", loaded, "quay.io/docling-project/docling-serve-cpu:v1.41.0"]],
+        )
+        self.assertTrue(result["imported"])
+        self.assertTrue(result["pin_resolves"])
+        self.assertEqual(result["tagged"], "quay.io/docling-project/docling-serve-cpu:v1.41.0")
 
     def test_invite_uses_the_compose_service_not_the_container_name(self):
         session = self.login()
@@ -465,7 +555,7 @@ class CoverageTests(unittest.TestCase):
         with mock.patch("lib.webui.WebUI", Factory):
             invited = self.agent.dispatch("access.invite", {"email": "ada@example.edu", "name": "Ada"}, session)
         self.assertTrue(invited["password"])
-        self.assertEqual(created["base"], "https://assistant.example.edu")
+        self.assertEqual(created["base"], "http://127.0.0.1")
         self.assertEqual(created["email"], "admin@example.edu")
 
         bare = {"Name": "open-webui", "State": "running", "Health": "healthy"}

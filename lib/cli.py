@@ -190,17 +190,27 @@ def cmd_install(args) -> None:
     print(result["domain_help"])
 
 
+def _url_line(path: Path) -> str:
+    try:
+        line = path.read_text(encoding="utf-8").strip().splitlines()[0].strip()
+    except OSError:
+        return ""
+    if line.startswith("http://") or line.startswith("https://"):
+        return line.split()[0]
+    return ""
+
+
 def admin_url(state: Path | None = None) -> str:
     """The admin address. A world-readable file is enough for a normal desktop user."""
     state = state or setup.STATE
-    url_file = state / "admin.url"
-    if url_file.is_file():
-        try:
-            line = url_file.read_text(encoding="utf-8").strip().splitlines()[0].strip()
-        except OSError:
-            line = ""
-        if line.startswith("http://") or line.startswith("https://"):
-            return line.split()[0]
+    found = _url_line(state / "admin.url")
+    if found:
+        return found
+    from lib.render_env import public_admin_url_path
+
+    found = _url_line(public_admin_url_path())
+    if found:
+        return found
     try:
         env = parse_env((state / "env").read_text(encoding="utf-8"))
     except OSError:

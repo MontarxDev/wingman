@@ -269,6 +269,51 @@ class SpliceTests(unittest.TestCase):
                         client.signin()
                     self.assertEqual(signin.exception.status, 308)
                     self.assertIn("/api/v1/auths/signin", signin.exception.path)
+
+                    class Once(BaseHTTPRequestHandler):
+                        def do_POST(self):
+                            if self.path == "/api/v1/auths/signin":
+                                self.send_response(301)
+                                self.send_header("Location", "/api/v1/auths/signin/followed")
+                                self.end_headers()
+                                return
+                            if self.path == "/api/v1/auths/signin/followed":
+                                body = b'{"token":"abc"}'
+                                self.send_response(200)
+                                self.send_header("Content-Type", "application/json")
+                                self.send_header("Content-Length", str(len(body)))
+                                self.end_headers()
+                                self.wfile.write(body)
+                                return
+                            self.send_response(301)
+                            self.send_header("Location", "https://127.0.0.1/api/v1/auths/signin")
+                            self.end_headers()
+
+                        def log_message(self, fmt, *args):
+                            return
+
+                    followed = ThreadingHTTPServer(("127.0.0.1", 0), Once)
+                    threading.Thread(target=followed.serve_forever, daemon=True).start()
+                    try:
+                        client = WebUI(
+                            f"http://127.0.0.1:{followed.server_address[1]}",
+                            "admin@example.edu",
+                            "secret",
+                        )
+                        signed = client.signin()
+                        self.assertEqual(signed["token"], "abc")
+                        with self.assertRaises(WebUIError) as local:
+                            client.request("POST", "/local", {"email": "a", "password": "b"}, auth=False)
+                        self.assertEqual(local.exception.status, 301)
+                    finally:
+                        try:
+                            followed.shutdown()
+                        except Exception:
+                            pass
+                        try:
+                            followed.server_close()
+                        except Exception:
+                            pass
                 finally:
                     if server is not None:
                         if started:

@@ -2707,13 +2707,17 @@ class AdminAgent:
         return resolved
 
     def _image_pins(self) -> list[str]:
-        env = self._env()
-        pins = []
-        for key in ("DOCLING_IMAGE", "DOCLING_GPU_IMAGE", "DOCLING_VLM_GPU_IMAGE"):
-            value = str(env.get(key) or "").strip()
-            if "@sha256:" in value and value not in pins:
-                pins.append(value)
-        return pins
+        from lib.docling_v2 import pinned_images
+        from lib.render_env import load_versions
+
+        versions: dict[str, str] = {}
+        path = self.install / "VERSIONS"
+        if path.is_file():
+            try:
+                versions = load_versions(path)
+            except OSError:
+                versions = {}
+        return pinned_images(self._env(), versions)
 
     def updates_import(self, args: dict, actor: str) -> dict:
         del actor
@@ -2735,7 +2739,11 @@ class AdminAgent:
 
         note = tag_loaded_image(text, self._image_pins(), self.runner)
         imported = note.startswith("Imported and tagged ")
-        return {"imported": imported, "note": note}
+        resolves = "The pin resolves." in note
+        tagged = ""
+        if imported:
+            tagged = note.split("Imported and tagged ", 1)[1].split(". The pin resolves", 1)[0].strip()
+        return {"imported": imported, "pin_resolves": resolves, "tagged": tagged, "note": note}
 
     def _components(self):
         from lib.components import ComponentBook
@@ -3480,8 +3488,11 @@ class AdminAgent:
         from lib.webui import WebUI
 
         env = self._env()
-        base = str(env.get("WEBUI_URL") or "https://127.0.0.1").rstrip("/") or "https://127.0.0.1"
-        return WebUI(base, env.get("WEBUI_ADMIN_EMAIL", ""), env.get("WEBUI_ADMIN_PASSWORD", ""))
+        # Invite runs on this computer. The public WEBUI_URL is what a browser
+        # uses, and Caddy answers that name with a 301 to https. http://127.0.0.1
+        # is the local site and is not redirected. The container name
+        # open-webui does not resolve here, and port 8080 is the guard.
+        return WebUI("http://127.0.0.1", env.get("WEBUI_ADMIN_EMAIL", ""), env.get("WEBUI_ADMIN_PASSWORD", ""))
 
     def access_invite(self, args: dict, actor: str) -> dict:
         del actor

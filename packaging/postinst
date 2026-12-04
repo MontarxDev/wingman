@@ -103,6 +103,13 @@ except Exception as exc:
 PY
 fi
 
+# /etc/wingman is mode 0750. Copy the address to a directory a desktop user
+# can traverse, so `wingman admin` works without adding that user to the group.
+if [[ -r /etc/wingman/admin.url ]]; then
+  install -d -m 0755 /usr/lib/wingman
+  install -m 0644 /etc/wingman/admin.url /usr/lib/wingman/admin.url
+fi
+
 if [[ -f /etc/wingman/env || -f /etc/localdesk/env ]]; then
   echo "Wingman is already configured. The setup wizard was not started."
   echo "Open Wingman Admin from the desktop menu, or the address ending in /admin."

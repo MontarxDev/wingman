@@ -303,19 +303,79 @@ def loaded_image_id(text: str) -> str:
     return ""
 
 
+def _digest_token(value: str) -> str:
+    """Hex of a digest, with or without the sha256: prefix. Short ids stay short."""
+    text = (value or "").strip()
+    if "@" in text:
+        text = text.rsplit("@", 1)[1].strip()
+    lower = text.lower()
+    if lower.startswith("sha256:"):
+        lower = lower[7:]
+    if re.fullmatch(r"[0-9a-f]{12,64}", lower):
+        return lower
+    return ""
+
+
+def _same_digest(left: str, right: str) -> bool:
+    """True when two digests are the same id, including sha256: against bare hex."""
+    a, b = _digest_token(left), _digest_token(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, long = (a, b) if len(a) <= len(b) else (b, a)
+    return len(short) >= 12 and long.startswith(short)
+
+
+def _digests_in(text: str) -> list[str]:
+    found: list[str] = []
+    for match in re.findall(r"sha256:([0-9a-fA-F]{12,64})", text or ""):
+        token = match.lower()
+        if token not in found:
+            found.append(token)
+    for match in re.findall(r"(?<![0-9a-fA-F])([0-9a-fA-F]{64})(?![0-9a-fA-F])", text or ""):
+        token = match.lower()
+        if token not in found:
+            found.append(token)
+    return found
+
+
+def pinned_images(env: dict | None, versions: dict | None = None) -> list[str]:
+    """Target pins from the manifest, then whatever the current env still names."""
+    pins: list[str] = []
+    for source in (versions or {}, env or {}):
+        for key in IMAGE_KEYS:
+            value = str(source.get(key) or "").strip()
+            if "@sha256:" in value and value not in pins:
+                pins.append(value)
+    return pins
+
+
 def tag_loaded_image(load_output: str, pins: list[str], runner) -> str:
-    """Tag an untagged load to the pinned repo:tag when the digest matches."""
+    """Tag a loaded tar to the pinned repo:tag when the digest matches.
+
+    A `docker load` of an untagged tar has no RepoDigests. The loaded image id
+    is the same digest the pin names, with or without a sha256: prefix. Matching
+    only the text of RepoDigests misses that id.
+    """
     loaded = loaded_image_id(load_output)
     if not loaded:
         return "The image tar did not name an image. It was not tagged."
     _ok, described = _inspect(loaded, runner)
+    seen: list[str] = []
+    loaded_digest = _digest_token(loaded)
+    if loaded_digest:
+        seen.append(loaded_digest)
+    for token in _digests_in(described):
+        if token not in seen:
+            seen.append(token)
     matched = ""
     for candidate in pins:
         candidate = (candidate or "").strip()
         if "@" not in candidate:
             continue
         digest = candidate.split("@", 1)[1].strip()
-        if digest and digest in described:
+        if any(_same_digest(digest, item) for item in seen) or (digest and digest in (described or "")):
             matched = candidate
             break
     if not matched:
@@ -425,11 +485,25 @@ def _services_for(existing: dict, env: dict, *base: str) -> list[str]:
     return services
 
 
+def document_bytes(body: bytes) -> bytes:
+    """The PDF inside a multipart upload. A raw PDF is returned unchanged."""
+    if body.startswith(b"%PDF"):
+        return body
+    start = body.find(b"%PDF")
+    if start < 0:
+        return body
+    end = body.rfind(b"%%EOF")
+    if end >= start:
+        return body[start : end + len(b"%%EOF")]
+    return body[start:]
+
+
 def reader_decision(body: bytes, *, healthy: bool) -> str:
     """forward, text, or refuse. A text PDF is one that names a font."""
     if healthy:
         return "forward"
-    if body.startswith(b"%PDF") and b"/Font" in body[:200_000]:
+    pdf = document_bytes(body)
+    if pdf.startswith(b"%PDF") and b"/Font" in pdf[:200_000]:
         return "text"
     return "refuse"
 
@@ -518,7 +592,7 @@ def fallback_response(body: bytes, *, healthy: bool) -> tuple[int, bytes] | None
     if decision == "forward":
         return None
     if decision == "text":
-        text = pdf_text(body)
+        text = pdf_text(document_bytes(body))
         if text:
             return 200, text_document(text)
     return 503, json.dumps({"detail": NOT_READY}).encode()

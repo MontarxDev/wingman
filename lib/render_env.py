@@ -33,7 +33,11 @@ MS365_SCOPES = "Mail.Read Calendars.Read Files.Read User.Read"
 MS365_DRAFT_SCOPES = "Mail.ReadWrite Calendars.Read Files.Read User.Read"
 # Exact tool names. send-mail and send-draft-message are intentionally absent.
 MS365_DRAFT_TOOLS = "^(list-mail-messages|get-mail-message|create-draft-email|list-calendar-events|find-meeting-times)$"
-# Open WebUI sends these form fields to Docling. OCR is on, English, accurate tables.
+# Open WebUI sends these form fields to Docling. OCR is on, English, accurate
+# tables. psm 1 is Tesseract's automatic page segmentation with orientation
+# detection, so a page scanned upside down is read upright. The engine is
+# named in ocr_custom_config. Setting ocr_engine as well makes docling-serve
+# reject the request.
 def docling_params_json(answers: dict | None = None) -> str:
     """OCR stays on unless an admin turns Document OCR off."""
     params = json.loads(DOCLING_PARAMS)
@@ -46,8 +50,8 @@ DOCLING_PARAMS = json.dumps(
     {
         "pipeline": "standard",
         "do_ocr": True,
-        "ocr_engine": "tesseract",
         "ocr_lang": ["eng"],
+        "ocr_custom_config": {"kind": "tesseract_cli", "lang": ["eng"], "psm": 1},
         "table_mode": "accurate",
     },
     separators=(",", ":"),
@@ -98,15 +102,33 @@ def format_env(values: dict[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def public_admin_url_path() -> Path:
+    """World-readable copy. /etc/wingman stays mode 0750 and is not traversable."""
+    override = os.environ.get("WINGMAN_PUBLIC_ADMIN_URL", "").strip()
+    if override:
+        return Path(override)
+    layout = os.environ.get("WINGMAN_LAYOUT_ROOT", "").strip()
+    root = Path(layout) if layout else Path("/")
+    return root / "usr/lib/wingman/admin.url"
+
+
 def publish_admin_url(state: Path, env: dict) -> None:
     """Write the admin address where a normal user can read it. No secrets."""
     base = str(env.get("WEBUI_URL") or "").rstrip("/")
     if not (base.startswith("http://") or base.startswith("https://")):
         return
+    text = base + "/admin\n"
     path = Path(state) / "admin.url"
-    path.write_text(base + "/admin\n")
+    path.write_text(text)
     try:
         os.chmod(path, 0o644)
+    except OSError:
+        pass
+    try:
+        public = public_admin_url_path()
+        public.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
+        public.write_text(text)
+        os.chmod(public, 0o644)
     except OSError:
         pass
 

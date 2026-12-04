@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.3
+
+- `wingman admin` reads `/usr/lib/wingman/admin.url`. `/etc/wingman` stays mode 0750, so a desktop user who is not in group wingman can still open the console. An upgrade copies the existing address into that file.
+- Invite calls chat at `http://127.0.0.1`, the local site that is not redirected. A 301, 302, 307, or 308 is sent again once as the same POST. A redirect to `https://127.0.0.1` is still refused.
+- Import update file tags a loaded image when its id is the pinned digest, with or without a `sha256:` prefix, including when RepoDigests is empty. The pin list is the manifest in `VERSIONS` and the current env. A different digest, such as `sha256:d9b8459d…`, is still not tagged.
+- A text PDF uploaded as a form is read with the basic reader when document reading is down. A scan still says it was not read.
+- OCR asks Tesseract for page orientation (`psm` 1) so a page scanned upside down is read upright. The extract-status delay of about 420 seconds is Open WebUI's own status poll. Wingman does not set a 420 second timer. The timers Wingman does set are 25, 45, 60, 100, 110, 600, and 620 seconds.
+
 ## 1.1.2
 
 - `wingman admin` prints and opens the address for a normal user before the root check. The desktop shortcut uses that command.
