@@ -27,6 +27,7 @@ IMPORT_NOTE = (
     "Open Admin, then Updates, and use Import update file to load the image tar."
 )
 NOT_READY = "Document reading is not ready. This file was not read."
+OCR_READY = "Document OCR is updated. Document reading is ready."
 CONTAINER = "localdesk-docling-1"
 
 # Docling Serve reads a nested model as one JSON form field.
@@ -187,31 +188,94 @@ def _save(answers: dict, env: dict) -> None:
     _write_params(env)
 
 
-def image_loaded(reference: str, runner=None) -> bool:
-    """True only when `docker image inspect` can see this image locally."""
-    reference = (reference or "").strip()
-    if not reference or any(char in reference for char in "\n\r \t"):
-        return False
-    run = runner or subprocess.run
+def _repo_and_tag(name: str) -> tuple[str, str]:
+    slash = name.rfind("/")
+    colon = name.rfind(":")
+    if colon > slash:
+        return name[:colon], name[colon + 1 :]
+    return name, ""
+
+
+def image_forms(reference: str) -> list[str]:
+    """`repo:tag@sha256:digest` is often not a name Docker will inspect.
+
+    The image is still local when `repo@sha256:digest` or the image id works.
+    """
+    reference = reference.strip()
+    forms = [reference]
+    if "@sha256:" in reference:
+        name, digest = reference.split("@", 1)
+        digest = digest.strip()
+        repo, _tag = _repo_and_tag(name)
+        if repo and digest:
+            forms.append(f"{repo}@{digest}")
+        if digest:
+            forms.append(digest)
+    seen: list[str] = []
+    for item in forms:
+        if item and item not in seen:
+            seen.append(item)
+    return seen
+
+
+def _inspect_result(completed) -> tuple[bool, str]:
+    if isinstance(completed, str):
+        text = completed.strip()
+        ok = bool(text) and "No such image" not in text and "Error" not in text
+        return ok, text
+    ok = getattr(completed, "returncode", 1) == 0
+    text = ((getattr(completed, "stdout", None) or "") + (getattr(completed, "stderr", None) or "")).strip()
+    return ok, text
+
+
+def _inspect(reference: str, runner) -> tuple[bool, str]:
     try:
-        completed = run(
-            ["docker", "image", "inspect", "--format", "{{.Id}}", reference],
+        completed = runner(
+            ["docker", "image", "inspect", "--format", "{{.Id}} {{json .RepoDigests}}", reference],
             capture_output=True,
             text=True,
             check=False,
         )
     except (OSError, TypeError):
+        return False, ""
+    return _inspect_result(completed)
+
+
+def image_loaded(reference: str, runner=None) -> bool:
+    """True only when this image is local.
+
+    A pin of the form `repo:tag@sha256:digest` is loaded when Docker can see
+    `repo@sha256:digest`, the image id, or a local `repo:tag` whose id or
+    RepoDigests contain that digest.
+    """
+    reference = (reference or "").strip()
+    if not reference or any(char in reference for char in "\n\r \t"):
         return False
-    if isinstance(completed, str):
-        text = completed.strip()
-        return bool(text) and "No such image" not in text and "Error" not in text
-    return getattr(completed, "returncode", 1) == 0
+    run = runner or subprocess.run
+    for form in image_forms(reference):
+        ok, _text = _inspect(form, run)
+        if ok:
+            return True
+    if "@sha256:" not in reference:
+        return False
+    name, digest = reference.split("@", 1)
+    digest = digest.strip()
+    repo, tag = _repo_and_tag(name)
+    if not (repo and tag and digest):
+        return False
+    ok, text = _inspect(f"{repo}:{tag}", run)
+    return bool(ok and digest in text)
 
 
-def keep_loaded_images(proposed: dict, current: dict, runner=None) -> tuple[dict, str]:
-    """Keep the current pin when the proposed image is not loaded on this computer."""
+def keep_loaded_images(proposed: dict, current: dict, runner=None, announce=None) -> tuple[dict, str]:
+    """Keep the current pin when the proposed image is not loaded on this computer.
+
+    `announce` names the pins whose absence should be told to the operator.
+    A missing image that this operation does not use stays on the old pin
+    without replacing a success note.
+    """
     env = dict(proposed)
-    blocked = False
+    missing: list[str] = []
     for key in IMAGE_KEYS:
         new = str(proposed.get(key) or "").strip()
         old = str(current.get(key) or "").strip()
@@ -220,8 +284,57 @@ def keep_loaded_images(proposed: dict, current: dict, runner=None) -> tuple[dict
         if image_loaded(new, runner):
             continue
         env[key] = old
-        blocked = True
-    return env, IMPORT_NOTE if blocked else ""
+        missing.append(key)
+    if not missing:
+        return env, ""
+    told = set(IMAGE_KEYS if announce is None else announce)
+    if any(key in told for key in missing):
+        return env, IMPORT_NOTE
+    return env, ""
+
+
+def loaded_image_id(text: str) -> str:
+    """The id or name from `docker load`. A digest tar loads without a tag."""
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        lowered = stripped.lower()
+        if lowered.startswith("loaded image id:") or lowered.startswith("loaded image:"):
+            return stripped.split(":", 1)[1].strip()
+    return ""
+
+
+def tag_loaded_image(load_output: str, pins: list[str], runner) -> str:
+    """Tag an untagged load to the pinned repo:tag when the digest matches."""
+    loaded = loaded_image_id(load_output)
+    if not loaded:
+        return "The image tar did not name an image. It was not tagged."
+    _ok, described = _inspect(loaded, runner)
+    matched = ""
+    for candidate in pins:
+        candidate = (candidate or "").strip()
+        if "@" not in candidate:
+            continue
+        digest = candidate.split("@", 1)[1].strip()
+        if digest and digest in described:
+            matched = candidate
+            break
+    if not matched:
+        shown = loaded
+        for token in described.replace('"', " ").replace(",", " ").replace("[", " ").replace("]", " ").split():
+            if "@sha256:" in token:
+                shown = token.split("@", 1)[1]
+                break
+            if token.startswith("sha256:") and shown == loaded:
+                shown = token
+        return f"The loaded image digest {shown} does not match a pinned image. It was not tagged."
+    repo_tag = matched.split("@", 1)[0]
+    try:
+        runner(["docker", "tag", loaded, repo_tag], capture_output=True, text=True, check=False)
+    except (OSError, TypeError):
+        return f"The loaded image matches the pin, but it could not be tagged {repo_tag}."
+    if image_loaded(matched, runner):
+        return f"Imported and tagged {repo_tag}. The pin resolves."
+    return f"The image was tagged {repo_tag}, but the pin {matched} still does not resolve."
 
 
 def _write_params(env: dict) -> None:
@@ -486,7 +599,7 @@ def disable(progress=None) -> str:
     answers, existing, versions = _load_switch()
     answers["docling_vlm"] = False
     proposed = build_env(answers, versions, existing)
-    env, note = keep_loaded_images(proposed, existing)
+    env, note = keep_loaded_images(proposed, existing, announce={"DOCLING_IMAGE"})
     _save(answers, env)
     (STATE / "docling-vlm.yml").unlink(missing_ok=True)
     _compose(env, print, "rm", "-sf", "docling-vlm", extra_profiles=("docling-vlm",))
@@ -515,10 +628,10 @@ def apply_ocr(progress=None) -> str:
     progress = progress or (lambda message: print(message))
     answers, existing, versions = _load_switch()
     proposed = build_env(answers, versions, existing)
-    env, note = keep_loaded_images(proposed, existing)
+    env, note = keep_loaded_images(proposed, existing, announce={"DOCLING_IMAGE"})
     _save(answers, env)
     services = _services_for(existing, env, "docling", "docling-route", "open-webui")
     _finish(progress, env, services=services)
-    message = note or "Document OCR is updated. Document reading is ready."
+    message = note or OCR_READY
     print(message)
     return message

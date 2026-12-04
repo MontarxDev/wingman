@@ -6,6 +6,7 @@ import fcntl
 import hmac
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -230,6 +231,16 @@ def _name(value: str) -> str:
     if not text or "/" in text or "\\" in text or text in {".", ".."} or ".." in text:
         raise AgentError("That name is not allowed.")
     return text
+
+
+# PrivateTmp hides the host /var/tmp from this process. Image tars are read here.
+IMPORT_DIR = "/var/lib/wingman/imports"
+_STAMP_RE = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)")
+
+
+def _line_stamp(line: str) -> str:
+    match = _STAMP_RE.search(line or "")
+    return match.group(1) if match else ""
 
 
 LONG_JOBS = {
@@ -2663,18 +2674,51 @@ class AdminAgent:
         self._run(["wingman", "update", "--yes"])
         return {"ran": True, "plan": plan}
 
+    def _import_dir(self) -> Path:
+        override = getattr(self, "import_dir", None)
+        return Path(override) if override else Path(IMPORT_DIR)
+
+    def _import_notice(self) -> str:
+        return (
+            f"Copy the image tar to {IMPORT_DIR}. "
+            "The admin service cannot see /var/tmp or a home directory."
+        )
+
+    def _accepted_import(self, raw: str) -> Path:
+        if not raw or "\x00" in raw or raw.startswith("-"):
+            raise AgentError("Type the path of the image tar on this server.")
+        folder = self._import_dir()
+        candidate = Path(raw)
+        try:
+            if not candidate.is_absolute():
+                candidate = folder / candidate
+            folder.mkdir(parents=True, exist_ok=True)
+            resolved = candidate.resolve()
+            root = folder.resolve()
+        except OSError as exc:
+            raise AgentError(self._import_notice()) from exc
+        if resolved.parent != root:
+            raise AgentError(self._import_notice())
+        name = resolved.name.lower()
+        if not (name.endswith(".tar.gz") or name.endswith(".tgz") or name.endswith(".tar")):
+            raise AgentError("Import update file loads an image tar. The file name should end in .tar or .tar.gz.")
+        if not resolved.is_file():
+            raise AgentError(self._import_notice())
+        return resolved
+
+    def _image_pins(self) -> list[str]:
+        env = self._env()
+        pins = []
+        for key in ("DOCLING_IMAGE", "DOCLING_GPU_IMAGE", "DOCLING_VLM_GPU_IMAGE"):
+            value = str(env.get(key) or "").strip()
+            if "@sha256:" in value and value not in pins:
+                pins.append(value)
+        return pins
+
     def updates_import(self, args: dict, actor: str) -> dict:
         del actor
         self._confirm(args, "IMPORT")
-        raw = str(args.get("path") or "").strip()
-        if not raw or "\x00" in raw or raw.startswith("-"):
-            raise AgentError("Type the path of the image tar on this server.")
-        path = Path(raw)
-        if not path.is_file():
-            raise AgentError("That file is not on this server. Copy the image tar here first, then Import update file.")
-        name = path.name.lower()
-        if not (name.endswith(".tar") or name.endswith(".tar.gz") or name.endswith(".tgz")):
-            raise AgentError("Import update file loads an image tar. The file name should end in .tar or .tar.gz.")
+        path = self._accepted_import(str(args.get("path") or "").strip())
         self._phase("starting")
         if not self.execute:
             return {
@@ -2686,8 +2730,12 @@ class AdminAgent:
         text = self._run(["docker", "load", "-i", str(path)])
         lowered = text.lower()
         if "no such file" in lowered or lowered.startswith("error") or "permission denied" in lowered:
-            raise AgentError("The image tar did not load. Copy the file onto this server and try Import update file again.")
-        return {"imported": True, "note": "The image file was imported. Turn the feature on again."}
+            raise AgentError(self._import_notice())
+        from lib.docling_v2 import tag_loaded_image
+
+        note = tag_loaded_image(text, self._image_pins(), self.runner)
+        imported = note.startswith("Imported and tagged ")
+        return {"imported": imported, "note": note}
 
     def _components(self):
         from lib.components import ComponentBook
@@ -3169,23 +3217,23 @@ class AdminAgent:
         lines, next_cursor, total = self._follow(service, cursor)
         if query:
             lines = [line for line in lines if query in line.lower()]
+        if not lines and not cursor:
+            return {
+                "service": service,
+                "text": "No lines yet. The service may still be starting, or it is not installed.",
+                "offset": 0,
+                "cursor": next_cursor or "",
+                "waiting": True,
+            }
         if cursor:
             shown = lines
             waiting = not shown
             position = total
         elif offset:
-            shown = lines[offset:]
+            shown = lines[offset:] if offset < len(lines) else []
             waiting = not shown
-            position = len(lines)
+            position = total or len(lines)
         else:
-            if not lines:
-                return {
-                    "service": service,
-                    "text": "No lines yet. The service may still be starting, or it is not installed.",
-                    "offset": 0,
-                    "cursor": next_cursor,
-                    "waiting": True,
-                }
             shown = lines[-80:]
             waiting = False
             position = total or len(lines)
@@ -3193,33 +3241,54 @@ class AdminAgent:
             "service": service,
             "text": "\n".join(shown),
             "offset": position,
-            "cursor": next_cursor,
+            "cursor": next_cursor or "",
             "waiting": waiting,
         }
 
     def _follow(self, service: str, cursor: str) -> tuple[list[str], str, int]:
         path = self.data / "logs" / f"{service}.log"
         if path.exists():
-            all_lines = path.read_text(errors="replace").splitlines()
-            start = 0
-            if cursor.startswith("lines:"):
-                try:
-                    start = int(cursor.split(":", 1)[1] or "0")
-                except ValueError:
-                    start = 0
-            if start < 0:
-                start = 0
-            return all_lines[start:], f"lines:{len(all_lines)}", len(all_lines)
-        since = cursor if cursor and not cursor.startswith("lines:") else ""
-        lines, last = self._docker_logs(service, since)
-        if lines or last:
-            return lines, last or since, len(lines)
-        journal, stamp = self._journal_lines(service, since)
-        return journal, stamp or since, len(journal)
+            return self._file_follow(path, cursor)
+        if cursor.startswith("journal:"):
+            lines, next_cursor = self._journal_lines(service, cursor)
+            return lines, next_cursor, len(lines)
+        lines, next_cursor = self._docker_logs(service, cursor)
+        if lines or next_cursor:
+            return lines, next_cursor, len(lines)
+        lines, next_cursor = self._journal_lines(service, cursor)
+        return lines, next_cursor, len(lines)
 
-    def _docker_logs(self, service: str, since: str) -> tuple[list[str], str]:
+    def _file_follow(self, path: Path, cursor: str) -> tuple[list[str], str, int]:
+        data = path.read_bytes()
+        if cursor.startswith("lines:"):
+            try:
+                index = int(cursor.split(":", 1)[1] or "0")
+            except ValueError:
+                index = 0
+            lines = data.decode("utf-8", "replace").splitlines()
+            if index < 0:
+                index = 0
+            return lines[index:], f"byte:{len(data)}", len(data)
+        start = 0
+        if cursor.startswith("byte:"):
+            try:
+                start = int(cursor.split(":", 1)[1] or "0")
+            except ValueError:
+                start = 0
+        if start < 0:
+            start = 0
+        if start > len(data):
+            start = len(data)
+        if cursor.startswith("byte:"):
+            lines = data[start:].decode("utf-8", "replace").splitlines()
+            return lines, f"byte:{len(data)}", len(data)
+        lines = data.decode("utf-8", "replace").splitlines()
+        return lines, f"byte:{len(data)}", len(data)
+
+    def _docker_logs(self, service: str, cursor: str) -> tuple[list[str], str]:
         if shutil.which("docker") is None:
-            return [], since
+            return [], ""
+        since = cursor.split(":", 1)[1] if cursor.startswith("since:") else ""
         argv = ["logs", "--timestamps"]
         if since:
             argv.extend(["--since", since])
@@ -3228,32 +3297,40 @@ class AdminAgent:
         argv.append(service)
         text = self._run(self._compose_argv(*argv))
         if not text or text.startswith("No log") or "no such service" in text.lower():
-            return [], since
-        return self._after_stamp(text.splitlines(), since)
+            return [], ""
+        kept, last = self._after_stamp(text.splitlines(), since)
+        return kept, f"since:{last}" if last else ""
 
-    def _journal_lines(self, service: str, since: str) -> tuple[list[str], str]:
+    def _journal_lines(self, service: str, cursor: str) -> tuple[list[str], str]:
         if shutil.which("journalctl") is None:
-            return [], since
-        argv = ["journalctl", "-u", f"wingman-{service}", "--no-pager", "-o", "short-iso"]
-        if since:
-            argv.extend(["--since", since])
+            return [], ""
+        token = cursor.split(":", 1)[1] if cursor.startswith("journal:") else ""
+        argv = ["journalctl", "-u", f"wingman-{service}", "--no-pager", "-o", "short-iso", "--show-cursor"]
+        if token:
+            argv.extend(["--after-cursor", token])
         else:
             argv.extend(["-n", "200"])
         text = self._run(argv)
         lowered = (text or "").lower()
         if not text or "no entries" in lowered or "failed" in lowered or "not found" in lowered or "cannot" in lowered:
-            return [], since
-        return self._after_stamp(text.splitlines(), since)
+            return [], f"journal:{token}" if token else ""
+        lines = []
+        for line in text.splitlines():
+            if line.startswith("-- cursor:"):
+                token = line[len("-- cursor:") :].strip()
+                continue
+            lines.append(line)
+        return lines, f"journal:{token}" if token else ""
 
     def _after_stamp(self, lines: list[str], since: str) -> tuple[list[str], str]:
         kept: list[str] = []
-        last = since
+        last = ""
         for line in lines:
-            stamp = line.split(" ", 1)[0]
-            if since and stamp <= since:
+            stamp = _line_stamp(line)
+            if since and stamp and stamp <= since:
                 continue
             kept.append(line)
-            if len(stamp) >= 20 and stamp[0].isdigit():
+            if stamp:
                 last = stamp
         return kept, last
 
@@ -3368,13 +3445,51 @@ class AdminAgent:
             "note": "Saved. These names are read the next time the allowlist is applied.",
         }
 
+    def _row_is_service(self, row: dict, service: str) -> bool:
+        if str(row.get("Service") or "") == service:
+            return True
+        labels = row.get("Labels") or row.get("labels") or ""
+        if isinstance(labels, dict):
+            return str(labels.get("com.docker.compose.service") or "") == service
+        return f"com.docker.compose.service={service}" in str(labels)
+
+    def _chat_service_up(self) -> bool:
+        """Chat is the compose service open-webui.
+
+        The container name is localdesk-open-webui-1. A container literally
+        named open-webui is not that service.
+        """
+        text = self._run(self._compose_argv("ps", "--format", "json", "open-webui"))
+        for row in self._compose_rows(text):
+            if not self._row_is_service(row, "open-webui"):
+                continue
+            health = str(row.get("Health") or "").lower()
+            state = str(row.get("State") or row.get("Status") or "").lower()
+            if "unhealthy" in health or "exited" in state or "dead" in state:
+                return False
+            if health == "healthy" or "running" in state or state == "up":
+                return True
+        return False
+
+    def _chat_client(self):
+        client = getattr(self, "webui", None)
+        if client is not None:
+            return client
+        if not self._chat_service_up():
+            return None
+        from lib.webui import WebUI
+
+        env = self._env()
+        base = str(env.get("WEBUI_URL") or "https://127.0.0.1").rstrip("/") or "https://127.0.0.1"
+        return WebUI(base, env.get("WEBUI_ADMIN_EMAIL", ""), env.get("WEBUI_ADMIN_PASSWORD", ""))
+
     def access_invite(self, args: dict, actor: str) -> dict:
         del actor
         email = str(args.get("email") or "").strip()
         if "@" not in email or " " in email:
             raise AgentError("Type a work email.")
         name = str(args.get("name") or "").strip() or email.split("@")[0]
-        client = getattr(self, "webui", None)
+        client = self._chat_client()
         if client is None:
             raise AgentError("Chat is not answering yet. Wait until Overview shows the chat service up, then press Invite again.")
         from lib.retrieval import enroll_totp
@@ -3452,7 +3567,7 @@ class AdminAgent:
             return preview
         self._confirm(args, "APPLY")
         self._reauth(args, actor)
-        client = getattr(self, "webui", None)
+        client = self._chat_client()
         if client is None:
             raise AgentError("Chat is not answering yet. The snapshot is saved. Press Apply again when chat is up.")
         from lib.gui_actions import apply_snapshot

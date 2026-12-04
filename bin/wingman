@@ -13,7 +13,35 @@ install_readable() {
   can_read_file "${ROOT}/lib/setup.py" && can_read_file "${ROOT}/lib/cli.py"
 }
 
-ROOT="/opt/wingman"
+ROOT="${WINGMAN_ROOT:-/opt/wingman}"
+
+# The desktop shortcut runs `wingman admin` as a normal user. This check used
+# to run before the admin subcommand. /opt/wingman is mode 0750, so a desktop
+# user cannot read it, and the command stopped here. /etc/wingman/admin.url
+# is mode 0644 and is enough to print and open the console.
+open_admin_for_desktop_user() {
+  local url_file="${WINGMAN_ADMIN_URL_FILE:-/etc/wingman/admin.url}"
+  local url=""
+  if [[ -r "${url_file}" ]]; then
+    IFS= read -r url < "${url_file}" || true
+  fi
+  url="${url//$'\r'/}"
+  if [[ -z "${url}" ]]; then
+    return 1
+  fi
+  printf '%s\n' "${url}"
+  if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "${url}" >/dev/null 2>&1 || true
+  else
+    echo "Open that address in a browser. A desktop menu entry is named Open Wingman Admin."
+  fi
+  return 0
+}
+
+if [[ "${1:-}" == "admin" ]] && open_admin_for_desktop_user; then
+  exit 0
+fi
+
 if [[ -d "${ROOT}" ]] && ! install_readable; then
   if [[ $# -gt 0 ]]; then
     echo "wingman needs root for this command: run sudo wingman $*, or ask an administrator." >&2

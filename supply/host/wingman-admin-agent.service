@@ -17,6 +17,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
+# PrivateTmp hides the host /var/tmp. Image tars are read from /var/lib/wingman/imports.
 ReadWritePaths=/etc/wingman /srv/wingman /run/wingman /var/lib/wingman /var/log
 
 [Install]

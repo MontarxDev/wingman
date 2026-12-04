@@ -1,11 +1,14 @@
 """Admin and installer paths that used to be command-line only."""
 
 import json
+import os
+import subprocess
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from lib.admin.agent import AdminAgent
+from lib.admin.agent import IMPORT_DIR, AdminAgent
 from lib.cli import build_parser
 from lib.models import Hardware
 from lib.security.controls import totp_code
@@ -202,7 +205,8 @@ class CoverageTests(unittest.TestCase):
         first_page = self.agent.dispatch("logs.tail", {"service": "docling"}, session)
         self.assertIn("line 89", first_page["text"])
         self.assertNotIn("line 0\n", first_page["text"] + "\n")
-        self.assertTrue(str(first_page["cursor"]).startswith("lines:"))
+        self.assertTrue(str(first_page["cursor"]).startswith("byte:"))
+        self.assertEqual(int(str(first_page["cursor"]).split(":", 1)[1]), (folder / "docling.log").stat().st_size)
         (folder / "docling.log").write_text(many + "line 90\n")
         followed = self.agent.dispatch(
             "logs.tail",
@@ -211,6 +215,23 @@ class CoverageTests(unittest.TestCase):
         )
         self.assertIn("line 90", followed["text"])
         self.assertNotIn("line 89", followed["text"])
+        rows = "".join(f"row {index}\n" for index in range(15))
+        (folder / "caddy.log").write_text(rows)
+        opened = self.agent.dispatch("logs.tail", {"service": "caddy"}, session)
+        self.assertTrue(opened["cursor"])
+        self.assertTrue(str(opened["cursor"]).startswith("byte:"))
+        self.assertEqual(int(str(opened["cursor"]).split(":", 1)[1]), (folder / "caddy.log").stat().st_size)
+        repeated = self.agent.dispatch(
+            "logs.tail",
+            {"service": "caddy", "cursor": opened["cursor"], "offset": opened["offset"]},
+            session,
+        )
+        self.assertEqual(repeated["text"], "")
+        self.assertNotIn("row 14", repeated["text"])
+        (folder / "caddy.log").write_text(rows + "row 15\n")
+        grown = self.agent.dispatch("logs.tail", {"service": "caddy", "cursor": opened["cursor"]}, session)
+        self.assertEqual(grown["text"], "row 15")
+        self.assertNotIn("row 14", grown["text"])
 
     def test_the_installer_asks_the_new_questions_one_at_a_time(self):
         installer = build_installer(Hardware(ram_gb=16, cpu_cores=8, disk_free_gb=80, gpus=()), chassis="3")
@@ -275,6 +296,243 @@ class CoverageTests(unittest.TestCase):
         self.assertNotIn("secret-value", review)
         self.assertNotIn("m365-secret", review)
 
+    def test_admin_prints_the_url_before_the_root_gate(self):
+        folder = Path(self.tmp.name) / "desktop"
+        folder.mkdir()
+        locked = folder / "opt"
+        locked.mkdir()
+        # Mode 000 is unreadable even by the owner. That is the same refusal
+        # /opt/wingman mode 0750 causes for a user who is not in group wingman.
+        locked.chmod(0)
+        url_file = folder / "admin.url"
+        url_file.write_text("https://assistant.example.edu/admin\n")
+        url_file.chmod(0o644)
+        script = ROOT / "bin" / "wingman"
+        env = os.environ.copy()
+        env["WINGMAN_ROOT"] = str(locked)
+        env["WINGMAN_ADMIN_URL_FILE"] = str(url_file)
+        env.pop("DISPLAY", None)
+        env.pop("WAYLAND_DISPLAY", None)
+        try:
+            opened = subprocess.run(
+                ["bash", str(script), "admin"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(opened.returncode, 0, opened.stderr)
+            self.assertIn("https://assistant.example.edu/admin", opened.stdout)
+            self.assertNotIn("needs root", opened.stderr)
+            refused = subprocess.run(
+                ["bash", str(script), "status"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("wingman needs root for this command", refused.stderr)
+        finally:
+            locked.chmod(0o755)
+
+    def test_import_names_the_folder_the_admin_service_can_see(self):
+        session = self.login()
+        from lib.admin.agent import AgentError
+
+        folder = Path(self.tmp.name) / "imports"
+        folder.mkdir()
+        self.agent.import_dir = folder
+        outside = Path(self.tmp.name) / "var-tmp"
+        outside.mkdir()
+        tar = outside / "docling.tar"
+        tar.write_bytes(b"tar")
+        self.assertTrue(tar.is_file())
+        with self.assertRaises(AgentError) as caught:
+            self.agent.dispatch(
+                "updates.import",
+                {"path": str(tar), "confirm": "IMPORT", "totp": self.totp(0)},
+                session,
+            )
+        self.assertIn(IMPORT_DIR, str(caught.exception))
+        self.assertIn("/var/tmp", str(caught.exception))
+        self.assertNotIn("not on this server", str(caught.exception))
+        notes = folder / "notes.txt"
+        notes.write_text("nope")
+        with self.assertRaises(AgentError) as extension:
+            self.agent.dispatch(
+                "updates.import",
+                {"path": str(notes), "confirm": "IMPORT", "totp": self.totp(1)},
+                session,
+            )
+        self.assertIn(".tar", str(extension.exception))
+        ready = folder / "docling.tar"
+        ready.write_bytes(b"tar")
+        result = self.agent.dispatch(
+            "updates.import",
+            {"path": str(ready), "confirm": "IMPORT", "totp": self.totp(2)},
+            session,
+        )
+        self.assertIn("ready", result["note"])
+
+    def test_import_tags_an_untagged_image_and_reports_a_digest_mismatch(self):
+        pin = "quay.io/docling-project/docling-serve-cpu:v1.41.0@sha256:01150ae3"
+        folder = Path(self.tmp.name) / "imports"
+        folder.mkdir()
+        tar = folder / "docling.tar"
+        tar.write_bytes(b"tar")
+        self.agent.import_dir = folder
+        self.agent.execute = True
+        (self.state / "env").write_text(f"DOCLING_IMAGE={pin}\n")
+        tagged: list[list[str]] = []
+
+        def runner(argv, **_kwargs):
+            if argv[:3] == ["docker", "load", "-i"]:
+                return subprocess.CompletedProcess(argv, 0, "Loaded image ID: sha256:deadbeef\n", "")
+            if argv[:2] == ["docker", "tag"]:
+                tagged.append(list(argv))
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[:3] == ["docker", "image", "inspect"]:
+                ref = argv[-1]
+                if ref == "sha256:deadbeef" and not tagged:
+                    body = 'sha256:deadbeef ["quay.io/docling-project/docling-serve-cpu@sha256:01150ae3"]\n'
+                    return subprocess.CompletedProcess(argv, 0, body, "")
+                if tagged:
+                    return subprocess.CompletedProcess(argv, 0, "sha256:deadbeef\n", "")
+                return subprocess.CompletedProcess(argv, 1, "", "Error: No such image")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        self.agent.runner = runner
+        with mock.patch("shutil.which", return_value="/usr/bin/docker"):
+            loaded = self.agent.updates_import({"path": str(tar), "confirm": "IMPORT"}, "admin")
+        self.assertEqual(tagged, [["docker", "tag", "sha256:deadbeef", "quay.io/docling-project/docling-serve-cpu:v1.41.0"]])
+        self.assertTrue(loaded["imported"])
+        self.assertIn("The pin resolves", loaded["note"])
+
+        tagged.clear()
+
+        def mismatch(argv, **_kwargs):
+            if argv[:2] == ["docker", "tag"]:
+                tagged.append(list(argv))
+            if argv[:3] == ["docker", "load", "-i"]:
+                return subprocess.CompletedProcess(argv, 0, "Loaded image ID: sha256:deadbeef\n", "")
+            if argv[:3] == ["docker", "image", "inspect"]:
+                return subprocess.CompletedProcess(argv, 0, 'sha256:deadbeef ["repo@sha256:ffff"]\n', "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        self.agent.runner = mismatch
+        with mock.patch("shutil.which", return_value="/usr/bin/docker"):
+            refused = self.agent.updates_import({"path": str(tar), "confirm": "IMPORT"}, "admin")
+        self.assertEqual(tagged, [])
+        self.assertFalse(refused["imported"])
+        self.assertIn("does not match a pinned image", refused["note"])
+
+    def test_invite_uses_the_compose_service_not_the_container_name(self):
+        session = self.login()
+        from lib.admin.agent import AgentError
+
+        healthy = {
+            "Service": "open-webui",
+            "Name": "localdesk-open-webui-1",
+            "State": "running",
+            "Health": "healthy",
+            "Labels": "com.docker.compose.service=open-webui,com.docker.compose.project=localdesk",
+        }
+        created = {}
+
+        class Factory:
+            def __init__(self, base, email, password):
+                created["base"] = base
+                created["email"] = email
+                created["password"] = password
+                self.inner = FakeChat()
+
+            def signin(self):
+                return self.inner.signin()
+
+            def request(self, method, path, body=None):
+                return self.inner.request(method, path, body)
+
+        def runner(argv, **_kwargs):
+            if "ps" in argv and "open-webui" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(healthy) + "\n", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        self.agent.runner = runner
+        (self.state / "env").write_text(
+            "WEBUI_URL=https://assistant.example.edu\nWEBUI_ADMIN_EMAIL=admin@example.edu\nWEBUI_ADMIN_PASSWORD=secret\n"
+        )
+        with mock.patch("lib.webui.WebUI", Factory):
+            invited = self.agent.dispatch("access.invite", {"email": "ada@example.edu", "name": "Ada"}, session)
+        self.assertTrue(invited["password"])
+        self.assertEqual(created["base"], "https://assistant.example.edu")
+        self.assertEqual(created["email"], "admin@example.edu")
+
+        bare = {"Name": "open-webui", "State": "running", "Health": "healthy"}
+
+        def named(argv, **_kwargs):
+            if "ps" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(bare) + "\n", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        self.agent.runner = named
+        with self.assertRaises(AgentError) as caught:
+            self.agent.dispatch("access.invite", {"email": "bea@example.edu", "name": "Bea"}, session)
+        self.assertIn("Chat is not answering yet", str(caught.exception))
+
+    def test_docker_and_journal_follow_do_not_repeat_the_last_line(self):
+        session = self.login()
+        lines = [
+            f"localdesk-docling-1  | 2026-12-04T15:00:{index:02d}.000000000Z line {index}" for index in range(15)
+        ]
+
+        def docker(argv, **_kwargs):
+            if "--since" in argv:
+                body = lines[-1] + "\nlocaldesk-docling-1  | 2026-12-04T15:01:00.000000000Z line new\n"
+            else:
+                body = "\n".join(lines) + "\n"
+            return subprocess.CompletedProcess(argv, 0, body, "")
+
+        self.agent.runner = docker
+        with mock.patch("shutil.which", side_effect=lambda name: "/usr/bin/docker" if name == "docker" else None):
+            first = self.agent.dispatch("logs.tail", {"service": "speech"}, session)
+            self.assertTrue(first["cursor"])
+            self.assertTrue(str(first["cursor"]).startswith("since:"))
+            self.assertIn("line 14", first["text"])
+            second = self.agent.dispatch(
+                "logs.tail",
+                {"service": "speech", "cursor": first["cursor"], "offset": first["offset"]},
+                session,
+            )
+        self.assertIn("line new", second["text"])
+        self.assertNotIn("line 14", second["text"])
+
+        journal = "\n".join(f"2026-12-04T15:00:{index:02d}Z line {index}" for index in range(15))
+        journal += "\n-- cursor: s=abc123\n"
+        seen = []
+
+        def journal_runner(argv, **_kwargs):
+            seen.append(list(argv))
+            if "--after-cursor" in argv:
+                body = "2026-12-04T15:01:00Z line new\n-- cursor: s=def456\n"
+            else:
+                body = journal
+            return subprocess.CompletedProcess(argv, 0, body, "")
+
+        self.agent.runner = journal_runner
+        with mock.patch("shutil.which", side_effect=lambda name: "/usr/bin/journalctl" if name == "journalctl" else None):
+            opened = self.agent.dispatch("logs.tail", {"service": "whisper"}, session)
+            self.assertEqual(opened["cursor"], "journal:s=abc123")
+            followed = self.agent.dispatch(
+                "logs.tail",
+                {"service": "whisper", "cursor": opened["cursor"], "offset": opened["offset"]},
+                session,
+            )
+        self.assertIn("--after-cursor", seen[-1])
+        self.assertIn("s=abc123", seen[-1])
+        self.assertIn("line new", followed["text"])
+        self.assertNotIn("line 14", followed["text"])
+
     def test_the_pages_and_launcher_are_in_the_package_files(self):
         admin = (ROOT / "share" / "admin" / "index.html").read_text()
         css = (ROOT / "share" / "admin" / "app.css").read_text()
@@ -291,3 +549,5 @@ class CoverageTests(unittest.TestCase):
         desktop = (ROOT / "share" / "wingman-admin.desktop").read_text()
         self.assertIn("Open Wingman Admin", desktop)
         self.assertIn("wingman admin", desktop)
+        self.assertIn("/var/lib/wingman/imports", admin)
+        self.assertNotIn("/var/lib/wingman/import/", admin)

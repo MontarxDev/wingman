@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.2
+
+- `wingman admin` prints and opens the address for a normal user before the root check. The desktop shortcut uses that command.
+- A successful OCR change says "Document OCR is updated. Document reading is ready." A pin written as `repo:tag@sha256:…` counts as loaded when that digest is already on disk. Turning Granite Docling V2 off no longer says the image is missing when it is present.
+- Import update file reads `/var/lib/wingman/imports`. The admin service cannot see `/var/tmp`. An image tar that loads without a tag is tagged to the pinned name when the digest matches, and a mismatch is reported.
+- Invite treats the chat service as up when the compose service `open-webui` is healthy. The container name is `localdesk-open-webui-1`.
+- Log follow returns a cursor after the last line. The next call does not repeat that line.
+
 ## 1.1.1
 
 - Turning document reading on, off, or upgrading it no longer points the settings at an image that is not already on the computer. The current image stays, and the message names Admin → Updates → Import update file. A switch recreates the document reader and waits until it is ready. If it is not ready, a text PDF is read with the basic reader and other files are refused in well under a minute instead of waiting.

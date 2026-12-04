@@ -162,6 +162,111 @@ class ImageGuardTests(unittest.TestCase):
         self.assertEqual(reader_decision(text, healthy=True), "forward")
         self.assertIn("Hello", pdf_text(text))
 
+    def test_a_tag_digest_pin_is_loaded_when_the_digest_is_on_disk(self) -> None:
+        from lib.docling_v2 import IMPORT_NOTE, image_loaded, keep_loaded_images
+
+        pin = "quay.io/docling-project/docling-serve-cpu:v1.41.0@sha256:01150ae379e663bfd8667a499d056f0ec6464fc2952c5ca01f7af58216239453"
+        digest = "quay.io/docling-project/docling-serve-cpu@sha256:01150ae379e663bfd8667a499d056f0ec6464fc2952c5ca01f7af58216239453"
+
+        class Result:
+            def __init__(self, code: int) -> None:
+                self.returncode = code
+                self.stdout = "sha256:01150ae3\n" if code == 0 else ""
+                self.stderr = "" if code == 0 else "Error: No such image"
+
+        def runner(argv, **_kwargs):
+            ref = argv[-1]
+            if ref == pin:
+                return Result(1)
+            if ref == digest:
+                return Result(0)
+            return Result(1)
+
+        self.assertTrue(image_loaded(pin, runner))
+        proposed = {
+            "DOCLING_IMAGE": pin,
+            "DOCLING_VLM_GPU_IMAGE": "quay.io/example/vlm:v1@sha256:dead",
+        }
+        current = {
+            "DOCLING_IMAGE": "quay.io/docling-project/docling-serve-cpu:v1.37.0@sha256:old",
+            "DOCLING_VLM_GPU_IMAGE": "old-vlm",
+        }
+        kept, note = keep_loaded_images(proposed, current, runner=runner, announce={"DOCLING_IMAGE"})
+        self.assertEqual(kept["DOCLING_IMAGE"], pin)
+        self.assertEqual(kept["DOCLING_VLM_GPU_IMAGE"], "old-vlm")
+        self.assertEqual(note, "")
+        self.assertNotIn(IMPORT_NOTE, note)
+
+    def test_ocr_and_disable_do_not_reuse_the_missing_image_note(self) -> None:
+        from lib.docling_v2 import IMPORT_NOTE, OCR_READY, apply_ocr, disable
+
+        pin = "quay.io/docling-project/docling-serve-cpu:v1.41.0@sha256:01150ae3"
+        answers = {"ocr": "on", "docling_vlm": True}
+        existing = {
+            "DOCLING_IMAGE": pin,
+            "DOCLING_PARAMS": "old",
+            "DOCLING_SERVER_URL": "http://docling-route:5001",
+        }
+
+        def build_env(_answers, _versions, _existing):
+            env = dict(existing)
+            env["DOCLING_PARAMS"] = "new"
+            env["DOCLING_VLM_GPU_IMAGE"] = "quay.io/example/missing:v1@sha256:dead"
+            return env
+
+        with tempfile.TemporaryDirectory() as raw:
+            state = Path(raw)
+            with (
+                mock.patch("lib.render_env.build_env", build_env),
+                mock.patch("lib.docling_v2._load_switch", return_value=(answers, existing, {})),
+                mock.patch("lib.docling_v2._save"),
+                mock.patch("lib.docling_v2._finish"),
+                mock.patch("lib.docling_v2.wait_docling", return_value="healthy"),
+                mock.patch("lib.setup.STATE", state),
+                mock.patch("lib.setup._compose"),
+                mock.patch(
+                    "lib.docling_v2.image_loaded",
+                    side_effect=lambda ref, runner=None: "missing" not in ref,
+                ),
+            ):
+                message = apply_ocr(lambda _message: None)
+                off = disable(lambda _message: None)
+        self.assertEqual(message, "Document OCR is updated. Document reading is ready.")
+        self.assertEqual(message, OCR_READY)
+        self.assertNotIn(IMPORT_NOTE, message)
+        self.assertNotIn(IMPORT_NOTE, off)
+        self.assertIn("Granite Docling V2 is off", off)
+
+    def test_an_untagged_load_is_tagged_only_when_the_digest_matches(self) -> None:
+        from lib.docling_v2 import tag_loaded_image
+
+        pin = "quay.io/docling-project/docling-serve-cpu:v1.41.0@sha256:01150ae3"
+        tagged: list[list[str]] = []
+
+        def runner(argv, **_kwargs):
+            if argv[1] == "tag":
+                tagged.append(list(argv))
+                return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            ref = argv[-1]
+            if ref == "sha256:deadbeef":
+                return type("R", (), {"returncode": 0, "stdout": 'sha256:deadbeef ["quay.io/docling-project/docling-serve-cpu@sha256:01150ae3"]\n', "stderr": ""})()
+            if tagged:
+                return type("R", (), {"returncode": 0, "stdout": "sha256:deadbeef\n", "stderr": ""})()
+            return type("R", (), {"returncode": 1, "stdout": "", "stderr": "Error: No such image"})()
+
+        note = tag_loaded_image("Loaded image ID: sha256:deadbeef\n", [pin], runner)
+        self.assertEqual(tagged, [["docker", "tag", "sha256:deadbeef", "quay.io/docling-project/docling-serve-cpu:v1.41.0"]])
+        self.assertIn("The pin resolves", note)
+
+        def mismatch(argv, **_kwargs):
+            if argv[1] == "tag":
+                raise AssertionError("a mismatched digest was tagged")
+            return type("R", (), {"returncode": 0, "stdout": 'sha256:deadbeef ["repo@sha256:ffff"]\n', "stderr": ""})()
+
+        refused = tag_loaded_image("Loaded image ID: sha256:deadbeef\n", [pin], mismatch)
+        self.assertIn("does not match a pinned image", refused)
+        self.assertIn("sha256:ffff", refused)
+
 
 class SpeechHelpTests(unittest.TestCase):
     def test_speech_help_requires_model_bin(self) -> None:
