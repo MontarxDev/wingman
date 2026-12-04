@@ -21,6 +21,15 @@ def static_asset(target: str) -> bool:
     return path.endswith(_STATIC_SUFFIXES)
 
 
+BUSY_DETAIL = "Transcription is busy. Try again in a few minutes."
+BUSY_MEETING = "Transcription is busy. The recording was saved; try again in a few minutes."
+
+
+def routed_target(path: str) -> str:
+    """The path Uvicorn dispatches. The query is not part of the route."""
+    return unquote(path.split("?", 1)[0])
+
+
 def transcribe_limit() -> int:
     raw = os.environ.get("WINGMAN_GUARD_TRANSCRIBE_SLOTS", "")
     try:
@@ -41,14 +50,14 @@ def accepted_target(target: str) -> bool:
 
     Uvicorn decodes %XX before routing, so a check of the raw path misses
     /api/v1/%66iles. '//' and dot segments are the same kind of mismatch.
-    A '%' stays only when the decoded path is still a static asset and has
-    no dot segment.
+    A '%' stays only for a static prefix. A suffix such as .js is not enough,
+    and an /api path is never that prefix.
     """
     if not target.startswith("/") or _dot_segment(target):
         return False
     if "%" not in target:
         return True
     decoded = unquote(target)
-    if not decoded.startswith("/") or "%" in decoded or _dot_segment(decoded):
+    if not decoded.startswith("/") or "%" in decoded or _dot_segment(decoded) or decoded.startswith("/api"):
         return False
-    return static_asset(decoded)
+    return decoded.startswith(_STATIC_PREFIXES)

@@ -14,15 +14,24 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from lib.gate_http import BUSY_MEETING
+
 NO_SPEECH_STATUS = "No speech model is installed. The recording was saved. There is no transcript."
 TRANSCRIBE_FAILED = "The recording was saved. Transcription did not finish."
-TRANSCRIBE_BUSY = "Transcription was busy. The recording was saved; run it again in a few minutes."
+TRANSCRIBE_BUSY = BUSY_MEETING
 # The guard waits 180s for transcription headers. Stay above that so its 504 returns first.
 TRANSCRIBE_SECONDS = 190
 
 
 class SpeechMissing(RuntimeError):
     """Raised when chat-gate has no WHISPER_MODEL."""
+
+
+class TranscribeBusy(RuntimeError):
+    """The transcription slot or the guard said this recording has to wait."""
+
+    def __init__(self) -> None:
+        super().__init__(TRANSCRIBE_BUSY)
 
 
 def transcribe_recording(content: bytes, filename: str, token: str = "") -> str:
@@ -34,7 +43,7 @@ def transcribe_recording(content: bytes, filename: str, token: str = "") -> str:
     if not str(model or "").strip():
         raise SpeechMissing(NO_SPEECH_STATUS)
     if not _TRANSCRIBE_SLOTS.acquire(blocking=False):
-        raise RuntimeError(TRANSCRIBE_BUSY)
+        raise TranscribeBusy()
     try:
         return _post_transcription(filename, content, token)
     finally:
@@ -64,9 +73,14 @@ def _post_transcription(filename: str, content: bytes, token: str) -> str:
         with urlopen(request, timeout=TRANSCRIBE_SECONDS) as response:
             payload = json.loads(response.read().decode() or "{}")
     except HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode(errors="replace")
+        except OSError:
+            detail = ""
         exc.close()
-        if exc.code == 503:
-            raise RuntimeError(TRANSCRIBE_BUSY) from exc
+        if exc.code == 503 and "Transcription is busy" in detail:
+            raise TranscribeBusy() from exc
         raise RuntimeError(TRANSCRIBE_FAILED) from exc
     except (URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
         raise RuntimeError(TRANSCRIBE_FAILED) from exc

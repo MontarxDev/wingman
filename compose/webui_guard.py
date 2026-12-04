@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from lib.gate_http import accepted_target, transcribe_limit
+from lib.gate_http import BUSY_DETAIL, accepted_target, routed_target, transcribe_limit
 from lib.security.gate_secret import HEADER, load_secret, request_allowed
 
 UPSTREAM = os.environ.get("WINGMAN_UPSTREAM", "http://127.0.0.1:8090")
@@ -83,7 +83,7 @@ def _upstream_wait(path: str = "", method: str = "") -> float:
     waits for the first faster-whisper load, the same 180s as the speech
     self-test. Every other call keeps the short budget.
     """
-    target = path.split("?", 1)[0].rstrip("/")
+    target = routed_target(path).rstrip("/")
     if target == "/api/v1/knowledge/create":
         # 100s here, 110s at chat-gate, 120s at ingest.
         return min(_bounded(os.environ.get("WINGMAN_GUARD_KNOWLEDGE_TIMEOUT"), 100.0), 100.0)
@@ -98,7 +98,7 @@ def _transcribe_limit() -> int:
 
 
 _TRANSCRIBE_SLOTS = threading.BoundedSemaphore(_transcribe_limit())
-_BUSY_BODY = b'{"detail":"Transcription is busy. Try again in a moment."}'
+_BUSY_BODY = ('{"detail":"' + BUSY_DETAIL + '"}').encode()
 BUSY = (
     b"HTTP/1.1 503 Service Unavailable\r\n"
     b"Content-Type: application/json\r\n"
@@ -279,7 +279,7 @@ def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port:
             except OSError:
                 pass
             return
-        target = raw_target.rstrip("/")
+        target = routed_target(raw_target).rstrip("/")
         if method.upper() == "POST" and target == "/api/v1/audio/transcriptions":
             if not _TRANSCRIBE_SLOTS.acquire(blocking=False):
                 try:

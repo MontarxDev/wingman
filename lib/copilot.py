@@ -634,9 +634,12 @@ def create_meeting(
             except speech.SpeechMissing:
                 spoken = ""
                 status = speech.NO_SPEECH_STATUS
-            except Exception as exc:
+            except speech.TranscribeBusy:
                 spoken = ""
-                status = speech.TRANSCRIBE_BUSY if str(exc) == speech.TRANSCRIBE_BUSY else speech.TRANSCRIBE_FAILED
+                status = speech.TRANSCRIBE_BUSY
+            except Exception:
+                spoken = ""
+                status = speech.TRANSCRIBE_FAILED
             else:
                 status = "The recording was transcribed on this server."
     elif not spoken:

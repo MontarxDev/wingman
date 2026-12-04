@@ -10,14 +10,14 @@ Two installers share one setup program (`lib/setup.py`):
 
 ## Quick start
 
-Download `wingman_1.0.8_amd64.deb` and `SHA256SUMS` from the [public GitHub Release](https://github.com/MontarxDev/wingman-download/releases), check the hash, and install:
+Download `wingman_1.0.9_amd64.deb` and `SHA256SUMS` from the [public GitHub Release](https://github.com/MontarxDev/wingman-download/releases), check the hash, and install:
 
 ```bash
 sha256sum -c SHA256SUMS
-sudo apt install ./wingman_1.0.8_amd64.deb
+sudo apt install ./wingman_1.0.9_amd64.deb
 ```
 
-See `docs/QUICKSTART.md`. The Release `.deb` is the supported install. `https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh` is the script on `main` after this branch is merged. That address returns 404 while the source repository is private, and it is not the supported install. You can also build that file with `bash packaging/build-deb.sh` and install `wingman_1.0.8_amd64.deb`. The build requires the 66 locked wheels already staged in `supply/wheels`. It checks them against `supply/skillspector.lock.json` and does not download them.
+See `docs/QUICKSTART.md`. The Release `.deb` is the supported install. `https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh` is the script on `main` after this branch is merged. That address returns 404 while the source repository is private, and it is not the supported install. You can also build that file with `bash packaging/build-deb.sh` and install `wingman_1.0.9_amd64.deb`. The build requires the 66 locked wheels already staged in `supply/wheels`. It checks them against `supply/skillspector.lock.json` and does not download them.
 
 The package includes those locked SkillSpector wheels. The scanner image is built from that copy and does not download wheels. The install still downloads apt packages (Docker and the other host tools), container images, and the chat and embedding models. It is not a fully offline install.
 

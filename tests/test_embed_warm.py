@@ -108,6 +108,8 @@ class EmbedWarmTests(unittest.TestCase):
             fetched = _upstream_wait("/api/v1/audio/transcriptions", "GET")
             other = _upstream_wait("/api/v1/groups/", "POST")
             gate = _call_budget("POST", "/api/v1/audio/transcriptions")
+            encoded = _upstream_wait("/api/v1/audio/%74ranscriptions", "POST")
+            encoded_gate = _call_budget("POST", "/api/v1/audio/%74ranscriptions")
         finally:
             if previous is None:
                 os.environ.pop("WINGMAN_GUARD_UPSTREAM_TIMEOUT", None)
@@ -117,6 +119,8 @@ class EmbedWarmTests(unittest.TestCase):
         self.assertEqual(posted, SPEECH_TEST_SECONDS)
         self.assertGreaterEqual(gate, posted)
         self.assertEqual(gate, 190)
+        self.assertEqual(encoded, 180)
+        self.assertEqual(encoded_gate, 190)
         self.assertGreaterEqual(TRANSCRIBE_SECONDS, gate)
         self.assertGreater(TRANSCRIBE_SECONDS, posted)
         self.assertEqual(fetched, 45)

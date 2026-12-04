@@ -314,7 +314,9 @@ class RateLimitTests(unittest.TestCase):
         spoken, _headers, spoken_raw = gate.serve("POST", "/api/v1/audio/%74ranscriptions", {}, b"RIFFxx", "203.0.113.30")
         dotted, _headers, _draw = gate.serve("GET", "/api/v1/files/../knowledge/abc", {}, b"", "203.0.113.30")
         disguised, _headers, _sraw = gate.serve("GET", "/static/%2e%2e/api/v1/files/abc/content", {}, b"", "203.0.113.30")
-        static, _headers, _static = gate.serve("GET", "/static/logo%20mark.png", {}, b"", "203.0.113.30")
+        suffix, _headers, suffix_raw = gate.serve("GET", "/api/v1/%66iles/abc/content/x.js", {}, b"", "203.0.113.30")
+        style, _headers, _style = gate.serve("GET", "/api/v1/%6Bnowledge/abc/x.css", {}, b"", "203.0.113.30")
+        static, _headers, _static = gate.serve("GET", "/static/fonts/a%20b.woff2", {}, b"", "203.0.113.30")
         self.assertEqual(plain, 401)
         self.assertEqual(normal, 401)
         self.assertEqual(encoded, 400)
@@ -324,7 +326,15 @@ class RateLimitTests(unittest.TestCase):
         self.assertIn(b"That address is not accepted.", spoken_raw)
         self.assertEqual(dotted, 400)
         self.assertEqual(disguised, 400)
+        self.assertEqual(suffix, 400)
+        self.assertIn(b"That address is not accepted.", suffix_raw)
+        self.assertEqual(style, 400)
         self.assertEqual(static, 401)
+        from lib.gate_http import accepted_target
+
+        self.assertFalse(accepted_target("/api/v1/%66iles/abc/content/x.js"))
+        self.assertFalse(accepted_target("/api/v1/%6Bnowledge/abc/x.css"))
+        self.assertTrue(accepted_target("/static/fonts/a%20b.woff2"))
         self.assertTrue(any("address is not accepted" in line for line in notes))
 
     def test_an_oversize_content_length_is_refused_before_the_body_is_read(self) -> None:
@@ -343,7 +353,9 @@ class RateLimitTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         previous = os.environ.get("WINGMAN_GATE_MAX_BODY")
+        previous_upload = os.environ.get("WINGMAN_MAX_UPLOAD_BYTES")
         os.environ["WINGMAN_GATE_MAX_BODY"] = "8"
+        os.environ["WINGMAN_MAX_UPLOAD_BYTES"] = "104857600"
         try:
             sock = socket.create_connection(("127.0.0.1", port), timeout=2)
             sock.sendall(b"POST /api/v1/files/ HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\n\r\n")
@@ -359,7 +371,7 @@ class RateLimitTests(unittest.TestCase):
                 pass
             sock.close()
             self.assertTrue(data.startswith(b"HTTP/1.1 413"), data)
-            self.assertIn(b"That upload is too large.", data)
+            self.assertIn(b"Files can be up to 100 MB.", data)
         finally:
             server.shutdown()
             server.server_close()
@@ -367,6 +379,29 @@ class RateLimitTests(unittest.TestCase):
                 os.environ.pop("WINGMAN_GATE_MAX_BODY", None)
             else:
                 os.environ["WINGMAN_GATE_MAX_BODY"] = previous
+            if previous_upload is None:
+                os.environ.pop("WINGMAN_MAX_UPLOAD_BYTES", None)
+            else:
+                os.environ["WINGMAN_MAX_UPLOAD_BYTES"] = previous_upload
+
+    def test_the_body_cap_sits_above_the_upload_limit(self) -> None:
+        from lib.chatgate import _max_body
+
+        previous_gate = os.environ.pop("WINGMAN_GATE_MAX_BODY", None)
+        previous_upload = os.environ.get("WINGMAN_MAX_UPLOAD_BYTES")
+        os.environ["WINGMAN_MAX_UPLOAD_BYTES"] = "104857600"
+        try:
+            self.assertEqual(_max_body(), 104857600 + 1024 * 1024)
+            self.assertGreater(_max_body(), 104857600)
+        finally:
+            if previous_gate is None:
+                os.environ.pop("WINGMAN_GATE_MAX_BODY", None)
+            else:
+                os.environ["WINGMAN_GATE_MAX_BODY"] = previous_gate
+            if previous_upload is None:
+                os.environ.pop("WINGMAN_MAX_UPLOAD_BYTES", None)
+            else:
+                os.environ["WINGMAN_MAX_UPLOAD_BYTES"] = previous_upload
 
 
 class ForceSignOutTests(unittest.TestCase):

@@ -19,6 +19,8 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from lib.security.malware import DEFAULT_LIMIT
+
 from lib.retrieval import (
     Catalog,
     annotate_citations,
@@ -40,7 +42,7 @@ from lib.skills import list_visible, submit as submit_skill, update as update_sk
 from lib.skillspector import audit_fields
 from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
 from lib.security.lockout import locked, note_failure, note_success
-from lib.gate_http import accepted_target, static_asset, transcribe_limit
+from lib.gate_http import BUSY_DETAIL, accepted_target, routed_target, static_asset, transcribe_limit
 from lib.security.gate_secret import load_secret, stamp
 from lib.security.ratelimit import RateWindow
 from lib.sessions import SessionBook, SessionError, client_ip, device_label
@@ -275,21 +277,37 @@ def _upstream_timeout() -> float:
     return value
 
 
-def _max_body() -> int:
-    """Largest body this process will read. Over that, the reply is 413 and the socket is not read."""
-    raw = os.environ.get("WINGMAN_GATE_MAX_BODY", "")
+def _upload_limit() -> int:
+    raw = env_get("WINGMAN_MAX_UPLOAD_BYTES", str(DEFAULT_LIMIT))
     try:
-        value = int(str(raw).strip() or str(64 * 1024 * 1024))
+        value = int(str(raw).strip() or str(DEFAULT_LIMIT))
     except ValueError:
-        return 64 * 1024 * 1024
+        return DEFAULT_LIMIT
     if value <= 0:
-        return 64 * 1024 * 1024
+        return DEFAULT_LIMIT
     return value
+
+
+def _max_body() -> int:
+    """Largest body this process will read. Over that, the reply is 413 and the socket is not read.
+
+    The default sits one mebibyte above WINGMAN_MAX_UPLOAD_BYTES, so a file
+    the upload check allows is not refused here.
+    """
+    raw = os.environ.get("WINGMAN_GATE_MAX_BODY", "")
+    if str(raw).strip():
+        try:
+            value = int(str(raw).strip())
+        except ValueError:
+            value = 0
+        if value > 0:
+            return value
+    return _upload_limit() + 1024 * 1024
 
 
 # Same count as webui-guard (lib.gate_http.transcribe_limit). Each process has its own semaphore.
 _TRANSCRIBE_SLOTS = threading.BoundedSemaphore(transcribe_limit())
-_TRANSCRIBE_BUSY = b'{"detail":"Transcription is busy. Try again in a moment."}'
+_TRANSCRIBE_BUSY = ('{"detail":"' + BUSY_DETAIL + '"}').encode()
 
 
 def _call_budget(method: str, path: str) -> float:
@@ -300,7 +318,7 @@ def _call_budget(method: str, path: str) -> float:
     waits 190 seconds, above the guard's 180 second header budget, so the
     guard's 504 is the one the client sees.
     """
-    target = path.split("?", 1)[0].rstrip("/")
+    target = routed_target(path).rstrip("/")
     if method.upper() == "POST" and target == "/api/v1/audio/transcriptions":
         return 190.0
     if method.upper() != "POST" or target != "/api/v1/knowledge/create":
@@ -411,7 +429,7 @@ class Gate:
                     self.wfile.write(message)
                     return
                 if length > _max_body():
-                    message = b'{"detail":"That upload is too large."}'
+                    message = json.dumps({"detail": f"Files can be up to {_upload_limit() // (1024 * 1024)} MB."}).encode()
                     self.send_response(413)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(message)))
@@ -546,6 +564,7 @@ class Gate:
         if not accepted_target(target):
             self._note(f"refused {method} {target}: address is not accepted")
             return self._json(400, {"detail": "That address is not accepted."})
+        target = routed_target(target)
         if method == "GET" and target in _SKILL_PAGES:
             return self._skill_file(target)
         if method == "GET" and target in _COPILOT_PAGES:
@@ -1507,7 +1526,7 @@ class Gate:
         recreate this process and leave the guard running. The cap has to be
         here, on the path the client actually calls.
         """
-        target = path.split("?", 1)[0].rstrip("/")
+        target = routed_target(path).rstrip("/")
         if method.upper() != "POST" or target != "/api/v1/audio/transcriptions":
             return self._proxy_upstream(method, path, headers, body, token)
         if not _TRANSCRIBE_SLOTS.acquire(blocking=False):

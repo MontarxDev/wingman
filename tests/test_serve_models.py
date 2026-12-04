@@ -649,21 +649,28 @@ class MeetingRequestTests(unittest.TestCase):
         from urllib.error import HTTPError
 
         import lib.chatgate as chatgate
-        from lib.speech import TRANSCRIBE_BUSY, transcribe_recording
+        from lib.speech import TRANSCRIBE_BUSY, TRANSCRIBE_FAILED, TranscribeBusy, transcribe_recording
 
         original = chatgate._TRANSCRIBE_SLOTS
         chatgate._TRANSCRIBE_SLOTS = threading.BoundedSemaphore(1)
+        calls = {"n": 0}
 
         def opened(request, timeout=None):
-            raise HTTPError(request.full_url, 503, "busy", Message(), BytesIO(b"{}"))
+            calls["n"] += 1
+            body = b'{"detail":"Transcription is busy. Try again in a few minutes."}' if calls["n"] == 1 else b'{"detail":"upstream unavailable"}'
+            raise HTTPError(request.full_url, 503, "busy", Message(), BytesIO(body))
 
         try:
             with patch.dict(os.environ, {"WHISPER_MODEL": "/var/lib/wingman/hf/Systran--faster-whisper-base"}), patch(
                 "lib.speech.urlopen", opened
             ):
-                with self.assertRaises(RuntimeError) as caught:
+                with self.assertRaises(TranscribeBusy) as caught:
                     transcribe_recording(b"RIFFfake", "note.wav", token="ada-token")
-            self.assertEqual(str(caught.exception), TRANSCRIBE_BUSY)
+                self.assertEqual(str(caught.exception), TRANSCRIBE_BUSY)
+                with self.assertRaises(RuntimeError) as other:
+                    transcribe_recording(b"RIFFfake", "note.wav", token="ada-token")
+            self.assertNotIsInstance(other.exception, TranscribeBusy)
+            self.assertEqual(str(other.exception), TRANSCRIBE_FAILED)
             self.assertEqual(chatgate._TRANSCRIBE_SLOTS._value, 1)
         finally:
             chatgate._TRANSCRIBE_SLOTS = original
@@ -844,7 +851,7 @@ class FailedTranscriptionTests(unittest.TestCase):
         from datetime import datetime, timezone
 
         from lib.copilot import create_meeting, save_policy
-        from lib.speech import TRANSCRIBE_BUSY
+        from lib.speech import TRANSCRIBE_BUSY, TranscribeBusy
 
         root = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
@@ -853,7 +860,7 @@ class FailedTranscriptionTests(unittest.TestCase):
         save_policy(runtime, {"groups": {"staff": {"meetings": True}}})
         with patch.dict(os.environ, self._scanner(root) | {"WHISPER_MODEL": "/var/lib/wingman/hf/Systran--faster-whisper-base"}):
             os.environ.pop("CLAMD_HOST", None)
-            with patch("lib.speech.transcribe_recording", side_effect=RuntimeError(TRANSCRIBE_BUSY)):
+            with patch("lib.speech.transcribe_recording", side_effect=TranscribeBusy()):
                 notes = create_meeting(
                     runtime,
                     {"email": "ada@example.edu", "groups": ["staff"]},
