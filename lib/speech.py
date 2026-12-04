@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from lib.gate_http import BUSY_MEETING
+from lib.gate_http import BUSY_MARKER, BUSY_MEETING
 
 NO_SPEECH_STATUS = "No speech model is installed. The recording was saved. There is no transcript."
 TRANSCRIBE_FAILED = "The recording was saved. Transcription did not finish."
@@ -79,7 +79,7 @@ def _post_transcription(filename: str, content: bytes, token: str) -> str:
         except OSError:
             detail = ""
         exc.close()
-        if exc.code == 503 and "Transcription is busy" in detail:
+        if exc.code == 503 and BUSY_MARKER in detail:
             raise TranscribeBusy() from exc
         raise RuntimeError(TRANSCRIBE_FAILED) from exc
     except (URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:

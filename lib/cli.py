@@ -683,6 +683,16 @@ def cmd_engine_set(args) -> None:
     print(f"Engine is {args.name}. Open {result['url']}")
 
 
+def cmd_docling_v2(args) -> None:
+    _require_root("docling-v2")
+    from lib.docling_v2 import disable, enable
+
+    if args.docling_v2_command == "enable":
+        enable()
+        return
+    disable()
+
+
 def cmd_engine_status(_args) -> None:
     path = setup.STATE / "env"
     if not path.exists():
@@ -1784,6 +1794,10 @@ def build_parser() -> argparse.ArgumentParser:
     network_window.add_argument("--confirm", required=True, help="Type WINDOW to confirm this online window.")
     network_window.add_argument("--totp", default="")
     network_window.set_defaults(func=cmd_network_window)
+    docling_v2 = sub.add_parser("docling-v2")
+    docling_v2_sub = docling_v2.add_subparsers(dest="docling_v2_command", required=True)
+    docling_v2_sub.add_parser("enable", help="Download Granite Docling V2 and send scanned PDFs to it.").set_defaults(func=cmd_docling_v2)
+    docling_v2_sub.add_parser("disable", help="Send every document back to the standard reader. Weights stay on disk.").set_defaults(func=cmd_docling_v2)
     domain = sub.add_parser("domain")
     domain.add_argument("name")
     domain.set_defaults(func=cmd_domain)

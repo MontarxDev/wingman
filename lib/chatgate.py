@@ -579,7 +579,7 @@ class Gate:
             return self._static_page("auth", _AUTH_PAGES[target])
         if (
             target not in {"/health", "/healthz"}
-            and not static_asset(target)
+            and not (static_asset(target) and not target.startswith("/api"))
             and client
             and not self.rates.allow(client, self.clock())
         ):

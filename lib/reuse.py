@@ -14,7 +14,7 @@ from lib.security.auditlog import CARD, SSN, luhn_ok
 PINS = {
     "open-webui": "ghcr.io/open-webui/open-webui:v0.12.3@sha256:a537bbe1e6b428820f52ed4a029d7fff97062e24d5cf32c365fba36fd0542def",
     "ms-365-mcp-server": "ghcr.io/softeria/ms-365-mcp-server:0.170.2@sha256:0e063c40f809448c184d55597db2b7a879a14d279f11c9cde881e411fbe056ec",
-    "docling": "quay.io/docling-project/docling-serve-cpu:v1.37.0@sha256:6eda9c524992147c1b0b06a1a9be4894bd68b1f43c86d92c32f996c4c60d18a3",
+    "docling": "quay.io/docling-project/docling-serve-cpu:v1.41.0@sha256:01150ae379e663bfd8667a499d056f0ec6464fc2952c5ca01f7af58216239453",
     "pandas": "3.0.6",
     "matplotlib": "3.11.2",
     "openpyxl": "3.1.5",

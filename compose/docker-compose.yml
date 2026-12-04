@@ -243,6 +243,8 @@ services:
       WINGMAN_ACCESS: /etc/wingman/access.yaml
       WINGMAN_CATALOG: /etc/wingman/runtime/retrieval-catalog.json
       WINGMAN_MEMBERSHIP: /etc/wingman/runtime/membership.json
+      # OCR is on for every install. The env file carries the same JSON.
+      DOCLING_PARAMS: '{"pipeline":"standard","do_ocr":true,"ocr_engine":"tesseract","ocr_lang":["eng"],"table_mode":"accurate"}'
     tmpfs:
       - /tmp
       - /run
@@ -450,6 +452,8 @@ services:
   docling:
     <<: *lockdown
     profiles: ["docling"]
+    # v1.41.0 installs tesseract and tesseract-langpack-eng.
+    # TESSDATA_PREFIX in that image is /usr/share/tesseract/tessdata.
     image: ${DOCLING_IMAGE}
     restart: unless-stopped
     env_file:
@@ -467,7 +471,59 @@ services:
       - /run
     mem_limit: 4g
     pids_limit: 256
+    healthcheck:
+      test: ["CMD-SHELL", "tesseract --list-langs 2>&1 | grep -qx eng"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 30s
     networks: [private, webui_origin]
+
+  # Off unless `wingman docling-v2 enable` adds the docling-vlm profile.
+  # Weights are a bind mount. The image does not download them (HF_HUB_OFFLINE).
+  docling-vlm:
+    <<: *lockdown
+    profiles: ["docling-vlm"]
+    image: ${DOCLING_IMAGE}
+    restart: unless-stopped
+    environment:
+      DOCLING_SERVE_ENABLE_UI: "0"
+      DOCLING_SERVE_API_KEY: ${DOCLING_API_KEY}
+      DOCLING_SERVE_MAX_NUM_PAGES: "100"
+      DOCLING_SERVE_MAX_FILE_SIZE: "104857600"
+      DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT: "600"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    volumes:
+      - ${WINGMAN_HF_DIR:-/var/lib/wingman/hf}/ibm-granite--granite-docling-v2-500m:/models/ibm-granite--granite-docling-v2-500m:ro
+    tmpfs:
+      - /tmp:size=2g
+      - /run
+    mem_limit: 8g
+    pids_limit: 256
+    networks: [webui_origin]
+
+  docling-route:
+    <<: *lockdown
+    profiles: ["docling-vlm"]
+    image: ${PYTHON_IMAGE}
+    restart: unless-stopped
+    environment:
+      PYTHONPATH: /opt/wingman
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      DOCLING_UPSTREAM: http://docling:5001
+      DOCLING_VLM_UPSTREAM: http://docling-vlm:5001
+    volumes:
+      - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
+    tmpfs:
+      - /tmp
+      - /run
+    command: ["python", "-u", "/opt/wingman/compose/docling_route.py"]
+    mem_limit: 256m
+    pids_limit: 64
+    networks: [webui_origin]
 
   code-runner:
     <<: *lockdown

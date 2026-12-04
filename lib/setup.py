@@ -414,6 +414,8 @@ def profiles_for(env: dict) -> list[str]:
     selected = []
     if env.get("CONTENT_EXTRACTION_ENGINE") == "docling" and not e2e:
         selected.append("docling")
+    if env.get("WINGMAN_DOCLING_VLM") == "1" and not e2e:
+        selected.append("docling-vlm")
     if not e2e:
         selected.append("code")
         selected.append("kuma")
@@ -629,6 +631,10 @@ def _compose(
     gpu = STATE / "gpu.yml"
     if gpu.exists():
         command.extend(["-f", str(gpu)])
+    # Written only by `wingman docling-v2 enable` when nvidia-smi is present.
+    vlm_gpu = STATE / "docling-vlm.yml"
+    if vlm_gpu.exists():
+        command.extend(["-f", str(vlm_gpu)])
     memory = STATE / "memory-mount.yml"
     if memory.exists():
         command.extend(["-f", str(memory)])

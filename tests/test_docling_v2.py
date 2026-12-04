@@ -1,0 +1,146 @@
+"""OCR defaults, the Docling pin, and Granite Docling V2 staying off."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lib.docling_v2 import (
+    REPO,
+    VLM_FIELDS,
+    fetch_weights,
+    gpu_override,
+    is_scanned_pdf,
+    prepare_request,
+    weights_ready,
+)
+from lib.render_env import DOCLING_PARAMS, build_env, load_versions
+from lib.setup import normalize, profiles_for
+
+ROOT = Path(__file__).resolve().parents[1]
+OCR = '{"pipeline":"standard","do_ocr":true,"ocr_engine":"tesseract","ocr_lang":["eng"],"table_mode":"accurate"}'
+
+
+def _answers() -> dict:
+    return normalize(
+        {"org_name": "Library", "admin_email": "admin@example.edu", "auth": "later", "groups": ["staff"]}
+    )
+
+
+def _multipart(fields: dict[str, str], payload: bytes) -> tuple[str, bytes]:
+    boundary = "----wingman"
+    chunks = []
+    for name, value in fields.items():
+        chunks.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+        )
+    chunks.append(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="scan.pdf"\r\n'
+        f"Content-Type: application/pdf\r\n\r\n".encode()
+        + payload
+        + b"\r\n"
+    )
+    chunks.append(f"--{boundary}--\r\n".encode())
+    return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
+
+
+class DoclingDefaultTests(unittest.TestCase):
+    def test_ocr_is_on_and_v2_is_off(self) -> None:
+        versions = load_versions(ROOT / "VERSIONS")
+        self.assertIn("docling-serve-cpu:v1.41.0@sha256:01150ae379e663bfd8667a499d056f0ec6464fc2952c5ca01f7af58216239453", versions["DOCLING_IMAGE"])
+        self.assertIn("docling-serve-cu128:v1.41.0@sha256:", versions["DOCLING_VLM_GPU_IMAGE"])
+        env = build_env(_answers(), versions, {})
+        self.assertEqual(env["DOCLING_PARAMS"], OCR)
+        self.assertEqual(DOCLING_PARAMS, OCR)
+        self.assertEqual(env["DOCLING_SERVER_URL"], "http://docling:5001")
+        self.assertEqual(env["WINGMAN_DOCLING_VLM"], "0")
+        self.assertNotIn("docling-vlm", profiles_for(env))
+        compose = (ROOT / "compose" / "docker-compose.yml").read_text()
+        self.assertIn('profiles: ["docling-vlm"]', compose)
+        self.assertIn("tesseract --list-langs", compose)
+        self.assertIn("tesseract-langpack-eng", compose)
+        self.assertNotIn("granite-docling-v2", (ROOT / "lib" / "render_env.py").read_text())
+        self.assertNotIn(REPO, (ROOT / "lib" / "setup.py").read_text())
+
+    def test_the_switch_points_scanned_pdfs_at_the_router(self) -> None:
+        answers = _answers()
+        answers["docling_vlm"] = True
+        env = build_env(answers, load_versions(ROOT / "VERSIONS"), {})
+        self.assertEqual(env["DOCLING_SERVER_URL"], "http://docling-route:5001")
+        self.assertEqual(env["WINGMAN_DOCLING_VLM"], "1")
+        self.assertEqual(env["DOCLING_PARAMS"], OCR)
+        self.assertIn("docling-vlm", profiles_for(env))
+
+
+class RouteTests(unittest.TestCase):
+    def test_only_a_scanned_pdf_uses_the_vlm(self) -> None:
+        scan = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"
+        text = b"%PDF-1.4\n/Font <</F1 1 0 R>>\n"
+        self.assertTrue(is_scanned_pdf(scan))
+        self.assertFalse(is_scanned_pdf(text))
+        self.assertFalse(is_scanned_pdf(b"not a pdf"))
+        kind, content_type, body = prepare_request(*_multipart({"pipeline": "standard", "to_formats": "md"}, scan))
+        self.assertEqual(kind, "vlm")
+        self.assertIn(b"multipart/form-data", content_type.encode())
+        self.assertIn(b"\r\nvlm\r\n", body)
+        self.assertNotIn(b"\r\nstandard\r\n", body)
+        self.assertIn(VLM_FIELDS["vlm_pipeline_model_local"].encode(), body)
+        self.assertIn(b"/models/ibm-granite--granite-docling-v2-500m", body)
+        plain, _ctype, unchanged = prepare_request(*_multipart({"pipeline": "standard"}, text))
+        self.assertEqual(plain, "standard")
+        self.assertIn(b"\r\nstandard\r\n", unchanged)
+        self.assertNotIn(b"granite-docling-v2", unchanged)
+
+    def test_weights_download_only_when_missing_and_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "weights"
+            calls = []
+            with self.assertRaises(SystemExit):
+                fetch_weights(folder, "This change needs a download.", calls.append)
+            self.assertEqual(calls, [])
+            self.assertFalse(weights_ready(folder))
+
+            def download(dest: Path) -> None:
+                calls.append(dest)
+                (dest / "config.json").write_text("{}\n")
+
+            self.assertEqual(fetch_weights(folder, "", download), "downloaded")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(fetch_weights(folder, "This change needs a download.", calls.append), "present")
+            self.assertEqual(len(calls), 1)
+
+    def test_gpu_override_is_the_pinned_cuda_image(self) -> None:
+        image = load_versions(ROOT / "VERSIONS")["DOCLING_VLM_GPU_IMAGE"]
+        text = gpu_override(image)
+        self.assertIn(image, text)
+        self.assertIn("gpus: all", text)
+        self.assertIn("docling-vlm:", text)
+
+
+class CommandTests(unittest.TestCase):
+    def test_enable_and_disable_are_the_switch(self) -> None:
+        from lib.cli import build_parser
+
+        enable = build_parser().parse_args(["docling-v2", "enable"])
+        disable = build_parser().parse_args(["docling-v2", "disable"])
+        self.assertEqual(enable.func.__name__, "cmd_docling_v2")
+        self.assertEqual(enable.docling_v2_command, "enable")
+        self.assertEqual(disable.docling_v2_command, "disable")
+
+
+class SpeechHelpTests(unittest.TestCase):
+    def test_speech_help_requires_model_bin(self) -> None:
+        from lib.admin.helptext import _speech_model_installed
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            with mock.patch("lib.models.installed_model_dir", return_value=folder):
+                (folder / "config.json").write_text("{}\n")
+                self.assertFalse(_speech_model_installed())
+                (folder / "model.bin").write_bytes(b"weights")
+                self.assertTrue(_speech_model_installed())

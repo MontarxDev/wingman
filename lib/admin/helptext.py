@@ -1206,7 +1206,7 @@ def _speech_model_installed() -> bool:
         from lib.models import FASTER_WHISPER, installed_model_dir
 
         folder = installed_model_dir(FASTER_WHISPER)
-        return (folder / "config.json").is_file() or (folder / "model.bin").is_file()
+        return (folder / "model.bin").is_file()
     except OSError:
         return False
 

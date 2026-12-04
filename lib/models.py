@@ -1666,8 +1666,11 @@ def _hub_blocked(detail: str) -> bool:
     return any(needle in text for needle in needles)
 
 
-def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
-    """Download a pinned Hugging Face snapshot. Only pinned file names are fetched.
+def download_hf_snapshot(candidate: Candidate | None, dest, revision: str, *, repo: str = "", everything: bool = False) -> None:
+    """Download a Hugging Face snapshot. A pinned model fetches only its file names.
+
+    `everything` fetches the whole repository. That path is the optional
+    Granite Docling V2 download, and nothing else calls it.
 
     The hub firewall accepts uid wingman-download and drops root. The fetch
     therefore drops to that account, drops any extra groups, and writes a
@@ -1676,8 +1679,13 @@ def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
     """
     import sys
 
-    repo = candidate.vllm_repo or candidate.id
-    names = [name for name, _digest in pins_for(candidate, "vllm")]
+    if everything:
+        if not repo:
+            raise RuntimeError("A model download needs a repository.")
+        names = ["*"]
+    else:
+        repo = candidate.vllm_repo or candidate.id
+        names = [name for name, _digest in pins_for(candidate, "vllm")]
     # repo_info() passes timeout=None, and the shared client also defaults to
     # no timeout, so a blocked SYN would otherwise sit forever. Force 30s on
     # those calls. File reads still use HF_HUB_DOWNLOAD_TIMEOUT.
@@ -1711,8 +1719,11 @@ def download_hf_snapshot(candidate: Candidate, dest, revision: str) -> None:
         "    return _orig_pages(path, params, headers, timeout=timeout)\n"
         "_pages._paginate_pages = _limited\n"
         "patterns = [line for line in sys.argv[4].split('\\n') if line]\n"
-        "snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2] or None, "
-        "local_dir=sys.argv[3], allow_patterns=patterns, etag_timeout=30)\n"
+        "kwargs = dict(repo_id=sys.argv[1], revision=sys.argv[2] or None, "
+        "local_dir=sys.argv[3], etag_timeout=30)\n"
+        "if patterns != ['*']:\n"
+        "    kwargs['allow_patterns'] = patterns\n"
+        "snapshot_download(**kwargs)\n"
     )
     uid, gid = _download_account()
     folder = Path(dest)

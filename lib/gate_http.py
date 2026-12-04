@@ -21,8 +21,9 @@ def static_asset(target: str) -> bool:
     return path.endswith(_STATIC_SUFFIXES)
 
 
-BUSY_DETAIL = "Transcription is busy. Try again in a few minutes."
-BUSY_MEETING = "Transcription is busy. The recording was saved; try again in a few minutes."
+BUSY_MARKER = "Transcription is busy"
+BUSY_DETAIL = BUSY_MARKER + ". Try again in a few minutes."
+BUSY_MEETING = BUSY_MARKER + ". The recording was saved; try again in a few minutes."
 
 
 def routed_target(path: str) -> str:

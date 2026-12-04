@@ -295,6 +295,24 @@ class RateLimitTests(unittest.TestCase):
         self.assertNotEqual(status, 429)
         self.assertNotIn(b"token", body)
 
+    def test_an_api_path_ending_in_js_is_rate_limited(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        notes = []
+        gate = Gate(
+            upstream="http://127.0.0.1:1",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "catalog.json",
+            membership_path=root / "membership.json",
+            secrets_dir=root / "secrets",
+            sessions_path=root / "chat-sessions.json",
+            log=notes.append,
+        )
+        status = 200
+        for _index in range(200):
+            status, _headers, _body = gate.serve("GET", "/api/v1/files/abc/content/x.js", {}, b"", "203.0.113.40")
+        self.assertEqual(status, 429)
+        self.assertIn("refused: rate limit", notes)
+
     def test_an_encoded_path_is_refused_and_a_normal_path_is_not(self) -> None:
         root = Path(tempfile.mkdtemp())
         notes = []

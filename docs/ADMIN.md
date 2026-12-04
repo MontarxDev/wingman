@@ -213,6 +213,19 @@ An upgrade, a new install, and `wingman uninstall --purge` remove the old option
 
 `wingman help` and `wingman help <topic>` print the same plain-language notes the wizard shows (for example `wingman help vllm`, `wingman help docling`, `wingman help entra`).
 
+## Scanned documents and Granite Docling V2
+
+Document reading uses Docling with OCR on. The reader is Tesseract, English, accurate tables. The Docling image (`docling-serve-cpu` v1.41.0) includes `tesseract` and the English language data.
+
+Granite Docling V2 (`ibm-granite/granite-docling-v2-500m`, Apache-2.0) is wired and off. It does not download until you turn it on. Turn it on when a GPU is available. On a CPU it takes about 74 to 110 seconds a page, and Docling stops a document at 600 seconds, so a long scan can time out. When a GPU is present (`nvidia-smi`), the optional service uses the CUDA image and `gpus: all`. Only scanned PDFs (a PDF with no font) go to this model. Other documents stay on the standard reader.
+
+```bash
+sudo wingman docling-v2 enable
+sudo wingman docling-v2 disable
+```
+
+`enable` sets `WINGMAN_DOCLING_VLM=1`, downloads the weights once into `/var/lib/wingman/hf`, and starts the optional service. `disable` is the rollback: documents go back to the standard reader, the optional service stops, and the weights stay on disk so the next `enable` does not download them again.
+
 ## Images, updates, and backups
 
 Container images in `VERSIONS` match `supply/images.lock.json` and are pinned as `tag@sha256:…`. Do not switch them to a floating tag. `sudo wingman update` prints the changelog and advisory links, checks that each tag still points at the locked digest (and runs `cosign verify` when a pin is marked signed), then asks you to type `yes`. It takes a restic backup before it pulls. `--yes` skips the prompt and still runs the backup. Nothing here uses Watchtower, and unattended-upgrades patches Ubuntu security updates only. Docker and NVIDIA packages are blacklisted from those automatic upgrades.
