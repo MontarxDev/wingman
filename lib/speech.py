@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 
 NO_SPEECH_STATUS = "No speech model is installed. The recording was saved. There is no transcript."
 TRANSCRIBE_FAILED = "The recording was saved. Transcription did not finish."
+TRANSCRIBE_BUSY = "Transcription was busy. The recording was saved; run it again in a few minutes."
 # The guard waits 180s for transcription headers. Stay above that so its 504 returns first.
 TRANSCRIBE_SECONDS = 190
 
@@ -26,12 +27,21 @@ class SpeechMissing(RuntimeError):
 
 def transcribe_recording(content: bytes, filename: str, token: str = "") -> str:
     """POST the recording to Open WebUI and return the transcript text."""
-    from lib.chatgate import _gate_file_env
+    from lib.chatgate import _TRANSCRIBE_SLOTS, _gate_file_env
 
     found = _gate_file_env()
     model = (found if found is not None else os.environ).get("WHISPER_MODEL", "")
     if not str(model or "").strip():
         raise SpeechMissing(NO_SPEECH_STATUS)
+    if not _TRANSCRIBE_SLOTS.acquire(blocking=False):
+        raise RuntimeError(TRANSCRIBE_BUSY)
+    try:
+        return _post_transcription(filename, content, token)
+    finally:
+        _TRANSCRIBE_SLOTS.release()
+
+
+def _post_transcription(filename: str, content: bytes, token: str) -> str:
     from lib.compat import env_get
     from lib.security.gate_secret import load_secret, stamp
 
@@ -53,7 +63,12 @@ def transcribe_recording(content: bytes, filename: str, token: str = "") -> str:
     try:
         with urlopen(request, timeout=TRANSCRIBE_SECONDS) as response:
             payload = json.loads(response.read().decode() or "{}")
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+    except HTTPError as exc:
+        exc.close()
+        if exc.code == 503:
+            raise RuntimeError(TRANSCRIBE_BUSY) from exc
+        raise RuntimeError(TRANSCRIBE_FAILED) from exc
+    except (URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
         raise RuntimeError(TRANSCRIBE_FAILED) from exc
     if not isinstance(payload, dict):
         raise RuntimeError(TRANSCRIBE_FAILED)

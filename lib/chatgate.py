@@ -40,6 +40,7 @@ from lib.skills import list_visible, submit as submit_skill, update as update_sk
 from lib.skillspector import audit_fields
 from lib.security.directory import RefreshResult, apply_directory_result, refresh_directory, refresh_due
 from lib.security.lockout import locked, note_failure, note_success
+from lib.gate_http import accepted_target, static_asset, transcribe_limit
 from lib.security.gate_secret import load_secret, stamp
 from lib.security.ratelimit import RateWindow
 from lib.sessions import SessionBook, SessionError, client_ip, device_label
@@ -90,18 +91,6 @@ _AUTH_PAGES = {
 }
 _SIGNIN_PAGE = ("index.html", "text/html; charset=utf-8")
 LOCKDOWN = "Ordinary sign-in is stopped. The break-glass account on this server is still accepted."
-_STATIC_PREFIXES = ("/_app/", "/static/", "/assets/", "/favicon", "/audio/", "/manifest")
-_STATIC_SUFFIXES = (".js", ".css", ".png", ".svg", ".woff", ".woff2", ".map", ".ico", ".webp", ".gif", ".jpg", ".jpeg")
-
-
-def _static_asset(target: str) -> bool:
-    """The chat page loads many files at once. Those must not trip the sign-in limit."""
-    path = target.split("?", 1)[0]
-    if path.startswith(_STATIC_PREFIXES):
-        return True
-    return path.endswith(_STATIC_SUFFIXES)
-
-
 def _skill_flags(payload: dict) -> dict:
     return {
         "tools": bool(payload.get("tools")),
@@ -286,18 +275,20 @@ def _upstream_timeout() -> float:
     return value
 
 
-def _transcribe_limit() -> int:
-    raw = os.environ.get("WINGMAN_GUARD_TRANSCRIBE_SLOTS", "")
+def _max_body() -> int:
+    """Largest body this process will read. Over that, the reply is 413 and the socket is not read."""
+    raw = os.environ.get("WINGMAN_GATE_MAX_BODY", "")
     try:
-        value = int(str(raw).strip() or "2")
+        value = int(str(raw).strip() or str(64 * 1024 * 1024))
     except ValueError:
-        return 2
+        return 64 * 1024 * 1024
     if value <= 0:
-        return 2
+        return 64 * 1024 * 1024
     return value
 
 
-_TRANSCRIBE_SLOTS = threading.BoundedSemaphore(_transcribe_limit())
+# Same count as webui-guard (lib.gate_http.transcribe_limit). Each process has its own semaphore.
+_TRANSCRIBE_SLOTS = threading.BoundedSemaphore(transcribe_limit())
 _TRANSCRIBE_BUSY = b'{"detail":"Transcription is busy. Try again in a moment."}'
 
 
@@ -371,6 +362,7 @@ class Gate:
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
             server_version = "WingmanChat"
+            timeout = 30
 
             def log_message(self, fmt: str, *args) -> None:
                 return
@@ -412,6 +404,15 @@ class Gate:
                 if length < 0:
                     message = b'{"detail":"That content length is not accepted."}'
                     self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(message)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(message)
+                    return
+                if length > _max_body():
+                    message = b'{"detail":"That upload is too large."}'
+                    self.send_response(413)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(message)))
                     self.send_header("Connection", "close")
@@ -542,6 +543,9 @@ class Gate:
     def serve(self, method: str, path: str, headers: dict, body: bytes, client: str = "") -> tuple[int, list[tuple[str, str]], bytes]:
         client = client_ip(headers, client)
         target = path.split("?", 1)[0]
+        if not accepted_target(target):
+            self._note(f"refused {method} {target}: address is not accepted")
+            return self._json(400, {"detail": "That address is not accepted."})
         if method == "GET" and target in _SKILL_PAGES:
             return self._skill_file(target)
         if method == "GET" and target in _COPILOT_PAGES:
@@ -556,7 +560,7 @@ class Gate:
             return self._static_page("auth", _AUTH_PAGES[target])
         if (
             target not in {"/health", "/healthz"}
-            and not _static_asset(target)
+            and not static_asset(target)
             and client
             and not self.rates.allow(client, self.clock())
         ):
@@ -1238,9 +1242,9 @@ class Gate:
                     self.clock(),
                     token=token,
                 )
-                from lib.speech import TRANSCRIBE_FAILED
+                from lib.speech import TRANSCRIBE_BUSY, TRANSCRIBE_FAILED
 
-                outcome = "saved_no_transcript" if result.get("status") == TRANSCRIBE_FAILED else "ok"
+                outcome = "saved_no_transcript" if result.get("status") in {TRANSCRIBE_FAILED, TRANSCRIBE_BUSY} else "ok"
                 self._audit(
                     "copilot.meeting",
                     {"user": email, "file_id": result["id"], "outcome": outcome, "diarization": result["diarization"]},

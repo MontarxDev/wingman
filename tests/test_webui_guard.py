@@ -613,6 +613,31 @@ class GuardForwardTests(unittest.TestCase):
             thread.join(1)
             chatgate._TRANSCRIBE_SLOTS = original
 
+    def test_an_encoded_transcription_is_400_and_takes_no_slot(self):
+        import compose.webui_guard as guard
+        from compose.webui_guard import serve
+
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        guard_port = probe.getsockname()[1]
+        probe.close()
+        threading.Thread(
+            target=serve,
+            args=(f"127.0.0.1:{guard_port}", "http://127.0.0.1:1", SECRET),
+            daemon=True,
+        ).start()
+        self._wait(guard_port)
+        before = guard._TRANSCRIBE_SLOTS._value
+        reply = self._send(
+            guard_port,
+            b"POST /api/v1/audio/%74ranscriptions HTTP/1.1\r\nHost: localhost\r\nX-Wingman-Gate: "
+            + SECRET.encode()
+            + b"\r\nContent-Length: 0\r\n\r\n",
+        )
+        self.assertTrue(reply.startswith(b"HTTP/1.1 400"), reply)
+        self.assertIn(b"That address is not accepted.", reply)
+        self.assertEqual(guard._TRANSCRIBE_SLOTS._value, before)
+
     def _wait(self, port: int) -> None:
         for _ in range(50):
             try:

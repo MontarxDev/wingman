@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from lib.gate_http import accepted_target, transcribe_limit
 from lib.security.gate_secret import HEADER, load_secret, request_allowed
 
 UPSTREAM = os.environ.get("WINGMAN_UPSTREAM", "http://127.0.0.1:8090")
@@ -42,6 +43,15 @@ UPSTREAM_TIMEOUT = (
     b"Connection: close\r\n"
     b"\r\n"
     + _UPSTREAM_BODY
+)
+_BAD_ADDRESS = b'{"detail":"That address is not accepted."}'
+BAD_ADDRESS = (
+    b"HTTP/1.1 400 Bad Request\r\n"
+    b"Content-Type: application/json\r\n"
+    b"Content-Length: " + str(len(_BAD_ADDRESS)).encode() + b"\r\n"
+    b"Connection: close\r\n"
+    b"\r\n"
+    + _BAD_ADDRESS
 )
 _TOO_LARGE_BODY = b'{"detail":"Request headers did not end."}'
 TOO_LARGE = (
@@ -83,14 +93,8 @@ def _upstream_wait(path: str = "", method: str = "") -> float:
 
 
 def _transcribe_limit() -> int:
-    raw = os.environ.get("WINGMAN_GUARD_TRANSCRIBE_SLOTS", "")
-    try:
-        value = int(str(raw).strip() or "2")
-    except ValueError:
-        return 2
-    if value <= 0:
-        return 2
-    return value
+    """Slot count. The rule lives in lib.gate_http so chat-gate uses the same one."""
+    return transcribe_limit()
 
 
 _TRANSCRIBE_SLOTS = threading.BoundedSemaphore(_transcribe_limit())
@@ -268,7 +272,14 @@ def _handle(client: socket.socket, peer: str, upstream_host: str, upstream_port:
         request_line = head.split("\r\n", 1)[0].split(" ")
         method = request_line[0] if request_line else ""
         path = _path(head)
-        target = path.split("?", 1)[0].rstrip("/")
+        raw_target = path.split("?", 1)[0]
+        if not accepted_target(raw_target):
+            try:
+                client.sendall(BAD_ADDRESS)
+            except OSError:
+                pass
+            return
+        target = raw_target.rstrip("/")
         if method.upper() == "POST" and target == "/api/v1/audio/transcriptions":
             if not _TRANSCRIBE_SLOTS.acquire(blocking=False):
                 try:

@@ -295,6 +295,79 @@ class RateLimitTests(unittest.TestCase):
         self.assertNotEqual(status, 429)
         self.assertNotIn(b"token", body)
 
+    def test_an_encoded_path_is_refused_and_a_normal_path_is_not(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        notes = []
+        gate = Gate(
+            upstream="http://127.0.0.1:1",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "catalog.json",
+            membership_path=root / "membership.json",
+            secrets_dir=root / "secrets",
+            sessions_path=root / "chat-sessions.json",
+            log=notes.append,
+        )
+        plain, _headers, _body = gate.serve("GET", "/api/v1/files/abc/content", {}, b"", "203.0.113.30")
+        normal, _headers, _body = gate.serve("POST", "/api/v1/audio/transcriptions", {}, b"RIFFxx", "203.0.113.30")
+        encoded, _headers, raw = gate.serve("GET", "/api/v1/%66iles/abc/content", {}, b"", "203.0.113.30")
+        knowledge, _headers, _kraw = gate.serve("GET", "/api/v1/%6Bnowledge/abc", {}, b"", "203.0.113.30")
+        spoken, _headers, spoken_raw = gate.serve("POST", "/api/v1/audio/%74ranscriptions", {}, b"RIFFxx", "203.0.113.30")
+        dotted, _headers, _draw = gate.serve("GET", "/api/v1/files/../knowledge/abc", {}, b"", "203.0.113.30")
+        disguised, _headers, _sraw = gate.serve("GET", "/static/%2e%2e/api/v1/files/abc/content", {}, b"", "203.0.113.30")
+        static, _headers, _static = gate.serve("GET", "/static/logo%20mark.png", {}, b"", "203.0.113.30")
+        self.assertEqual(plain, 401)
+        self.assertEqual(normal, 401)
+        self.assertEqual(encoded, 400)
+        self.assertIn(b"That address is not accepted.", raw)
+        self.assertEqual(knowledge, 400)
+        self.assertEqual(spoken, 400)
+        self.assertIn(b"That address is not accepted.", spoken_raw)
+        self.assertEqual(dotted, 400)
+        self.assertEqual(disguised, 400)
+        self.assertEqual(static, 401)
+        self.assertTrue(any("address is not accepted" in line for line in notes))
+
+    def test_an_oversize_content_length_is_refused_before_the_body_is_read(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        gate = Gate(
+            upstream="http://127.0.0.1:1",
+            policy_path=root / "access.yaml",
+            catalog_path=root / "catalog.json",
+            membership_path=root / "membership.json",
+            secrets_dir=root / "secrets",
+            sessions_path=root / "chat-sessions.json",
+        )
+        self.assertEqual(gate.handler().timeout, 30)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler())
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        previous = os.environ.get("WINGMAN_GATE_MAX_BODY")
+        os.environ["WINGMAN_GATE_MAX_BODY"] = "8"
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=2)
+            sock.sendall(b"POST /api/v1/files/ HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\n\r\n")
+            sock.settimeout(2)
+            data = b""
+            try:
+                while True:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+            except OSError:
+                pass
+            sock.close()
+            self.assertTrue(data.startswith(b"HTTP/1.1 413"), data)
+            self.assertIn(b"That upload is too large.", data)
+        finally:
+            server.shutdown()
+            server.server_close()
+            if previous is None:
+                os.environ.pop("WINGMAN_GATE_MAX_BODY", None)
+            else:
+                os.environ["WINGMAN_GATE_MAX_BODY"] = previous
+
 
 class ForceSignOutTests(unittest.TestCase):
     def test_revoked_token_fails_on_the_gate_within_seconds(self) -> None:

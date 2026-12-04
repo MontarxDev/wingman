@@ -599,6 +599,75 @@ class MeetingRequestTests(unittest.TestCase):
         self.assertGreaterEqual(captured["timeout"], TRANSCRIBE_SECONDS)
         self.assertGreater(TRANSCRIBE_SECONDS, 180)
 
+    def test_a_meeting_transcription_takes_a_chat_gate_slot_and_releases_it(self) -> None:
+        import threading
+
+        import lib.chatgate as chatgate
+        from lib.speech import TRANSCRIBE_BUSY, transcribe_recording
+
+        original = chatgate._TRANSCRIBE_SLOTS
+        chatgate._TRANSCRIBE_SLOTS = threading.BoundedSemaphore(1)
+        self.assertTrue(chatgate._TRANSCRIBE_SLOTS.acquire(blocking=False))
+        try:
+            with patch.dict(os.environ, {"WHISPER_MODEL": "/var/lib/wingman/hf/Systran--faster-whisper-base"}):
+                with patch("lib.speech.urlopen", side_effect=AssertionError("posted while the slot was full")):
+                    with self.assertRaises(RuntimeError) as caught:
+                        transcribe_recording(b"RIFFfake", "note.wav", token="ada-token")
+            self.assertEqual(str(caught.exception), TRANSCRIBE_BUSY)
+            self.assertEqual(chatgate._TRANSCRIBE_SLOTS._value, 0)
+            chatgate._TRANSCRIBE_SLOTS.release()
+
+            class Reply:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+                def read(self):
+                    return b'{"text": "noted"}'
+
+            def opened(request, timeout=None):
+                opened.called = True
+                return Reply()
+
+            opened.called = False
+            with patch.dict(os.environ, {"WHISPER_MODEL": "/var/lib/wingman/hf/Systran--faster-whisper-base"}), patch(
+                "lib.speech.urlopen", opened
+            ):
+                text = transcribe_recording(b"RIFFfake", "note.wav", token="ada-token")
+            self.assertTrue(opened.called)
+            self.assertEqual(text, "noted")
+            self.assertEqual(chatgate._TRANSCRIBE_SLOTS._value, 1)
+        finally:
+            chatgate._TRANSCRIBE_SLOTS = original
+
+    def test_a_503_says_transcription_was_busy(self) -> None:
+        import threading
+        from email.message import Message
+        from io import BytesIO
+        from urllib.error import HTTPError
+
+        import lib.chatgate as chatgate
+        from lib.speech import TRANSCRIBE_BUSY, transcribe_recording
+
+        original = chatgate._TRANSCRIBE_SLOTS
+        chatgate._TRANSCRIBE_SLOTS = threading.BoundedSemaphore(1)
+
+        def opened(request, timeout=None):
+            raise HTTPError(request.full_url, 503, "busy", Message(), BytesIO(b"{}"))
+
+        try:
+            with patch.dict(os.environ, {"WHISPER_MODEL": "/var/lib/wingman/hf/Systran--faster-whisper-base"}), patch(
+                "lib.speech.urlopen", opened
+            ):
+                with self.assertRaises(RuntimeError) as caught:
+                    transcribe_recording(b"RIFFfake", "note.wav", token="ada-token")
+            self.assertEqual(str(caught.exception), TRANSCRIBE_BUSY)
+            self.assertEqual(chatgate._TRANSCRIBE_SLOTS._value, 1)
+        finally:
+            chatgate._TRANSCRIBE_SLOTS = original
+
     def test_mp4_is_sent_as_audio_and_webm_stays_video(self) -> None:
         from lib.speech import _audio_body, _audio_type
 
@@ -769,6 +838,35 @@ class FailedTranscriptionTests(unittest.TestCase):
         self.assertIn("copilot.meeting", log)
         self.assertIn(saved["id"], log)
         self.assertIn("saved_no_transcript", log)
+
+    def test_a_busy_meeting_keeps_the_file_and_says_to_run_it_again(self) -> None:
+        import base64
+        from datetime import datetime, timezone
+
+        from lib.copilot import create_meeting, save_policy
+        from lib.speech import TRANSCRIBE_BUSY
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        runtime = root / "runtime"
+        now = datetime(2026, 11, 22, tzinfo=timezone.utc)
+        save_policy(runtime, {"groups": {"staff": {"meetings": True}}})
+        with patch.dict(os.environ, self._scanner(root) | {"WHISPER_MODEL": "/var/lib/wingman/hf/Systran--faster-whisper-base"}):
+            os.environ.pop("CLAMD_HOST", None)
+            with patch("lib.speech.transcribe_recording", side_effect=RuntimeError(TRANSCRIBE_BUSY)):
+                notes = create_meeting(
+                    runtime,
+                    {"email": "ada@example.edu", "groups": ["staff"]},
+                    "standup.wav",
+                    base64.b64encode(b"RIFFfake").decode(),
+                    "",
+                    now,
+                    gpu=False,
+                    token="ada-token",
+                )
+        self.assertEqual(notes["transcript"], "")
+        self.assertEqual(notes["status"], TRANSCRIBE_BUSY)
+        self.assertTrue(list((runtime / "copilot" / "meetings").glob("*.wav")))
 
     def _scanner(self, root: Path) -> dict[str, str]:
         fake = root / "bin"

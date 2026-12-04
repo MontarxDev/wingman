@@ -1201,10 +1201,12 @@ ADMIN_HELP: tuple[Help, ...] = (
 
 
 def _speech_model_installed() -> bool:
+    """The snapshot is on disk. Help does not re-hash the pins on every request."""
     try:
-        from lib.models import FASTER_WHISPER, verified_model_path
+        from lib.models import FASTER_WHISPER, installed_model_dir
 
-        return bool(verified_model_path(FASTER_WHISPER))
+        folder = installed_model_dir(FASTER_WHISPER)
+        return folder.is_dir() and any(folder.iterdir())
     except OSError:
         return False
 

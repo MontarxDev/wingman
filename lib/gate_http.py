@@ -1,0 +1,54 @@
+"""Request checks shared by chat-gate and webui-guard.
+
+Both containers mount /opt/wingman. Each process keeps its own semaphore.
+The slot count is read here so the two copies cannot drift.
+"""
+
+from __future__ import annotations
+
+import os
+from urllib.parse import unquote
+
+_STATIC_PREFIXES = ("/_app/", "/static/", "/assets/", "/favicon", "/audio/", "/manifest")
+_STATIC_SUFFIXES = (".js", ".css", ".png", ".svg", ".woff", ".woff2", ".map", ".ico", ".webp", ".gif", ".jpg", ".jpeg")
+
+
+def static_asset(target: str) -> bool:
+    """The chat page loads many files at once. Those must not trip the sign-in limit."""
+    path = target.split("?", 1)[0]
+    if path.startswith(_STATIC_PREFIXES):
+        return True
+    return path.endswith(_STATIC_SUFFIXES)
+
+
+def transcribe_limit() -> int:
+    raw = os.environ.get("WINGMAN_GUARD_TRANSCRIBE_SLOTS", "")
+    try:
+        value = int(str(raw).strip() or "2")
+    except ValueError:
+        return 2
+    if value <= 0:
+        return 2
+    return value
+
+
+def _dot_segment(path: str) -> bool:
+    return "//" in path or "/./" in path or "/../" in path or path.endswith("/.") or path.endswith("/..")
+
+
+def accepted_target(target: str) -> bool:
+    """False when the raw path is not the route the server will dispatch.
+
+    Uvicorn decodes %XX before routing, so a check of the raw path misses
+    /api/v1/%66iles. '//' and dot segments are the same kind of mismatch.
+    A '%' stays only when the decoded path is still a static asset and has
+    no dot segment.
+    """
+    if not target.startswith("/") or _dot_segment(target):
+        return False
+    if "%" not in target:
+        return True
+    decoded = unquote(target)
+    if not decoded.startswith("/") or "%" in decoded or _dot_segment(decoded):
+        return False
+    return static_asset(decoded)
