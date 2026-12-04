@@ -151,6 +151,7 @@ REAUTH = frozenset(
         "chat.disable",
         "chat.enable",
         "updates.apply",
+        "updates.import",
         "components.update",
         "components.revert",
         "components.update_all",
@@ -242,6 +243,7 @@ LONG_JOBS = {
     "backups.run",
     "backups.restore",
     "updates.apply",
+    "updates.import",
     "features.set",
     "security.lockdown",
     "security.rotate",
@@ -348,6 +350,7 @@ class AdminAgent:
             "sources.remove": self.sources_remove,
             "updates.status": self.updates_status,
             "updates.apply": self.updates_apply,
+            "updates.import": self.updates_import,
             "components.check": self.components_check,
             "components.update": self.components_update,
             "components.revert": self.components_revert,
@@ -848,6 +851,12 @@ class AdminAgent:
         gpu = self.state / "gpu.yml"
         if gpu.is_file():
             command.extend(["-f", str(gpu)])
+        params = self.state / "docling-params.yml"
+        if params.is_file():
+            command.extend(["-f", str(params)])
+        vlm = self.state / "docling-vlm.yml"
+        if vlm.is_file():
+            command.extend(["-f", str(vlm)])
         memory = self.state / "memory-mount.yml"
         if memory.is_file():
             command.extend(["-f", str(memory)])
@@ -2654,6 +2663,32 @@ class AdminAgent:
         self._run(["wingman", "update", "--yes"])
         return {"ran": True, "plan": plan}
 
+    def updates_import(self, args: dict, actor: str) -> dict:
+        del actor
+        self._confirm(args, "IMPORT")
+        raw = str(args.get("path") or "").strip()
+        if not raw or "\x00" in raw or raw.startswith("-"):
+            raise AgentError("Type the path of the image tar on this server.")
+        path = Path(raw)
+        if not path.is_file():
+            raise AgentError("That file is not on this server. Copy the image tar here first, then Import update file.")
+        name = path.name.lower()
+        if not (name.endswith(".tar") or name.endswith(".tar.gz") or name.endswith(".tgz")):
+            raise AgentError("Import update file loads an image tar. The file name should end in .tar or .tar.gz.")
+        self._phase("starting")
+        if not self.execute:
+            return {
+                "imported": False,
+                "note": "The image tar is ready. On the office server, Import update file loads it into Docker.",
+            }
+        if shutil.which("docker") is None:
+            raise AgentError("Docker is not available, so the image tar was not loaded.")
+        text = self._run(["docker", "load", "-i", str(path)])
+        lowered = text.lower()
+        if "no such file" in lowered or lowered.startswith("error") or "permission denied" in lowered:
+            raise AgentError("The image tar did not load. Copy the file onto this server and try Import update file again.")
+        return {"imported": True, "note": "The image file was imported. Turn the feature on again."}
+
     def _components(self):
         from lib.components import ComponentBook
 
@@ -3124,41 +3159,103 @@ class AdminAgent:
         if service not in SERVICES:
             raise AgentError("That service is not in the log list. Pick one from the menu.")
         query = str(args.get("q") or "").strip().lower()
+        cursor = str(args.get("cursor") or "")
         try:
             offset = int(args.get("offset") or 0)
         except (TypeError, ValueError):
             offset = 0
         if offset < 0:
             offset = 0
-        lines = self._log_lines(service)
+        lines, next_cursor, total = self._follow(service, cursor)
         if query:
             lines = [line for line in lines if query in line.lower()]
-        if not lines:
-            return {
-                "service": service,
-                "text": "No lines yet. The service may still be starting, or it is not installed.",
-                "offset": 0,
-                "waiting": True,
-            }
-        chunk = lines[offset:]
-        shown = chunk if offset else lines[-80:]
+        if cursor:
+            shown = lines
+            waiting = not shown
+            position = total
+        elif offset:
+            shown = lines[offset:]
+            waiting = not shown
+            position = len(lines)
+        else:
+            if not lines:
+                return {
+                    "service": service,
+                    "text": "No lines yet. The service may still be starting, or it is not installed.",
+                    "offset": 0,
+                    "cursor": next_cursor,
+                    "waiting": True,
+                }
+            shown = lines[-80:]
+            waiting = False
+            position = total or len(lines)
         return {
             "service": service,
             "text": "\n".join(shown),
-            "offset": len(lines),
-            "waiting": not chunk,
+            "offset": position,
+            "cursor": next_cursor,
+            "waiting": waiting,
         }
 
-    def _log_lines(self, service: str) -> list[str]:
+    def _follow(self, service: str, cursor: str) -> tuple[list[str], str, int]:
         path = self.data / "logs" / f"{service}.log"
         if path.exists():
-            return path.read_text().splitlines()
+            all_lines = path.read_text(errors="replace").splitlines()
+            start = 0
+            if cursor.startswith("lines:"):
+                try:
+                    start = int(cursor.split(":", 1)[1] or "0")
+                except ValueError:
+                    start = 0
+            if start < 0:
+                start = 0
+            return all_lines[start:], f"lines:{len(all_lines)}", len(all_lines)
+        since = cursor if cursor and not cursor.startswith("lines:") else ""
+        lines, last = self._docker_logs(service, since)
+        if lines or last:
+            return lines, last or since, len(lines)
+        journal, stamp = self._journal_lines(service, since)
+        return journal, stamp or since, len(journal)
+
+    def _docker_logs(self, service: str, since: str) -> tuple[list[str], str]:
         if shutil.which("docker") is None:
-            return []
-        text = self._run(self._compose_argv("logs", "--tail", "80", service))
-        if not text or text.startswith("No log"):
-            return []
-        return text.splitlines()
+            return [], since
+        argv = ["logs", "--timestamps"]
+        if since:
+            argv.extend(["--since", since])
+        else:
+            argv.extend(["--tail", "200"])
+        argv.append(service)
+        text = self._run(self._compose_argv(*argv))
+        if not text or text.startswith("No log") or "no such service" in text.lower():
+            return [], since
+        return self._after_stamp(text.splitlines(), since)
+
+    def _journal_lines(self, service: str, since: str) -> tuple[list[str], str]:
+        if shutil.which("journalctl") is None:
+            return [], since
+        argv = ["journalctl", "-u", f"wingman-{service}", "--no-pager", "-o", "short-iso"]
+        if since:
+            argv.extend(["--since", since])
+        else:
+            argv.extend(["-n", "200"])
+        text = self._run(argv)
+        lowered = (text or "").lower()
+        if not text or "no entries" in lowered or "failed" in lowered or "not found" in lowered or "cannot" in lowered:
+            return [], since
+        return self._after_stamp(text.splitlines(), since)
+
+    def _after_stamp(self, lines: list[str], since: str) -> tuple[list[str], str]:
+        kept: list[str] = []
+        last = since
+        for line in lines:
+            stamp = line.split(" ", 1)[0]
+            if since and stamp <= since:
+                continue
+            kept.append(line)
+            if len(stamp) >= 20 and stamp[0].isdigit():
+                last = stamp
+        return kept, last
 
     def _phase(self, phase: str) -> None:
         path = getattr(_JOB, "path", None)
@@ -3184,7 +3281,7 @@ class AdminAgent:
 
     def features_set(self, args: dict, actor: str) -> dict:
         del actor
-        from lib.gui_actions import GuiError, set_feature
+        from lib.gui_actions import GuiError, feature_rows, set_feature
 
         module = str(args.get("id") or "")
         turning_on = bool(args.get("on"))
@@ -3192,29 +3289,55 @@ class AdminAgent:
         self._phase("queued")
         if module == "docling-v2" and turning_on:
             self._phase("downloading")
+        answers_path = self.state / "answers.json"
+        env_path = self.state / "env"
+        before_answers = answers_path.read_text() if answers_path.is_file() else None
+        before_env = env_path.read_text() if env_path.is_file() else None
         try:
             row = set_feature(self.state, module, turning_on)
-        except GuiError as exc:
-            raise AgentError(str(exc)) from exc
-        if self._office_server() and module == "docling-v2":
-            self._phase("starting")
-            self._apply_docling(turning_on)
-            row["status"] = "running" if turning_on else "off"
-            row["phase"] = "on" if turning_on else "off"
-        elif self._office_server() and module in {"searxng", "n8n", "m365"}:
-            self._phase("starting")
-            from lib.cli import _toggle
+            if module in {"ocr", "docling-v2"}:
+                self._phase("starting")
+                note = self._apply_reader(module, turning_on)
+                if note:
+                    row["note"] = note
+                fresh = next(item for item in feature_rows(self.state) if item["id"] == module)
+                row["on"] = fresh["on"]
+                row["status"] = fresh["status"]
+                row["phase"] = "on" if row["on"] else "off"
+            elif self._office_server() and module in {"searxng", "n8n", "m365"}:
+                self._phase("starting")
+                from lib.cli import _toggle
 
-            _toggle(module, turning_on)
+                _toggle(module, turning_on)
+        except (AgentError, GuiError) as exc:
+            self._restore_text(answers_path, before_answers)
+            self._restore_text(env_path, before_env)
+            if isinstance(exc, GuiError):
+                raise AgentError(str(exc)) from exc
+            raise
         return row
 
-    def _apply_docling(self, on: bool) -> None:
-        from lib.docling_v2 import disable, enable
+    def _restore_text(self, path: Path, text: str | None) -> None:
+        if text is None:
+            if path.exists():
+                path.unlink()
+            return
+        path.write_text(text)
+
+    def _apply_reader(self, module: str, on: bool) -> str:
+        if module not in {"ocr", "docling-v2"} or not self._office_server():
+            return ""
+        from lib.docling_v2 import apply_ocr, disable, enable
+
+        def progress(message: str) -> None:
+            self._phase("waiting" if str(message).startswith("Waiting") else "starting")
 
         try:
-            enable() if on else disable()
+            if module == "ocr":
+                return apply_ocr(progress)
+            return enable(progress) if on else disable(progress)
         except SystemExit as exc:
-            raise AgentError(str(exc) or "Granite Docling V2 did not finish. Press the switch again to retry.") from exc
+            raise AgentError(str(exc) or "Document reading did not finish. Press the switch again to retry.") from exc
 
     def features_speech_test(self, args: dict, actor: str) -> dict:
         del args, actor

@@ -674,6 +674,11 @@
         <h3>Pinned set</h3>
         <div id="update-body"></div>
         <div class="actions"><button type="button" id="updates-apply" data-help="updates-apply">Apply pinned set</button></div>
+        <h3>Import update file</h3>
+        <p class="note">Use this when the computer cannot reach the internet. Copy the image tar onto this server, then type its path. The current image stays in use until this file is loaded.</p>
+        <label for="import-path">Image tar on this server</label>
+        <input id="import-path" type="text" autocomplete="off" placeholder="/var/lib/wingman/import/docling.tar">
+        <div class="actions"><button type="button" id="updates-import">Import update file</button></div>
         <h3>Scanner publishing address</h3>
         <p class="note">Optional. Leave blank to keep the address already on this server.</p>
         <label for="manifest-url">HTTPS address</label>

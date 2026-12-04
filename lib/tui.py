@@ -117,10 +117,15 @@ class Installer:
         """
         engine = self.values.get("engine") or self.profile.get("engine") or "ollama"
         hidden = {"four_bit", "quant"} if engine == "ollama" else set()
+        auth = self.values.get("auth") or "later"
+        if auth != "entra":
+            hidden.update({"entra_tenant", "entra_client", "entra_secret"})
+        if auth != "ldap":
+            hidden.update({"ldap_host", "ldap_bind", "ldap_password", "ldap_base"})
         if self.values.get("m365") != "on":
-            hidden.update({"m365_tenant", "m365_client"})
+            hidden.update({"m365_tenant", "m365_client", "m365_secret"})
         if self.values.get("alerts") != "smtp":
-            hidden.add("alert_to")
+            hidden.update({"alert_to", "smtp_host", "smtp_port", "smtp_security", "smtp_from", "smtp_user", "smtp_password"})
         return [section for section in self.sections if section.kind in {"choice", "text"} and section.id not in hidden]
 
     def step_count(self) -> int:
@@ -244,7 +249,7 @@ class Installer:
         model = self.values.get("model") or self.profile.get("model") or "qwen2.5:1.5b"
         groups = preset.get("groups") or ["staff"]
         addons = list(preset.get("addons") or [])
-        us_only = bool(preset.get("us_only"))
+        us_only = self.values.get("us_only") == "on"
         role_map = dict(preset.get("role_map") or {})
         if us_only and role_map.get("main"):
             model = role_map["main"]
@@ -279,9 +284,9 @@ class Installer:
             "groups": groups,
             "addons": addons,
             "preset": self.values.get("preset") or "",
-            "chat_retention_days": str(preset.get("chat_retention_days") or self.values.get("chat_retention_days") or "365"),
-            "audit_retention_years": str(preset.get("audit_retention_years") or "6"),
-            "content_logging": preset.get("content_logging") or "off",
+            "chat_retention_days": str(self.values.get("chats") or preset.get("chat_retention_days") or "365"),
+            "audit_retention_years": str(self.values.get("audit_years") or preset.get("audit_retention_years") or "6"),
+            "content_logging": self.values.get("content") or preset.get("content_logging") or "off",
             "memory_enabled": self.values.get("memory") == "on",
             "memory_user_toggle": True if self.values.get("memory") == "on" else bool(preset.get("memory_user_toggle", True)),
             "storage_root": storage,
@@ -289,6 +294,19 @@ class Installer:
             "vllm_quant": "none" if self.values.get("four_bit") == "off" else (self.values.get("quant") or "awq"),
             "tier": self.profile.get("tier") or "",
             "us_only": us_only,
+            "session_hours": str(self.values.get("session_hours") or "8"),
+            "idle_minutes": str(self.values.get("idle_minutes") or "60"),
+            "grace_minutes": str(self.values.get("grace_minutes") or "15"),
+            "tls_source": self.values.get("tls") or "acme",
+            "entra_tenant_id": self.values.get("entra_tenant") or "",
+            "entra_client_id": self.values.get("entra_client") or "",
+            "entra_client_secret": self.values.get("entra_secret") or "",
+            "ldap_host": self.values.get("ldap_host") or "",
+            "ldap_bind_dn": self.values.get("ldap_bind") or "",
+            "ldap_bind_password": self.values.get("ldap_password") or "",
+            "ldap_search_base": self.values.get("ldap_base") or "",
+            "ldap_port": "636",
+            "ldap_use_tls": True,
             "role_map": role_map,
             "network_mode": self.values.get("network") or preset.get("network_mode") or "airgap",
             "concurrent_users": int(users) if str(users).isdigit() else 4,
@@ -298,8 +316,15 @@ class Installer:
             "m365": self.values.get("m365") == "on",
             "ms365_tenant_id": self.values.get("m365_tenant") or "",
             "ms365_client_id": self.values.get("m365_client") or "",
+            "ms365_client_secret": self.values.get("m365_secret") or "",
             "alert_channel": self.values.get("alerts") or "dashboard",
             "smtp_to": self.values.get("alert_to") or "",
+            "smtp_host": self.values.get("smtp_host") or "",
+            "smtp_port": str(self.values.get("smtp_port") or "587"),
+            "smtp_security": self.values.get("smtp_security") or "starttls",
+            "smtp_from": self.values.get("smtp_from") or "",
+            "smtp_user": self.values.get("smtp_user") or "",
+            "smtp_password": self.values.get("smtp_password") or "",
             "pull_only": self.values.get("finish") == "pull",
             "reset_volumes": self.values.get("volumes") == "reset",
             "branding_choice": self.values.get("branding") or "skip",
@@ -376,6 +401,8 @@ class Installer:
                 shown = match
             else:
                 shown = value or "(blank)"
+            if section.id in {"entra_secret", "ldap_password", "m365_secret", "smtp_password"}:
+                shown = "(set)" if value else "(blank)"
             lines.append(_fit(f"  {labels[section.id]}: {shown}", width))
         lines.append("")
         lines.append(_fit("Left returns to the last question. Right installs these settings.", width))
@@ -408,9 +435,12 @@ class Installer:
         if not preset:
             return
         self.values["chat_retention_days"] = preset["chat_retention_days"]
+        self.values["chats"] = str(preset["chat_retention_days"])
+        self.values["audit_years"] = str(preset["audit_retention_years"])
+        self.values["content"] = preset.get("content_logging") or "off"
         self.values["memory"] = "on" if preset["memory_enabled"] else "off"
         self.values["web"] = "on" if "searxng" in preset["addons"] else "off"
-        self.values["us_only"] = bool(preset.get("us_only"))
+        self.values["us_only"] = "on" if preset.get("us_only") else "off"
         self.values["network"] = preset.get("network_mode") or "airgap"
         if preset.get("us_only") and preset.get("role_map"):
             self.values["model"] = preset["role_map"]["main"]
@@ -454,6 +484,28 @@ def build_installer(hardware, *, existing: dict | None = None, lspci: str = "", 
         "branding": existing.get("branding_choice") or "skip",
         "alerts": existing.get("alert_channel") or "dashboard",
         "alert_to": existing.get("smtp_to") or "",
+        "chats": str(existing.get("chat_retention_days") or PRESETS.get(existing.get("preset") or "schools", {}).get("chat_retention_days") or "365"),
+        "audit_years": str(existing.get("audit_retention_years") or PRESETS.get(existing.get("preset") or "schools", {}).get("audit_retention_years") or "6"),
+        "content": existing.get("content_logging") or "off",
+        "session_hours": str(existing.get("session_hours") or "8"),
+        "idle_minutes": str(existing.get("idle_minutes") or "60"),
+        "grace_minutes": str(existing.get("grace_minutes") or "15"),
+        "us_only": "on" if existing.get("us_only") or PRESETS.get(existing.get("preset") or "schools", {}).get("us_only") else "off",
+        "tls": existing.get("tls_source") or "acme",
+        "entra_tenant": existing.get("entra_tenant_id") or "",
+        "entra_client": existing.get("entra_client_id") or "",
+        "entra_secret": existing.get("entra_client_secret") or "",
+        "ldap_host": existing.get("ldap_host") or "",
+        "ldap_bind": existing.get("ldap_bind_dn") or "",
+        "ldap_password": existing.get("ldap_bind_password") or "",
+        "ldap_base": existing.get("ldap_search_base") or "",
+        "m365_secret": existing.get("ms365_client_secret") or "",
+        "smtp_host": existing.get("smtp_host") or "",
+        "smtp_port": str(existing.get("smtp_port") or "587"),
+        "smtp_security": existing.get("smtp_security") or "starttls",
+        "smtp_from": existing.get("smtp_from") or "",
+        "smtp_user": existing.get("smtp_user") or "",
+        "smtp_password": existing.get("smtp_password") or "",
         "finish": "pull" if existing.get("pull_only") else "install",
         "volumes": "reset" if existing.get("reset_volumes") else "keep",
     }
@@ -592,6 +644,13 @@ def build_installer(hardware, *, existing: dict | None = None, lspci: str = "", 
                 ),
             ],
         ),
+        Section("entra_tenant", "Entra tenant ID", "text", help_text="The Directory (tenant) ID from the Entra app registration. Leave blank to fill it in later."),
+        Section("entra_client", "Entra application ID", "text", help_text="The Application (client) ID. People sign in with this app."),
+        Section("entra_secret", "Entra client secret", "text", help_text="The client secret. It is stored with the other secrets and is not shown on the review screen."),
+        Section("ldap_host", "LDAP domain controller", "text", help_text="The host name of the domain controller. LDAPS uses port 636."),
+        Section("ldap_bind", "LDAP bind account", "text", help_text="The bind DN, such as CN=wingman,OU=Service,DC=example,DC=edu."),
+        Section("ldap_password", "LDAP bind password", "text", help_text="The bind password. It is not shown on the review screen."),
+        Section("ldap_base", "LDAP search base", "text", help_text="Where to look for people, such as OU=Staff,DC=example,DC=edu."),
         _choice_section(
             "memory",
             "Personal memory",
@@ -729,7 +788,8 @@ def build_installer(hardware, *, existing: dict | None = None, lspci: str = "", 
             ],
         ),
         Section("m365_tenant", "Microsoft 365 tenant ID", "text", help_text="The tenant ID from the app registration. Leave blank to fill it in later under Connections."),
-        Section("m365_client", "Microsoft 365 application ID", "text", help_text="The application ID. The secret is entered later in Admin, not on this screen."),
+        Section("m365_client", "Microsoft 365 application ID", "text", help_text="The application ID. The next screen asks for the secret."),
+        Section("m365_secret", "Microsoft 365 client secret", "text", help_text="The client secret for the Microsoft 365 app. It is not shown on the review screen."),
         _choice_section(
             "n8n",
             "Workflows (n8n)",
@@ -754,7 +814,96 @@ def build_installer(hardware, *, existing: dict | None = None, lspci: str = "", 
                 Choice("syslog", "Syslog", "Alerts go to the office log server.", "They stay on this page only.", ("Fits a school log server.",), ("The log server has to be reachable.",)),
             ],
         ),
-        Section("alert_to", "Alert email address", "text", help_text="The address that receives alerts. The mail relay is filled in later on the Alerts page."),
+        Section("alert_to", "Alert email address", "text", help_text="The address that receives alerts."),
+        Section("smtp_host", "Mail relay host", "text", help_text="The SMTP host, such as mail.example.edu."),
+        Section("smtp_port", "Mail relay port", "text", help_text="Usually 587. Type the port number."),
+        _choice_section(
+            "smtp_security",
+            "Mail relay security",
+            [
+                Choice("starttls", "STARTTLS", "The relay upgrades to TLS on the port you named.", "Mail is not encrypted in transit.", ("Port 587 usually works this way.",), ("The relay must offer STARTTLS.",), recommended=True),
+                Choice("ssl", "TLS from the start", "The connection is TLS as soon as it opens.", "A relay that only offers STARTTLS will refuse it.", ("Port 465 usually works this way.",), ("The wrong mode fails the test message.",)),
+                Choice("none", "No encryption", "The relay is on a network you already trust.", "A password would cross the network in the clear.", ("Only for a relay on this machine.",), ("Do not use this on a shared network.",)),
+            ],
+        ),
+        Section("smtp_from", "Mail from address", "text", help_text="The address alerts are sent from."),
+        Section("smtp_user", "Mail relay username", "text", help_text="Leave blank if the relay does not ask for a username."),
+        Section("smtp_password", "Mail relay password", "text", help_text="Leave blank if the relay does not ask for a password. It is not shown on the review screen."),
+        _choice_section(
+            "chats",
+            "Chat retention",
+            [
+                Choice("30", "30 days", "Chats older than 30 days are deleted on the nightly job.", "A longer record is kept.", ("Short memory of old chats.",), ("People cannot scroll back past a month.",)),
+                Choice("90", "90 days", "Chats are kept for a quarter.", "You keep a year or more.", ("Fits a short project.",), ("Older work disappears.",)),
+                Choice("365", "365 days", "Chats are kept for a year.", "You keep only a month or you never delete.", ("The school and small-business starting point.",), ("A year of chats is still personal data.",), recommended=True),
+                Choice("2190", "6 years", "Chats are kept for six years.", "You delete them sooner.", ("Matches the email-and-contracts starting point.",), ("That is a long time to store conversations.",)),
+                Choice("2555", "7 years", "Chats are kept for seven years.", "You delete them sooner.", ("Matches the finance starting point.",), ("That is a long time to store conversations.",)),
+                Choice("never", "Do not delete on a schedule", "The nightly job skips chats.", "Chats are deleted on a schedule.", ("Nothing is removed by age.",), ("Disk use grows until someone deletes chats.",)),
+            ],
+            "A preset fills this in. You can change it.",
+        ),
+        _choice_section(
+            "audit_years",
+            "Audit log retention",
+            [
+                Choice("1", "1 year", "The audit log is kept for the minimum of one year.", "You keep six or seven years.", ("Less disk.",), ("A short log is a weak record.",)),
+                Choice("6", "6 years", "The audit log is kept for six years.", "You keep only the one-year minimum.", ("The usual school and business starting point.",), ("The log is still metadata, not the prompt text.",), recommended=True),
+                Choice("7", "7 years", "The audit log is kept for seven years.", "You keep a shorter log.", ("Matches finance and contracts.",), ("More disk for the log.",)),
+            ],
+        ),
+        _choice_section(
+            "content",
+            "Copy prompt text into the audit log",
+            [
+                Choice("off", "Off", "The audit log records who did what, not the prompt text.", "Prompt text is copied for groups you name later.", ("The usual choice.", "Less sensitive data in the log."), ("You cannot read the old prompt from the log.",), recommended=True),
+                Choice("on", "On for groups you name later", "Prompt text can be copied for groups you name later.", "The log stays free of prompt text.", ("Useful for a review you have already approved.",), ("Prompt text is sensitive. Leave this off unless you mean it.",)),
+            ],
+        ),
+        _choice_section(
+            "session_hours",
+            "Session length",
+            [
+                Choice("8", "Workday, 8 hours", "A sign-in lasts a workday.", "People stay signed in longer.", ("The usual office day.",), ("A long meeting may need a new sign-in.",), recommended=True),
+                Choice("10", "Long day, 10 hours", "A sign-in lasts 10 hours.", "You use the 8 hour workday.", ("Fits a long shift.",), ("A forgotten browser stays signed in longer.",)),
+                Choice("12", "Extended day, 12 hours", "A sign-in lasts 12 hours.", "You use a shorter session.", ("Fits an extended shift.",), ("A forgotten browser stays signed in longer.",)),
+            ],
+        ),
+        _choice_section(
+            "idle_minutes",
+            "Idle timeout",
+            [
+                Choice("30", "30 minutes", "An idle browser signs out after 30 minutes.", "People stay signed in through a longer pause.", ("A shared desk locks sooner.",), ("A slow reader may be signed out.",)),
+                Choice("60", "60 minutes", "An idle browser signs out after an hour.", "You use a shorter or longer idle time.", ("The usual choice.",), ("An unattended browser stays open for an hour.",), recommended=True),
+                Choice("120", "120 minutes", "An idle browser signs out after two hours.", "You sign out sooner.", ("Fewer interruptions.",), ("An unattended browser stays open longer.",)),
+            ],
+        ),
+        _choice_section(
+            "grace_minutes",
+            "Idle warning",
+            [
+                Choice("5", "5 minutes", "The warning shows 5 minutes before sign-out.", "People get a longer warning.", ("A short warning.",), ("Easy to miss.",)),
+                Choice("15", "15 minutes", "The warning shows 15 minutes before sign-out.", "You use a shorter or longer warning.", ("Time to save work.",), ("The warning is on screen for a while.",), recommended=True),
+                Choice("30", "30 minutes", "The warning shows 30 minutes before sign-out.", "You warn later.", ("Hard to miss.",), ("The warning is on screen for a long time.",)),
+            ],
+        ),
+        _choice_section(
+            "us_only",
+            "Model publishers",
+            [
+                Choice("on", "US companies only", "The server refuses every model whose publisher is outside the United States, including on the command line.", "All catalog models stay available.", ("Matches the finance starting point.",), ("Some catalog models are hidden.",)),
+                Choice("off", "All catalog models", "Makers outside the United States stay in the catalog.", "Only US companies are allowed.", ("The usual school and business choice.",), ("You are not limiting publishers by country.",), recommended=True),
+            ],
+            "A preset fills this in. Finance starts on.",
+        ),
+        _choice_section(
+            "tls",
+            "Certificate",
+            [
+                Choice("acme", "Public Let's Encrypt certificate", "A public name gets a certificate from Let's Encrypt.", "You bring your own certificate.", ("The usual public name.",), ("The name has to be reachable for the check.",), recommended=True),
+                Choice("company", "Company certificate authority", "You use the certificate your organization already issues.", "Let's Encrypt or this server signs it.", ("Fits a private name.",), ("You have to provide the certificate.",)),
+                Choice("internal", "Certificate signed by this server", "This server signs a certificate for the name.", "A public authority signs it.", ("Works with no outside certificate service.",), ("Browsers will warn until the authority is trusted.",)),
+            ],
+        ),
         _choice_section(
             "finish",
             "What to do now",

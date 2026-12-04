@@ -59,8 +59,11 @@ if [[ -f /etc/wingman/env ]]; then
   PYTHONPATH=/opt/wingman python3 - <<'PY' || exit 1
 from pathlib import Path
 from lib.env_scope import EnvParseError, ensure_service_env_dir
+from lib.render_env import parse_env, publish_admin_url
 try:
-    ensure_service_env_dir(Path("/etc/wingman/env"))
+    env_path = Path("/etc/wingman/env")
+    ensure_service_env_dir(env_path)
+    publish_admin_url(env_path.parent, parse_env(env_path.read_text()))
 except EnvParseError as exc:
     print("Wingman could not read /etc/wingman/env.")
     print(exc)

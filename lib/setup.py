@@ -24,7 +24,7 @@ from lib.models import (
     probe_body,
     run_capability_suite,
 )
-from lib.render_env import build_env, format_env, load_versions, parse_env, render_caddy
+from lib.render_env import build_env, format_env, load_versions, parse_env, publish_admin_url, render_caddy
 from lib.security.controls import access_policy_text, apply_security_defaults, syslog_snippet
 
 ROOT = Path(env_get("WINGMAN_ROOT", Path(__file__).resolve().parents[1]))
@@ -635,6 +635,9 @@ def _compose(
     vlm_gpu = STATE / "docling-vlm.yml"
     if vlm_gpu.exists():
         command.extend(["-f", str(vlm_gpu)])
+    params = STATE / "docling-params.yml"
+    if params.exists():
+        command.extend(["-f", str(params)])
     memory = STATE / "memory-mount.yml"
     if memory.exists():
         command.extend(["-f", str(memory)])
@@ -1239,6 +1242,7 @@ def _apply(raw: dict, log=log_print) -> dict:
     env_path = STATE / "env"
     env_path.write_text(format_env(env))
     env_path.chmod(0o600)
+    publish_admin_url(STATE, env)
     from lib.env_scope import write_service_envs
 
     write_service_envs(env, env_path.parent / "env.d")
@@ -2031,6 +2035,7 @@ def _publish_installed_models(env: dict, log) -> None:
     env_path = STATE / "env"
     env_path.write_text(format_env(env))
     env_path.chmod(0o600)
+    publish_admin_url(STATE, env)
     write_service_envs(env, env_path.parent / "env.d")
     if env.get("RAG_RERANKING_MODEL") or env.get("WHISPER_MODEL"):
         log("Search and speech now use the models installed on this server.")

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- Turning document reading on, off, or upgrading it no longer points the settings at an image that is not already on the computer. The current image stays, and the message names Admin → Updates → Import update file. A switch recreates the document reader and waits until it is ready. If it is not ready, a text PDF is read with the basic reader and other files are refused in well under a minute instead of waiting.
+- A refused Granite Docling V2 switch leaves the console showing Off. OCR and V2 Save apply the change and show progress. Log follow keeps new lines after the first screen. `wingman admin` works for a normal user from a readable address file, or a desktop prompt when that file is missing. The arrow-key installer asks for Entra, LDAP, mail, the Microsoft 365 secret, retention, session timeout, US-only publishers, and the certificate.
+
 ## 1.1.0
 
 - Every install choice is on the arrow-key installer, including people chatting at once, scanned documents, Granite Docling V2, branding, groups, Microsoft 365, n8n, and where alerts go. The browser wizard has the same Docling V2 choice and an Open the admin console button.

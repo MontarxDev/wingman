@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import secrets
 from pathlib import Path
@@ -95,6 +96,19 @@ def format_env(values: dict[str, str]) -> str:
     for key in sorted(values):
         lines.append(f"{key}={quote_env(values[key])}")
     return "\n".join(lines) + "\n"
+
+
+def publish_admin_url(state: Path, env: dict) -> None:
+    """Write the admin address where a normal user can read it. No secrets."""
+    base = str(env.get("WEBUI_URL") or "").rstrip("/")
+    if not (base.startswith("http://") or base.startswith("https://")):
+        return
+    path = Path(state) / "admin.url"
+    path.write_text(base + "/admin\n")
+    try:
+        os.chmod(path, 0o644)
+    except OSError:
+        pass
 
 
 def _flag(value: bool) -> str:
@@ -393,7 +407,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "PGVECTOR_DB_URL": "",
             "WEBUI_SESSION_COOKIE_SECURE": _flag(webui_url.startswith("https://")),
             "CONTENT_EXTRACTION_ENGINE": "docling" if docling else "",
-            "DOCLING_SERVER_URL": "http://docling-route:5001" if docling_vlm else "http://docling:5001",
+            "DOCLING_SERVER_URL": "http://docling-route:5001" if docling else "",
             "DOCLING_PARAMS": docling_params_json(answers) if docling else "",
             "WINGMAN_DOCLING_VLM": "1" if docling_vlm else "0",
             "ENABLE_WEB_SEARCH": "false",

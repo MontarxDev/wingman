@@ -147,7 +147,13 @@ function settle(result) {
     }
     waits += 1;
     const phase = current && current.phase;
-    const phases = { queued: "Queued.", downloading: "Downloading.", starting: "Starting.", on: "On." };
+    const phases = {
+      queued: "Queued.",
+      downloading: "Downloading.",
+      starting: "Starting the document reader.",
+      waiting: "Waiting until document reading is ready.",
+      on: "On.",
+    };
     showStatus(phases[phase] || "Working on the server.", "ok");
     return new Promise(function (resolve) { setTimeout(resolve, 2000); }).then(function () {
       return call("jobs.get", { id: id });
@@ -2232,6 +2238,7 @@ function loadFeatures() {
           return loadFeatures();
         }).catch(function (error) {
           showStatus(error.message + " Press the switch again to retry.", "bad");
+          return loadFeatures();
         });
       });
       actions.appendChild(button);
@@ -2417,6 +2424,19 @@ document.getElementById("settings-advanced").addEventListener("click", function 
     student_id_regex: document.getElementById("student-regex").value.trim(),
   }).then(function () { showStatus("Saved.", "ok"); }).catch(function (error) { showStatus(error.message, "bad"); });
 });
+document.getElementById("updates-import").addEventListener("click", function () {
+  const path = document.getElementById("import-path").value.trim();
+  if (!path) {
+    showStatus("Type the path of the image tar on this server.", "bad");
+    return;
+  }
+  confirmed("IMPORT", "Load this image tar. The current image stays in use until the file is loaded.", function () {
+    return call("updates.import", { path: path, confirm: "IMPORT" });
+  }).then(function (result) {
+    if (!result) return;
+    showStatus(result.note || "The image file was imported.", "ok");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
 document.getElementById("updates-advanced").addEventListener("click", function () {
   call("updates.advanced", { manifest_url: document.getElementById("manifest-url").value.trim() }).then(function () {
     showStatus("Saved.", "ok");
@@ -2430,6 +2450,7 @@ document.getElementById("source-sync").addEventListener("click", function () {
 
 let logTimer = null;
 let logOffset = 0;
+let logCursor = "";
 
 function showLog(result) {
   const text = document.getElementById("log-text");
@@ -2439,6 +2460,7 @@ function showLog(result) {
     state.textContent = result.waiting ? "Waiting for new lines." : "Showing the latest lines.";
   }
   if (typeof result.offset === "number") logOffset = result.offset;
+  if (result.cursor) logCursor = result.cursor;
 }
 
 function readLogs(follow) {
@@ -2446,7 +2468,9 @@ function readLogs(follow) {
     service: document.getElementById("log-service").value,
     q: document.getElementById("log-query").value.trim(),
     offset: follow ? logOffset : 0,
+    cursor: follow ? logCursor : "",
   }).then(function (result) {
+    if (result && result.cursor) logCursor = result.cursor;
     if (follow && result.text) {
       const text = document.getElementById("log-text");
       text.textContent = (text.textContent ? text.textContent + "\n" : "") + result.text;
@@ -2467,11 +2491,13 @@ function readLogs(follow) {
 document.getElementById("logs-tail").addEventListener("click", function () {
   if (logTimer) { clearInterval(logTimer); logTimer = null; }
   logOffset = 0;
+  logCursor = "";
   readLogs(false);
 });
 document.getElementById("logs-follow").addEventListener("click", function () {
   if (logTimer) clearInterval(logTimer);
   logOffset = 0;
+  logCursor = "";
   readLogs(false).then(function () {
     logTimer = setInterval(function () { readLogs(true); }, 2000);
     const state = document.getElementById("log-state");

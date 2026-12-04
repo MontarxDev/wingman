@@ -190,18 +190,67 @@ def cmd_install(args) -> None:
     print(result["domain_help"])
 
 
+def admin_url(state: Path | None = None) -> str:
+    """The admin address. A world-readable file is enough for a normal desktop user."""
+    state = state or setup.STATE
+    url_file = state / "admin.url"
+    if url_file.is_file():
+        try:
+            line = url_file.read_text(encoding="utf-8").strip().splitlines()[0].strip()
+        except OSError:
+            line = ""
+        if line.startswith("http://") or line.startswith("https://"):
+            return line.split()[0]
+    try:
+        env = parse_env((state / "env").read_text(encoding="utf-8"))
+    except OSError:
+        env = {}
+    base = str(env.get("WEBUI_URL") or "").rstrip("/")
+    if base.startswith("http://") or base.startswith("https://"):
+        try:
+            from lib.render_env import publish_admin_url
+
+            publish_admin_url(state, env)
+        except OSError:
+            pass
+        return base + "/admin"
+    prompted = _admin_url_via_polkit()
+    return prompted or "https://127.0.0.1/admin"
+
+
+def _admin_url_via_polkit() -> str:
+    """Ask the desktop to read the URL as root. Prints nothing except that URL."""
+    if os.geteuid() == 0:
+        return ""
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return ""
+    if shutil.which("pkexec") is None:
+        return ""
+    script = setup.ROOT / "scripts" / "print_admin_url.py"
+    if not script.is_file():
+        return ""
+    try:
+        completed = subprocess.run(
+            ["pkexec", "python3", str(script)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if completed.returncode != 0:
+        return ""
+    for line in reversed((completed.stdout or "").splitlines()):
+        text = line.strip()
+        if text.startswith("http://") or text.startswith("https://"):
+            return text.split()[0]
+    return ""
+
+
 def cmd_admin(_args) -> None:
     """Open the admin console. A desktop session uses the browser; otherwise the address is printed."""
-    url = "https://127.0.0.1/admin"
-    env_path = setup.STATE / "env"
-    if env_path.is_file():
-        try:
-            env = parse_env(env_path.read_text())
-        except OSError:
-            env = {}
-        base = str(env.get("WEBUI_URL") or "").rstrip("/")
-        if base:
-            url = base + "/admin"
+    url = admin_url()
     print(url)
     if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         if shutil.which("xdg-open"):

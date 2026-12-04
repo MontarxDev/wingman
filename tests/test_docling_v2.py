@@ -57,11 +57,13 @@ class DoclingDefaultTests(unittest.TestCase):
         env = build_env(_answers(), versions, {})
         self.assertEqual(env["DOCLING_PARAMS"], OCR)
         self.assertEqual(DOCLING_PARAMS, OCR)
-        self.assertEqual(env["DOCLING_SERVER_URL"], "http://docling:5001")
+        self.assertEqual(env["DOCLING_SERVER_URL"], "http://docling-route:5001")
         self.assertEqual(env["WINGMAN_DOCLING_VLM"], "0")
         self.assertNotIn("docling-vlm", profiles_for(env))
         compose = (ROOT / "compose" / "docker-compose.yml").read_text()
         self.assertIn('profiles: ["docling-vlm"]', compose)
+        route = compose.split("docling-route:", 1)[1][:500]
+        self.assertIn('profiles: ["docling"]', route)
         self.assertIn("tesseract --list-langs", compose)
         self.assertIn("tesseract-langpack-eng", compose)
         self.assertNotIn("granite-docling-v2", (ROOT / "lib" / "render_env.py").read_text())
@@ -131,6 +133,34 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(enable.func.__name__, "cmd_docling_v2")
         self.assertEqual(enable.docling_v2_command, "enable")
         self.assertEqual(disable.docling_v2_command, "disable")
+
+
+class ImageGuardTests(unittest.TestCase):
+    def test_a_missing_image_keeps_the_loaded_pin(self) -> None:
+        from lib.docling_v2 import IMPORT_NOTE, keep_loaded_images, pdf_text, reader_decision
+
+        proposed = {"DOCLING_IMAGE": "quay.io/docling-project/docling-serve-cpu:v1.41.0@sha256:01150ae379e663bfd8667a499d056f0ec6464fc2952c5ca01f7af58216239453"}
+        current = {"DOCLING_IMAGE": "quay.io/docling-project/docling-serve-cpu:v1.37.0@sha256:old"}
+
+        class Missing:
+            returncode = 1
+
+        class Present:
+            returncode = 0
+
+        kept, note = keep_loaded_images(proposed, current, runner=lambda *_args, **_kwargs: Missing())
+        self.assertEqual(kept["DOCLING_IMAGE"], current["DOCLING_IMAGE"])
+        self.assertIn("Import update file", note)
+        self.assertIn(IMPORT_NOTE, note)
+        loaded, clear = keep_loaded_images(proposed, current, runner=lambda *_args, **_kwargs: Present())
+        self.assertEqual(loaded["DOCLING_IMAGE"], proposed["DOCLING_IMAGE"])
+        self.assertEqual(clear, "")
+        text = b"%PDF-1.4\n/Font <</F1 1 0 R>>\n(Hello) Tj\n"
+        scan = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"
+        self.assertEqual(reader_decision(text, healthy=False), "text")
+        self.assertEqual(reader_decision(scan, healthy=False), "refuse")
+        self.assertEqual(reader_decision(text, healthy=True), "forward")
+        self.assertIn("Hello", pdf_text(text))
 
 
 class SpeechHelpTests(unittest.TestCase):

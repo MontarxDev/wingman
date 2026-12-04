@@ -18,7 +18,7 @@ HOST_PACKAGES = {
 
 # Imported only inside a function, with a fallback or a container wheel.
 # bcrypt uses libcrypt. Office files use the local writer when the library is absent.
-OPTIONAL_CALLS = {"bcrypt", "docx", "openpyxl", "pptx"}
+OPTIONAL_CALLS = {"bcrypt", "docx", "openpyxl", "pptx", "pypdf"}
 
 ENTRYPOINTS = (
     "scripts/admin_agent.py",

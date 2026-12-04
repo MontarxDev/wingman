@@ -61,6 +61,8 @@ ALLOWLIST = {
     "freshclam": "Host setup installs clamav-freshclam with the supply packages.",
     "skillspector": "Installed into the Wingman venv by the setup step, not by the deb.",
     "trivy": "Optional image scanner. The security report says when it is absent.",
+    "journalctl": "Ships with systemd on the host. Log follow uses it when a service has no container log.",
+    "pkexec": "Optional desktop prompt. The readable admin address file is enough when it is present.",
 }
 
 RUNNERS = {

@@ -506,7 +506,7 @@ services:
 
   docling-route:
     <<: *lockdown
-    profiles: ["docling-vlm"]
+    profiles: ["docling"]
     image: ${PYTHON_IMAGE}
     restart: unless-stopped
     environment:
@@ -515,6 +515,7 @@ services:
       HOME: /tmp
       DOCLING_UPSTREAM: http://docling:5001
       DOCLING_VLM_UPSTREAM: http://docling-vlm:5001
+      WINGMAN_DOCLING_VLM: ${WINGMAN_DOCLING_VLM:-0}
     volumes:
       - ${WINGMAN_INSTALL_DIR}:/opt/wingman:ro
     tmpfs:

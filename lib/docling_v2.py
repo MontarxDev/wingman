@@ -8,8 +8,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
+import subprocess
+import time
+import zlib
 from pathlib import Path
 
 REPO = "ibm-granite/granite-docling-v2-500m"
@@ -17,6 +21,13 @@ WEIGHT_DIR = REPO.replace("/", "--")
 CONTAINER_WEIGHTS = f"/models/{WEIGHT_DIR}"
 STANDARD = "http://docling:5001"
 ROUTE = "http://docling-route:5001"
+IMAGE_KEYS = ("DOCLING_IMAGE", "DOCLING_GPU_IMAGE", "DOCLING_VLM_GPU_IMAGE")
+IMPORT_NOTE = (
+    "That image is not on this computer, so the current image stays. "
+    "Open Admin, then Updates, and use Import update file to load the image tar."
+)
+NOT_READY = "Document reading is not ready. This file was not read."
+CONTAINER = "localdesk-docling-1"
 
 # Docling Serve reads a nested model as one JSON form field.
 VLM_LOCAL = {
@@ -162,7 +173,7 @@ def _download(dest: Path) -> None:
 
 def _save(answers: dict, env: dict) -> None:
     from lib.env_scope import write_service_envs
-    from lib.render_env import format_env
+    from lib.render_env import format_env, publish_admin_url
     from lib.setup import STATE
 
     answers_path = STATE / "answers.json"
@@ -171,34 +182,115 @@ def _save(answers: dict, env: dict) -> None:
     env_path = STATE / "env"
     env_path.write_text(format_env(env))
     env_path.chmod(0o600)
+    publish_admin_url(STATE, env)
     write_service_envs(env, STATE / "env.d")
+    _write_params(env)
 
 
-def enable() -> None:
-    from lib.models import HF_DIR
-    from lib.network import download_refusal
-    from lib.render_env import build_env, load_versions, parse_env
-    from lib.setup import STATE, VERSIONS, _compose, normalize
+def image_loaded(reference: str, runner=None) -> bool:
+    """True only when `docker image inspect` can see this image locally."""
+    reference = (reference or "").strip()
+    if not reference or any(char in reference for char in "\n\r \t"):
+        return False
+    run = runner or subprocess.run
+    try:
+        completed = run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", reference],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except (OSError, TypeError):
+        return False
+    if isinstance(completed, str):
+        text = completed.strip()
+        return bool(text) and "No such image" not in text and "Error" not in text
+    return getattr(completed, "returncode", 1) == 0
 
-    answers_path = STATE / "answers.json"
-    if not answers_path.is_file():
-        raise SystemExit("Wingman is not installed yet.")
-    answers = normalize(json.loads(answers_path.read_text()))
-    env_path = STATE / "env"
-    existing = parse_env(env_path.read_text()) if env_path.is_file() else {}
-    versions = load_versions(VERSIONS)
-    if build_env(answers, versions, existing).get("CONTENT_EXTRACTION_ENGINE") != "docling":
-        raise SystemExit("Document reading is off. Turn Docling on before enabling Granite Docling V2.")
-    dest = HF_DIR() / WEIGHT_DIR
-    state = fetch_weights(dest, download_refusal(STATE), _download)
-    answers["docling_vlm"] = True
-    env = build_env(answers, versions, existing)
-    _save(answers, env)
-    override = STATE / "docling-vlm.yml"
-    if shutil.which("nvidia-smi"):
-        override.write_text(gpu_override(versions["DOCLING_VLM_GPU_IMAGE"]))
+
+def keep_loaded_images(proposed: dict, current: dict, runner=None) -> tuple[dict, str]:
+    """Keep the current pin when the proposed image is not loaded on this computer."""
+    env = dict(proposed)
+    blocked = False
+    for key in IMAGE_KEYS:
+        new = str(proposed.get(key) or "").strip()
+        old = str(current.get(key) or "").strip()
+        if not new or new == old:
+            continue
+        if image_loaded(new, runner):
+            continue
+        env[key] = old
+        blocked = True
+    return env, IMPORT_NOTE if blocked else ""
+
+
+def _write_params(env: dict) -> None:
+    from lib.setup import STATE
+
+    params = str(env.get("DOCLING_PARAMS") or "")
+    path = STATE / "docling-params.yml"
+    if not params:
+        path.unlink(missing_ok=True)
+        return
+    safe = params.replace("'", "''")
+    path.write_text(
+        "services:\n"
+        "  open-webui:\n"
+        "    environment:\n"
+        f"      DOCLING_PARAMS: '{safe}'\n"
+    )
+
+
+def _health(runner=None) -> str:
+    run = runner or subprocess.run
+    try:
+        completed = run(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}",
+                CONTAINER,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except (OSError, TypeError):
+        return "missing"
+    if isinstance(completed, str):
+        text = completed.strip().lower()
+    elif getattr(completed, "returncode", 1) != 0:
+        return "missing"
     else:
-        override.unlink(missing_ok=True)
+        text = (getattr(completed, "stdout", "") or "").strip().lower()
+    if text == "running":
+        return "healthy"
+    if text in {"healthy", "unhealthy", "starting"}:
+        return text
+    return "missing"
+
+
+def wait_docling(progress, runner=None, timeout: float = 120, sleep=None) -> str:
+    """Wait until the docling container is healthy, or return the last status."""
+    progress("Waiting for document reading to be ready.")
+    pause = sleep or time.sleep
+    deadline = time.monotonic() + timeout
+    last = "starting"
+    while True:
+        last = _health(runner)
+        if last in {"healthy", "unhealthy", "missing"}:
+            return last
+        if time.monotonic() >= deadline:
+            return last
+        pause(2)
+
+
+def _recreate(env: dict, *services: str, extra_profiles: tuple[str, ...] = ()) -> None:
+    from lib.setup import _compose
+
+    if not services:
+        return
     _compose(
         env,
         print,
@@ -206,31 +298,227 @@ def enable() -> None:
         "-d",
         "--no-deps",
         "--force-recreate",
-        "docling",
-        "docling-vlm",
-        "docling-route",
-        "open-webui",
+        *services,
+        extra_profiles=extra_profiles,
     )
-    if state == "present":
-        print("Granite Docling V2 is on. The weights were already on disk. Scanned PDFs use it.")
-    else:
-        print("Granite Docling V2 is on. Scanned PDFs use it. Other documents stay on the standard reader.")
 
 
-def disable() -> None:
-    from lib.render_env import build_env, load_versions, parse_env
-    from lib.setup import STATE, VERSIONS, _compose, normalize
+def _services_for(existing: dict, env: dict, *base: str) -> list[str]:
+    services = list(base)
+    url_changed = str(existing.get("DOCLING_SERVER_URL") or "") != str(env.get("DOCLING_SERVER_URL") or "")
+    params_changed = str(existing.get("DOCLING_PARAMS") or "") != str(env.get("DOCLING_PARAMS") or "")
+    if (url_changed or params_changed) and "open-webui" not in services:
+        services.append("open-webui")
+    return services
+
+
+def reader_decision(body: bytes, *, healthy: bool) -> str:
+    """forward, text, or refuse. A text PDF is one that names a font."""
+    if healthy:
+        return "forward"
+    if body.startswith(b"%PDF") and b"/Font" in body[:200_000]:
+        return "text"
+    return "refuse"
+
+
+def text_document(text: str, filename: str = "document.pdf") -> bytes:
+    payload = {
+        "document": {
+            "filename": filename,
+            "md_content": text,
+            "text_content": text,
+        },
+        "status": "success",
+        "errors": [],
+        "processing_time": 0.01,
+    }
+    return json.dumps(payload).encode()
+
+
+def pdf_text(body: bytes) -> str:
+    """Read text from a PDF. Uses pypdf when it is installed, otherwise the page strings."""
+    try:
+        import io
+
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(body))
+        text = "\n".join((page.extract_text() or "") for page in reader.pages).strip()
+        if text:
+            return text
+    except Exception:
+        pass
+    return _literal_pdf_text(body)
+
+
+def _pdf_unescape(token: bytes) -> str:
+    inner = token[1:-1]
+    out = bytearray()
+    index = 0
+    while index < len(inner):
+        if inner[index] != 0x5C or index + 1 >= len(inner):
+            out.append(inner[index])
+            index += 1
+            continue
+        nxt = inner[index + 1]
+        mapped = {ord("n"): 10, ord("r"): 13, ord("t"): 9, ord("("): 40, ord(")"): 41, ord("\\"): 92}
+        if nxt in mapped:
+            out.append(mapped[nxt])
+            index += 2
+            continue
+        if 48 <= nxt <= 55:
+            octal = bytearray([nxt])
+            index += 2
+            for _ in range(2):
+                if index < len(inner) and 48 <= inner[index] <= 55:
+                    octal.append(inner[index])
+                    index += 1
+                else:
+                    break
+            out.append(int(octal, 8) & 0xFF)
+            continue
+        out.append(nxt)
+        index += 2
+    return out.decode("latin-1", "replace")
+
+
+def _literal_pdf_text(body: bytes) -> str:
+    blobs = [body]
+    for raw in re.findall(rb"stream\r?\n(.*?)\r?\nendstream", body, re.S):
+        try:
+            blobs.append(zlib.decompress(raw))
+        except zlib.error:
+            blobs.append(raw)
+    pieces: list[str] = []
+    for blob in blobs:
+        for match in re.findall(rb"\((?:\\.|[^\\)])*\)\s*Tj", blob):
+            pieces.append(_pdf_unescape(match[: match.rfind(b")") + 1]))
+        for array in re.findall(rb"\[(.*?)\]\s*TJ", blob, re.S):
+            for match in re.findall(rb"\((?:\\.|[^\\)])*\)", array):
+                pieces.append(_pdf_unescape(match))
+    return " ".join(part for part in pieces if part.strip()).strip()
+
+
+def fallback_response(body: bytes, *, healthy: bool) -> tuple[int, bytes] | None:
+    """None means the caller should forward. Otherwise a finished HTTP response."""
+    decision = reader_decision(body, healthy=healthy)
+    if decision == "forward":
+        return None
+    if decision == "text":
+        text = pdf_text(body)
+        if text:
+            return 200, text_document(text)
+    return 503, json.dumps({"detail": NOT_READY}).encode()
+
+
+def _load_switch() -> tuple[dict, dict, dict]:
+    from lib.render_env import load_versions, parse_env
+    from lib.setup import STATE, VERSIONS, normalize
 
     answers_path = STATE / "answers.json"
     if not answers_path.is_file():
         raise SystemExit("Wingman is not installed yet.")
     answers = normalize(json.loads(answers_path.read_text()))
-    answers["docling_vlm"] = False
     env_path = STATE / "env"
     existing = parse_env(env_path.read_text()) if env_path.is_file() else {}
-    env = build_env(answers, load_versions(VERSIONS), existing)
+    return answers, existing, load_versions(VERSIONS)
+
+
+def _finish(progress, env: dict, *, services: list[str], extra_profiles: tuple[str, ...] = ()) -> None:
+    progress("Starting document reading.")
+    _recreate(env, *services, extra_profiles=extra_profiles)
+    status = wait_docling(progress)
+    if status != "healthy":
+        raise SystemExit("Document reading did not become ready. Press the switch again to retry.")
+
+
+def enable(progress=None) -> str:
+    from lib.models import HF_DIR
+    from lib.network import download_refusal
+    from lib.render_env import build_env
+    from lib.setup import STATE, _compose
+
+    progress = progress or (lambda message: print(message))
+    answers, existing, versions = _load_switch()
+    if build_env(answers, versions, existing).get("CONTENT_EXTRACTION_ENGINE") != "docling":
+        raise SystemExit("Document reading is off. Turn Docling on before enabling Granite Docling V2.")
+    dest = HF_DIR() / WEIGHT_DIR
+    state = fetch_weights(dest, download_refusal(STATE), _download)
+    answers["docling_vlm"] = True
+    proposed = build_env(answers, versions, existing)
+    env, note = keep_loaded_images(proposed, existing)
+    if note:
+        raise SystemExit(note)
+    _save(answers, env)
+    override = STATE / "docling-vlm.yml"
+    if shutil.which("nvidia-smi"):
+        override.write_text(gpu_override(env.get("DOCLING_VLM_GPU_IMAGE") or versions["DOCLING_VLM_GPU_IMAGE"]))
+    else:
+        override.unlink(missing_ok=True)
+    services = _services_for(existing, env, "docling", "docling-vlm", "docling-route")
+    progress("Starting document reading.")
+    _compose(
+        env,
+        print,
+        "up",
+        "-d",
+        "--no-deps",
+        "--force-recreate",
+        *services,
+        extra_profiles=("docling-vlm",),
+    )
+    health = wait_docling(progress)
+    if health != "healthy":
+        raise SystemExit("Document reading did not become ready. Press the switch again to retry.")
+    if state == "present":
+        message = "Granite Docling V2 is on. The weights were already on disk. Scanned PDFs use it."
+    else:
+        message = "Granite Docling V2 is on. Scanned PDFs use it. Other documents stay on the standard reader."
+    print(message)
+    return message
+
+
+def disable(progress=None) -> str:
+    from lib.render_env import build_env
+    from lib.setup import STATE, _compose
+
+    progress = progress or (lambda message: print(message))
+    answers, existing, versions = _load_switch()
+    answers["docling_vlm"] = False
+    proposed = build_env(answers, versions, existing)
+    env, note = keep_loaded_images(proposed, existing)
     _save(answers, env)
     (STATE / "docling-vlm.yml").unlink(missing_ok=True)
-    _compose(env, print, "rm", "-sf", "docling-vlm", "docling-route", extra_profiles=("docling-vlm",))
-    _compose(env, print, "up", "-d", "--no-deps", "--force-recreate", "open-webui")
-    print("Granite Docling V2 is off. Documents use the standard reader. The weights are still on disk.")
+    _compose(env, print, "rm", "-sf", "docling-vlm", extra_profiles=("docling-vlm",))
+    services = _services_for(existing, env, "docling", "docling-route")
+    progress("Starting document reading.")
+    _recreate(env, *services)
+    health = wait_docling(progress)
+    parts = []
+    if note:
+        parts.append(note)
+    if health != "healthy":
+        parts.append(
+            "Document reading is not ready. A text PDF uses the basic reader. Other files are refused instead of waiting."
+        )
+    else:
+        parts.append("Granite Docling V2 is off. Documents use the standard reader. The weights are still on disk.")
+    message = " ".join(parts)
+    print(message)
+    return message
+
+
+def apply_ocr(progress=None) -> str:
+    """Recreate the reader and the chat service that sends the OCR setting, then wait."""
+    from lib.render_env import build_env
+
+    progress = progress or (lambda message: print(message))
+    answers, existing, versions = _load_switch()
+    proposed = build_env(answers, versions, existing)
+    env, note = keep_loaded_images(proposed, existing)
+    _save(answers, env)
+    services = _services_for(existing, env, "docling", "docling-route", "open-webui")
+    _finish(progress, env, services=services)
+    message = note or "Document OCR is updated. Document reading is ready."
+    print(message)
+    return message

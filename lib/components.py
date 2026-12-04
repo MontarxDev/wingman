@@ -384,6 +384,22 @@ class ComponentBook:
             self._effect(["restic", "restore", label, "--target", str(self.state / "restore")])
             self._log(component_id, "update", "rolled-back", component["version"], candidate.get("version") or "")
             return {"id": component_id, "result": "rolled-back", "installed": component["version"], "target": candidate.get("version") or "", "commands": list(self.commands)}
+        reference = candidate.get("reference") or ""
+        key = component.get("env_key") or ""
+        if component["kind"] == "image" and self.execute and reference and self._env_line(key) != f"{key}={reference}":
+            from lib.docling_v2 import IMPORT_NOTE, image_loaded
+
+            if not image_loaded(reference, runner=self.runner):
+                self._log(component_id, "update", "rolled-back", component["version"], candidate.get("version") or "")
+                return {
+                    "id": component_id,
+                    "result": "rolled-back",
+                    "installed": component["version"],
+                    "target": candidate.get("version") or "",
+                    "reason": IMPORT_NOTE,
+                    "note": IMPORT_NOTE,
+                    "commands": list(self.commands),
+                }
         self._install_record(component, candidate)
         self._log(component_id, "update", "applied", component["version"], candidate.get("version") or "")
         return {"id": component_id, "result": "applied", "installed": candidate.get("version") or "", "target": component["version"], "commands": list(self.commands)}
