@@ -128,6 +128,16 @@
     .preview .body { padding: 0.8rem 1rem; }
     .preview img { max-height: 48px; max-width: 180px; }
     .preview footer { padding: 0.55rem 1rem; color: #5c564c; font-size: 0.85rem; }
+    html[data-contrast="high"] {
+      --ink: #7a0019; --muted: #7a0019; --paper: #ffffff; --card: #ffffff;
+      --line: #7a0019; --accent: #7a0019; --accent-2: #7a0019; --focus: #7a0019;
+    }
+    html[data-contrast="high"][data-theme="dark"] {
+      --ink: #d6ecff; --muted: #d6ecff; --paper: #000000; --card: #000000;
+      --line: #d6ecff; --accent: #d6ecff; --accent-2: #d6ecff; --focus: #d6ecff;
+    }
+    html[data-size="large"] { font-size: 18px; }
+    :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
     @media (max-width: 700px) { .row, dl, .stat, .tradeoffs { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -135,6 +145,10 @@
   <header>
     <h1 id="title">Wingman</h1>
     <p class="lede" id="lede">A private assistant for this server. Nothing here is sent to a model vendor.</p>
+    <p class="actions">
+      <button type="button" id="contrast-toggle" class="secondary">High contrast</button>
+      <button type="button" id="size-toggle" class="secondary">Larger text</button>
+    </p>
     <ol class="steps" id="step-list" aria-label="Setup steps"></ol>
   </header>
   <main>
@@ -150,7 +164,7 @@
     <section id="step-welcome" hidden>
       <h2>Welcome</h2>
       <p>This wizard installs a local chat assistant for your staff. People sign in with their work accounts. Files stay on this machine.</p>
-      <p class="note">You will choose a model that fits this computer, how people sign in, which groups get a shared folder, and any optional tools. You can change these later with <code>sudo wingman settings</code> or the <code>wingman</code> command.</p>
+      <p class="note">You will choose a model that fits this computer, how people sign in, which groups get a shared folder, and any optional tools. You can change these later in Wingman Admin.</p>
       <div class="guide" data-guide="welcome"></div>
       <div class="actions"><button type="button" data-next>Next</button></div>
     </section>
@@ -190,7 +204,9 @@
 
     <section id="step-vision" hidden>
       <h2>Scanned documents</h2>
+      <p class="note">OCR is on. Tesseract reads English. That stays the standard reader.</p>
       <label class="check"><input id="vision" type="checkbox"> Scanned documents need a vision model</label>
+      <label class="check"><input id="docling-v2" type="checkbox"> Granite Docling V2 for scanned PDFs with no font. Off downloads nothing. A GPU is recommended. On a CPU a page can take 74 to 110 seconds, and the document timeout is 600 seconds.</label>
       <div class="guide" data-guide="vision"></div>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
@@ -433,7 +449,7 @@
       <div class="guide" data-guide="restic"></div>
       <div class="guide" data-guide="kuma"></div>
       <div class="guide" data-guide="updates"></div>
-      <p class="note">The code runner is included and has no outbound network. It is admin-only until you grant a group with <code>sudo wingman grant &lt;group&gt; code</code>.</p>
+      <p class="note">The code runner is included and has no outbound network. It is admin-only until you grant a group from Admin, Users and access.</p>
       <div class="actions"><button type="button" class="secondary" data-back>Back</button><button type="button" data-next>Next</button></div>
     </section>
 
@@ -521,7 +537,8 @@
       <h2>Review</h2>
       <div class="guide" data-guide="review"></div>
       <dl id="review"></dl>
-      <label class="check"><input type="checkbox" id="reset-volumes"> Delete existing localdesk_* and wingman_* Docker volumes and start empty. This removes the previous database and chats. On the command line the flag is --reset-volumes.</label>
+      <label class="check"><input type="checkbox" id="reset-volumes"> Delete existing localdesk_* and wingman_* Docker volumes and start empty. This removes the previous database and chats. You will type delete before anything is removed.</label>
+      <label class="check"><input type="checkbox" id="pull-only"> Download the images only, and finish setup later.</label>
       <div id="review-delete" hidden>
         <p id="review-delete-list" class="note"></p>
         <label for="review-delete-confirm">Type delete to remove these volumes</label>
@@ -583,6 +600,7 @@
     <section id="step-done" hidden>
       <h2>Wingman is ready</h2>
       <p>Open <a id="done-url" href=""></a></p>
+      <p><a class="button" id="open-admin" href="/admin">Open the admin console</a></p>
       <div class="stat"><b>Server IP</b><span id="done-ip"></span></div>
       <div class="stat"><b>Admin</b><span id="done-admin"></span></div>
       <p class="note">The admin password is in <code id="done-creds"></code>. It was not printed.</p>
@@ -593,6 +611,51 @@
     </section>
   </main>
   <script>
+    function wizardStore(key, value) {
+      const store = window.localStorage;
+      if (!store || !store.getItem) return null;
+      if (value === undefined) return store.getItem(key);
+      store.setItem(key, value);
+      return value;
+    }
+    function applyWizardChrome() {
+      const root = document.documentElement;
+      if (!root || !root.setAttribute) return;
+      const contrast = wizardStore("wingman-contrast") === "high";
+      const large = wizardStore("wingman-size") === "large";
+      if (contrast) root.setAttribute("data-contrast", "high");
+      else if (root.removeAttribute) root.removeAttribute("data-contrast");
+      if (large) root.setAttribute("data-size", "large");
+      else if (root.removeAttribute) root.removeAttribute("data-size");
+      const contrastButton = document.getElementById("contrast-toggle");
+      const sizeButton = document.getElementById("size-toggle");
+      if (contrastButton) contrastButton.textContent = contrast ? "Standard contrast" : "High contrast";
+      if (sizeButton) sizeButton.textContent = large ? "Standard text" : "Larger text";
+    }
+    applyWizardChrome();
+    const contrastToggle = document.getElementById("contrast-toggle");
+    const sizeToggle = document.getElementById("size-toggle");
+    if (contrastToggle && contrastToggle.addEventListener) contrastToggle.addEventListener("click", function () {
+      const root = document.documentElement;
+      const on = !root || root.getAttribute("data-contrast") !== "high";
+      if (root && root.setAttribute) {
+        if (on) root.setAttribute("data-contrast", "high");
+        else if (root.removeAttribute) root.removeAttribute("data-contrast");
+      }
+      wizardStore("wingman-contrast", on ? "high" : "standard");
+      applyWizardChrome();
+    });
+    if (sizeToggle && sizeToggle.addEventListener) sizeToggle.addEventListener("click", function () {
+      const root = document.documentElement;
+      const on = !root || root.getAttribute("data-size") !== "large";
+      if (root && root.setAttribute) {
+        if (on) root.setAttribute("data-size", "large");
+        else if (root.removeAttribute) root.removeAttribute("data-size");
+      }
+      wizardStore("wingman-size", on ? "large" : "standard");
+      applyWizardChrome();
+    });
+
     const steps = ["welcome", "hardware", "users", "vision", "model", "preset", "network", "memory", "storage", "org", "branding", "auth", "groups", "m365", "addons", "security", "review"];
     const labels = ["Welcome", "Hardware", "Preset", "Memory", "Storage", "Organization", "Branding", "Sign-in", "Groups", "Microsoft 365", "Add-ons", "Security", "Review"];
     const brandFiles = { logo_light: "", logo_dark: "", favicon: "" };
@@ -1051,6 +1114,7 @@
         storage_root: ($("storage-root").value || "").trim(),
         concurrent_users: Number($("users").value || "4"),
         vision: $("vision").checked,
+        docling_vlm: $("docling-v2") && $("docling-v2").checked,
         addons,
         luks_unlock: picked("luks"),
         offbox: picked("offbox"),
@@ -1074,6 +1138,7 @@
         grace_minutes: picked("grace-minutes") || "15",
         branding: collectBrand(),
         reset_volumes: $("reset-volumes").checked,
+        pull_only: $("pull-only") && $("pull-only").checked,
         confirm_delete: typedDelete() ? "delete" : "",
         confirm_volumes: keptVolumes.slice(),
         restore_postgres_password: $("restore-postgres") ? $("restore-postgres").value : "",
@@ -1488,7 +1553,8 @@
     let installTimer = null;
 
     function showFailure(progress) {
-      banner($("progress-error"), false, progress.error || "");
+      const shown = String(progress.error || "").replace(/\nRetry:[\s\S]*$/, "\nPress Retry.");
+      banner($("progress-error"), false, shown);
       $("wizard-waiting").hidden = false;
       const failure = progress.failure || {};
       $("volume-choice").hidden = true;
@@ -1551,6 +1617,11 @@
           const result = progress.result || {};
           $("done-url").textContent = result.url || "";
           $("done-url").href = result.url || "";
+          const adminLink = $("open-admin");
+          if (adminLink) {
+            const base = String(result.url || "").replace(/\/$/, "");
+            adminLink.href = base ? base + "/admin" : "/admin";
+          }
           $("done-ip").textContent = result.ip || "";
           $("done-admin").textContent = result.admin_email || "";
           $("done-creds").textContent = result.credentials_file || "";

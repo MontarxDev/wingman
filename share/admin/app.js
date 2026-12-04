@@ -146,7 +146,9 @@ function settle(result) {
       return Promise.resolve(current);
     }
     waits += 1;
-    showStatus("Working on the server.", "ok");
+    const phase = current && current.phase;
+    const phases = { queued: "Queued.", downloading: "Downloading.", starting: "Starting.", on: "On." };
+    showStatus(phases[phase] || "Working on the server.", "ok");
     return new Promise(function (resolve) { setTimeout(resolve, 2000); }).then(function () {
       return call("jobs.get", { id: id });
     }).then(function (next) {
@@ -266,8 +268,10 @@ const PAGE_COPY = {
   backups: ["Backups", "An encrypted copy you can restore."],
   security: ["Security", "Certificate, firewall, and the last scan."],
   antivirus: ["Antivirus", "ClamAV signatures and the quarantine."],
-  logs: ["Logs", "The latest lines from one service."],
-  branding: ["Branding", "The institution name on Wingman's own pages."]
+  logs: ["Logs", "The latest lines from one service. Follow keeps reading."],
+  branding: ["Branding", "The institution name on Wingman's own pages."],
+  features: ["Features", "Turn OCR, Docling V2, transcription, search, workflows, and Microsoft 365 on or off."],
+  network: ["Network", "Air-gapped, online, or a timed window. Each change asks for a word and a code."]
 };
 
 function showPage(name) {
@@ -303,6 +307,8 @@ function showPage(name) {
     connections: loadConnections,
     copilot: loadCopilot,
     branding: loadBranding,
+    features: loadFeatures,
+    network: loadNetwork,
   };
   const title = name.charAt(0).toUpperCase() + name.slice(1);
   setPageState("Loading " + title + "…", "loading");
@@ -1324,6 +1330,42 @@ document.getElementById("theme-toggle").addEventListener("click", function () {
   const current = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
   applyTheme(current);
 });
+
+function applyContrast(on) {
+  if (on) document.documentElement.setAttribute("data-contrast", "high");
+  else document.documentElement.removeAttribute("data-contrast");
+  const button = document.getElementById("contrast-toggle");
+  if (button) {
+    button.setAttribute("aria-pressed", on ? "true" : "false");
+    button.textContent = on ? "Standard contrast" : "High contrast";
+  }
+  try { localStorage.setItem("wingman-contrast", on ? "high" : "standard"); } catch (err) { /* the page still switches */ }
+}
+
+function applySize(large) {
+  if (large) document.documentElement.setAttribute("data-size", "large");
+  else document.documentElement.removeAttribute("data-size");
+  const button = document.getElementById("size-toggle");
+  if (button) {
+    button.setAttribute("aria-pressed", large ? "true" : "false");
+    button.textContent = large ? "Standard text" : "Larger text";
+  }
+  try { localStorage.setItem("wingman-size", large ? "large" : "standard"); } catch (err) { /* the page still switches */ }
+}
+
+try {
+  applyContrast(localStorage.getItem("wingman-contrast") === "high");
+  applySize(localStorage.getItem("wingman-size") === "large");
+} catch (err) {
+  applyContrast(false);
+  applySize(false);
+}
+document.getElementById("contrast-toggle").addEventListener("click", function () {
+  applyContrast(document.documentElement.getAttribute("data-contrast") !== "high");
+});
+document.getElementById("size-toggle").addEventListener("click", function () {
+  applySize(document.documentElement.getAttribute("data-size") !== "large");
+});
 document.getElementById("source-type").addEventListener("change", showSourceFields);
 document.getElementById("source-test").addEventListener("click", function () {
   const payload = sourcePayload();
@@ -2165,6 +2207,288 @@ document.getElementById("copilot-template-save").addEventListener("click", funct
     });
   };
   reader.readAsDataURL(file);
+});
+
+function loadFeatures() {
+  return call("features.status").then(function (result) {
+    const node = document.getElementById("feature-list");
+    clear(node);
+    (result.features || []).forEach(function (row) {
+      const card = el("article");
+      card.appendChild(el("h3", row.name));
+      card.appendChild(el("p", row.sentence));
+      card.appendChild(el("p", (row.on ? "On. " : "Off. ") + (row.status || "")));
+      card.appendChild(el("p", row.note || "", "note"));
+      const actions = el("div", null, "actions");
+      const button = el("button", row.on ? "Turn off" : "Turn on");
+      button.type = "button";
+      button.addEventListener("click", function () {
+        const word = row.on ? "OFF" : "ON";
+        confirmed(word, "Turn " + row.name + (row.on ? " off." : " on. ") + (row.note || ""), function () {
+          return call("features.set", { id: row.id, on: !row.on, confirm: word });
+        }).then(function (saved) {
+          if (!saved) return;
+          if (saved.warning) showStatus(saved.warning, "ok");
+          return loadFeatures();
+        }).catch(function (error) {
+          showStatus(error.message + " Press the switch again to retry.", "bad");
+        });
+      });
+      actions.appendChild(button);
+      if (row.id === "speech") {
+        const test = el("button", "Test transcription", "secondary");
+        test.type = "button";
+        test.addEventListener("click", function () {
+          call("features.speech_test", {}).then(function (body) {
+            showStatus(body.note || "The speech model is on this server.", "ok");
+          }).catch(function (error) { showStatus(error.message, "bad"); });
+        });
+        actions.appendChild(test);
+      }
+      card.appendChild(actions);
+      node.appendChild(card);
+    });
+  });
+}
+
+function paintNetworkPage(status) {
+  const summary = document.getElementById("network-summary");
+  const countdown = document.getElementById("network-countdown");
+  if (!summary) return;
+  const mode = status && status.mode;
+  if (!mode) {
+    summary.textContent = "Network mode is not known yet.";
+    return;
+  }
+  if (mode === "window") {
+    const left = Number(status.remaining_seconds) || 0;
+    const hours = Math.floor(left / 3600);
+    const minutes = Math.floor((left % 3600) / 60);
+    summary.textContent = "An online window is open.";
+    if (countdown) countdown.textContent = hours + " hours and " + minutes + " minutes remain.";
+    return;
+  }
+  if (countdown) countdown.textContent = "";
+  summary.textContent = mode === "online" ? "Online, allowlist only." : "Air-gapped. Outbound traffic stays on the standing list.";
+}
+
+function loadNetwork() {
+  return Promise.all([
+    call("network.status"),
+    call("network.hosts", {}),
+  ]).then(function (pair) {
+    paintNetwork(pair[0]);
+    paintNetworkPage(pair[0]);
+    const box = document.getElementById("network-hosts");
+    if (box) box.value = pair[1].hosts || "";
+  });
+}
+
+function networkReason() {
+  return document.getElementById("network-reason").value.trim() || "Changed from the admin console";
+}
+
+document.getElementById("network-airgap").addEventListener("click", function () {
+  confirmed("AIRGAP", "Stay air-gapped. Type AIRGAP.", function () {
+    return call("network.set", { mode: "airgap", confirm: "AIRGAP", reason: networkReason() });
+  }).then(function () { return loadNetwork(); }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("network-online").addEventListener("click", function () {
+  confirmed("ONLINE", "Go online, allowlist only. A second admin may have to approve leaving air-gap. Type ONLINE.", function () {
+    return call("network.set", { mode: "online", confirm: "ONLINE", reason: networkReason() });
+  }).then(function () { return loadNetwork(); }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("network-window").addEventListener("click", function () {
+  const hours = Number(document.getElementById("network-hours").value || "2");
+  confirmed("WINDOW", "Open an online window for " + hours + " hours. Type WINDOW.", function () {
+    return call("network.set", { mode: "window", confirm: "WINDOW", reason: networkReason(), hours: hours });
+  }).then(function () { return loadNetwork(); }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("network-close").addEventListener("click", function () {
+  confirmed("AIRGAP", "Close the online window and return to air-gapped. Type AIRGAP.", function () {
+    return call("network.set", { mode: "airgap", confirm: "AIRGAP", reason: "Close now" });
+  }).then(function () { return loadNetwork(); }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("network-hosts-save").addEventListener("click", function () {
+  confirmed("HOSTS", "Save the extra hostnames. Type HOSTS.", function () {
+    return call("network.hosts", { hosts: document.getElementById("network-hosts").value, confirm: "HOSTS" });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+document.getElementById("access-invite").addEventListener("click", function () {
+  const email = document.getElementById("invite-email").value.trim();
+  call("access.invite", { email: email, name: document.getElementById("invite-name").value.trim() }).then(function (result) {
+    const node = document.getElementById("invite-result");
+    clear(node);
+    node.appendChild(el("p", result.note || "Shown once."));
+    node.appendChild(el("p", "Password: " + (result.password || "")));
+    node.appendChild(el("p", "Authenticator secret: " + (result.totp_secret || "")));
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("access-group").addEventListener("click", function () {
+  call("access.group", { name: document.getElementById("group-name").value.trim() }).then(function (result) {
+    showStatus(result.note || "Folder ready.", "ok");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("access-grant").addEventListener("click", function () {
+  call("access.grant", {
+    group: document.getElementById("grant-group").value.trim(),
+    resource: document.getElementById("grant-resource").value,
+  }).then(function (result) {
+    showStatus(result.note || "Granted.", "ok");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("snapshot-preview").addEventListener("click", function () {
+  call("access.snapshot", { map: document.getElementById("snapshot-json").value }).then(function (result) {
+    const node = document.getElementById("snapshot-result");
+    clear(node);
+    node.appendChild(el("p", (result.note || "Preview.") + " " + (result.people || 0) + " people."));
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("snapshot-apply").addEventListener("click", function () {
+  confirmed("APPLY", "Replace managed group membership with this snapshot. Type APPLY.", function () {
+    return call("access.snapshot", { map: document.getElementById("snapshot-json").value, apply: true, confirm: "APPLY" });
+  }).then(function (result) {
+    if (!result) return;
+    const node = document.getElementById("snapshot-result");
+    clear(node);
+    node.appendChild(el("p", result.note || "Applied."));
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+document.getElementById("security-lockdown").addEventListener("click", function () {
+  confirmed("LOCKDOWN", "Ordinary chat sign-in stops. The break-glass account still signs in. Type LOCKDOWN.", function () {
+    return call("security.lockdown", { confirm: "LOCKDOWN", reason: document.getElementById("security-reason").value.trim() });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("security-breakglass").addEventListener("click", function () {
+  confirmed("ROTATE", "The new break-glass password is shown once on this page. Type ROTATE.", function () {
+    return call("security.breakglass", { confirm: "ROTATE" });
+  }).then(function (result) {
+    if (!result) return;
+    const node = document.getElementById("security-secret");
+    clear(node);
+    node.appendChild(el("p", result.note || "Shown once."));
+    node.appendChild(el("p", "Password: " + (result.password || "")));
+    node.appendChild(el("p", "Authenticator secret: " + (result.totp_secret || "")));
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("security-rotate").addEventListener("click", function () {
+  confirmed("ROTATE", "Service secrets change and chat will restart. The new secrets are not shown. Type ROTATE.", function () {
+    return call("security.rotate", { confirm: "ROTATE" });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("security-domain-save").addEventListener("click", function () {
+  const name = document.getElementById("security-domain").value.trim();
+  confirmed("DOMAIN", "Set the hostname to " + name + ". Ports 80 and 443 must stay open. Type DOMAIN.", function () {
+    return call("security.domain", { name: name, confirm: "DOMAIN" });
+  }).then(function (result) {
+    if (!result) return;
+    document.getElementById("security-domain-note").textContent = result.note || "";
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("security-advanced").addEventListener("click", function () {
+  confirmed("ADVANCED", "Save the advanced security switches. Type ADVANCED.", function () {
+    return call("security.advanced", {
+      confirm: "ADVANCED",
+      skip_firewall: document.getElementById("skip-firewall").checked,
+      skip_egress: document.getElementById("skip-egress").checked,
+      apply_cis: document.getElementById("apply-cis").checked,
+    });
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+function uninstall(purge) {
+  const word = purge ? "PURGE" : "UNINSTALL";
+  const sentence = purge ? "Remove Wingman and its data. Type PURGE." : "Stop Wingman and keep the data. Type UNINSTALL.";
+  confirmed(word, sentence, function () {
+    return call("security.uninstall", { purge: purge, confirm: word });
+  }).then(function (result) {
+    if (!result) return;
+    const node = document.getElementById("security-uninstall-note");
+    clear(node);
+    node.appendChild(el("p", result.note || ""));
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+}
+document.getElementById("security-uninstall").addEventListener("click", function () { uninstall(false); });
+document.getElementById("security-purge").addEventListener("click", function () { uninstall(true); });
+document.getElementById("settings-advanced").addEventListener("click", function () {
+  call("settings.advanced", {
+    max_upload_bytes: document.getElementById("max-upload").value.trim(),
+    student_id_regex: document.getElementById("student-regex").value.trim(),
+  }).then(function () { showStatus("Saved.", "ok"); }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("updates-advanced").addEventListener("click", function () {
+  call("updates.advanced", { manifest_url: document.getElementById("manifest-url").value.trim() }).then(function () {
+    showStatus("Saved.", "ok");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+document.getElementById("source-sync").addEventListener("click", function () {
+  call("sources.sync", {}).then(function (result) {
+    showStatus(result.note || "Checked the sources that were due.", "ok");
+  }).catch(function (error) { showStatus(error.message, "bad"); });
+});
+
+let logTimer = null;
+let logOffset = 0;
+
+function showLog(result) {
+  const text = document.getElementById("log-text");
+  const state = document.getElementById("log-state");
+  text.textContent = result.text || "";
+  if (state) {
+    state.textContent = result.waiting ? "Waiting for new lines." : "Showing the latest lines.";
+  }
+  if (typeof result.offset === "number") logOffset = result.offset;
+}
+
+function readLogs(follow) {
+  return call("logs.tail", {
+    service: document.getElementById("log-service").value,
+    q: document.getElementById("log-query").value.trim(),
+    offset: follow ? logOffset : 0,
+  }).then(function (result) {
+    if (follow && result.text) {
+      const text = document.getElementById("log-text");
+      text.textContent = (text.textContent ? text.textContent + "\n" : "") + result.text;
+      if (typeof result.offset === "number") logOffset = result.offset;
+      const state = document.getElementById("log-state");
+      if (state) state.textContent = result.waiting ? "Waiting for new lines." : "Following.";
+      return result;
+    }
+    showLog(result);
+    return result;
+  }).catch(function (error) {
+    const state = document.getElementById("log-state");
+    if (state) state.textContent = error.message;
+    showStatus(error.message, "bad");
+  });
+}
+
+document.getElementById("logs-tail").addEventListener("click", function () {
+  if (logTimer) { clearInterval(logTimer); logTimer = null; }
+  logOffset = 0;
+  readLogs(false);
+});
+document.getElementById("logs-follow").addEventListener("click", function () {
+  if (logTimer) clearInterval(logTimer);
+  logOffset = 0;
+  readLogs(false).then(function () {
+    logTimer = setInterval(function () { readLogs(true); }, 2000);
+    const state = document.getElementById("log-state");
+    if (state) state.textContent = "Following.";
+  });
+});
+document.getElementById("logs-pause").addEventListener("click", function () {
+  if (logTimer) { clearInterval(logTimer); logTimer = null; }
+  const state = document.getElementById("log-state");
+  if (state) state.textContent = "Paused.";
+});
+document.getElementById("logs-download").addEventListener("click", function () {
+  const blob = new Blob([document.getElementById("log-text").textContent || ""], { type: "text/plain" });
+  const link = el("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = (document.getElementById("log-service").value || "log") + ".log";
+  link.click();
 });
 
 fetch("/admin/api/branding").then(function (response) { return response.json(); }).then(function (payload) {

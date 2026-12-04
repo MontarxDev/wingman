@@ -145,7 +145,8 @@ def cmd_install(args) -> None:
         raw = _run_tui()
     if getattr(args, "pull_only", False):
         raw["pull_only"] = True
-    if getattr(args, "reset_volumes", False):
+    if getattr(args, "reset_volumes", False) or raw.get("reset_volumes") is True:
+        raw["reset_volumes"] = False
         from lib.volumes import DockerUnreadable, list_kept_volumes
 
         try:
@@ -187,6 +188,26 @@ def cmd_install(args) -> None:
     print(f"Break-glass admin: {result['admin_email']}")
     print(f"Password file (not printed): {result['credentials_file']}")
     print(result["domain_help"])
+
+
+def cmd_admin(_args) -> None:
+    """Open the admin console. A desktop session uses the browser; otherwise the address is printed."""
+    url = "https://127.0.0.1/admin"
+    env_path = setup.STATE / "env"
+    if env_path.is_file():
+        try:
+            env = parse_env(env_path.read_text())
+        except OSError:
+            env = {}
+        base = str(env.get("WEBUI_URL") or "").rstrip("/")
+        if base:
+            url = base + "/admin"
+    print(url)
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        if shutil.which("xdg-open"):
+            subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+    print("Open that address in a browser. A desktop menu entry is named Open Wingman Admin.")
 
 
 def cmd_setup(args) -> None:
@@ -1626,6 +1647,7 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--classic", action="store_true", help="Line-by-line questions instead of the arrow-key installer")
     install.set_defaults(func=cmd_install)
     sub.add_parser("tui").set_defaults(func=cmd_tui)
+    sub.add_parser("admin", help="Open the admin console in a window").set_defaults(func=cmd_admin)
     mfa = sub.add_parser("mfa")
     mfa_sub = mfa.add_subparsers(dest="mfa_command", required=True)
     enroll = mfa_sub.add_parser("enroll")
@@ -1811,7 +1833,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command not in {"help", "version"} and os.geteuid() != 0:
+    if args.command not in {"help", "version", "admin"} and os.geteuid() != 0:
         raise SystemExit(f"Run as root: sudo wingman {args.command}")
     try:
         args.func(args)

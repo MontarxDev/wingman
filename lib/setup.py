@@ -1502,7 +1502,7 @@ def write_localhost_cert(directory: Path) -> None:
 def domain_help(ip: str) -> str:
     return (
         f"To use a hostname later, create a DNS A record that points at {ip}. "
-        "Then run: sudo wingman domain assistant.example.edu\n"
+        "Then open Wingman Admin, go to Security, and set Domain and HTTPS.\n"
         "Caddy requests a certificate by itself. Leave ports 80 and 443 open. "
         "In Entra, register https://assistant.example.edu/oauth/microsoft/callback "
         "as the redirect URI."

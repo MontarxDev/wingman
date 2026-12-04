@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- Every install choice is on the arrow-key installer, including people chatting at once, scanned documents, Granite Docling V2, branding, groups, Microsoft 365, n8n, and where alerts go. The browser wizard has the same Docling V2 choice and an Open the admin console button.
+- Admin has a Features page (OCR, Granite Docling V2, transcription, web search, workflows, Microsoft 365) and a Network page (air-gap, online, a timed window, extra hostnames). Users and access can invite a person, create a group folder, grant a right, and apply a directory snapshot. Security can lock down, rotate the break-glass account, rotate service secrets, set a domain, and uninstall. Logs can follow, search, and download.
+- High contrast and larger text are on the admin console and the setup wizard. A desktop menu entry, Open Wingman Admin, opens the console.
+
 ## 1.0.10
 
 - Document reading uses Docling Serve CPU v1.41.0, pinned by digest. That image installs Tesseract and the English language data. OCR is on by default (`pipeline` standard, `do_ocr` true, `ocr_engine` tesseract, `ocr_lang` eng, `table_mode` accurate).

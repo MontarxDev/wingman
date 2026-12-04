@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Open Wingman Admin
+Comment=Open the Wingman admin console
+Exec=wingman admin
+Terminal=false
+Categories=Office;Settings;
+StartupNotify=true

@@ -8,11 +8,11 @@ A mainstream Linux server you can SSH to as root. Ubuntu 22.04 or 24.04, Debian 
 
 ## Install on Ubuntu, Debian, or Mint
 
-Download `wingman_1.0.10_amd64.deb` and `SHA256SUMS` from the [public GitHub Release](https://github.com/MontarxDev/wingman-download/releases). A raw copy of install.sh is not a supported install on these systems.
+Download `wingman_1.1.0_amd64.deb` and `SHA256SUMS` from the [public GitHub Release](https://github.com/MontarxDev/wingman-download/releases). A raw copy of install.sh is not a supported install on these systems.
 
 ```bash
 sha256sum -c SHA256SUMS
-sudo apt install ./wingman_1.0.10_amd64.deb
+sudo apt install ./wingman_1.1.0_amd64.deb
 ```
 
 The package includes the 66 locked SkillSpector wheels. The scanner image is built from those files and does not download them. The install still downloads apt packages, container images, and the chat and embedding models. It is not a fully offline install.
@@ -40,7 +40,7 @@ The package can also open a browser wizard on `http://127.0.0.1:8790/setup`. For
 
 ## After it finishes
 
-Chat is at `http://<server-ip>` (or `https://<your-domain>` after `sudo wingman domain assistant.example.edu`). The break-glass password is in `/etc/wingman/admin-credentials`. The authenticator secret is in `/etc/wingman/secrets/breakglass.totp`. Read them with sudo and do not paste them into chat or email.
+Chat is at `http://<server-ip>` (or `https://<your-domain>` after you set the hostname in Admin, Security). Open Wingman Admin from the desktop menu, or add `/admin` to that address. The break-glass password is in `/etc/wingman/admin-credentials`. The authenticator secret is in `/etc/wingman/secrets/breakglass.totp`. Read them with sudo and do not paste them into chat or email.
 
 The admin console is `http://<server>/admin`. It asks for the email, the password, and the authenticator code.
 

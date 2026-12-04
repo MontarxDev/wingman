@@ -33,6 +33,14 @@ MS365_DRAFT_SCOPES = "Mail.ReadWrite Calendars.Read Files.Read User.Read"
 # Exact tool names. send-mail and send-draft-message are intentionally absent.
 MS365_DRAFT_TOOLS = "^(list-mail-messages|get-mail-message|create-draft-email|list-calendar-events|find-meeting-times)$"
 # Open WebUI sends these form fields to Docling. OCR is on, English, accurate tables.
+def docling_params_json(answers: dict | None = None) -> str:
+    """OCR stays on unless an admin turns Document OCR off."""
+    params = json.loads(DOCLING_PARAMS)
+    if answers is not None and str(answers.get("ocr", "on")).lower() in {"0", "false", "off"}:
+        params["do_ocr"] = False
+    return json.dumps(params, separators=(",", ":"))
+
+
 DOCLING_PARAMS = json.dumps(
     {
         "pipeline": "standard",
@@ -237,7 +245,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
     chat_vllm = engine in {"vllm", "both"}
     chat_ollama = engine in {"ollama", "both"}
     docling = "docling" not in set(_csv(answers.get("skip_profiles"))) and not answers.get("skip_docling")
-    docling_vlm = docling and str(answers.get("docling_vlm") or "").lower() in {"1", "true"}
+    docling_vlm = docling and str(answers.get("docling_vlm") or "").lower() in {"1", "true", "on"}
 
     env.update(
         {
@@ -386,7 +394,7 @@ def build_env(answers: dict, versions: dict[str, str], existing: dict[str, str] 
             "WEBUI_SESSION_COOKIE_SECURE": _flag(webui_url.startswith("https://")),
             "CONTENT_EXTRACTION_ENGINE": "docling" if docling else "",
             "DOCLING_SERVER_URL": "http://docling-route:5001" if docling_vlm else "http://docling:5001",
-            "DOCLING_PARAMS": DOCLING_PARAMS if docling else "",
+            "DOCLING_PARAMS": docling_params_json(answers) if docling else "",
             "WINGMAN_DOCLING_VLM": "1" if docling_vlm else "0",
             "ENABLE_WEB_SEARCH": "false",
             "WEB_SEARCH_ENGINE": "",

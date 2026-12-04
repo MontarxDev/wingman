@@ -47,6 +47,47 @@ html[data-theme="dark"] {
   --nav-ink: #f6f1e7;
   --nav-muted: #c9d2c4;
 }
+html[data-contrast="high"] {
+  --ink: #7a0019;
+  --muted: #7a0019;
+  --paper: #ffffff;
+  --card: #ffffff;
+  --line: #7a0019;
+  --accent: #7a0019;
+  --accent-2: #7a0019;
+  --ok: #7a0019;
+  --ok-bg: #ffffff;
+  --bad: #7a0019;
+  --bad-bg: #ffffff;
+  --warn: #7a0019;
+  --warn-bg: #ffffff;
+  --focus: #7a0019;
+  --nav: #7a0019;
+  --nav-ink: #ffffff;
+  --nav-muted: #ffffff;
+}
+html[data-contrast="high"][data-theme="dark"] {
+  --ink: #d6ecff;
+  --muted: #d6ecff;
+  --paper: #000000;
+  --card: #000000;
+  --line: #d6ecff;
+  --accent: #d6ecff;
+  --accent-2: #d6ecff;
+  --ok: #d6ecff;
+  --ok-bg: #000000;
+  --bad: #d6ecff;
+  --bad-bg: #000000;
+  --warn: #d6ecff;
+  --warn-bg: #000000;
+  --focus: #d6ecff;
+  --nav: #000000;
+  --nav-ink: #d6ecff;
+  --nav-muted: #d6ecff;
+}
+html[data-size="large"] { font-size: 18px; }
+html[data-size="large"] body { line-height: 1.45; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 * { box-sizing: border-box; }
 body {
   margin: 0;

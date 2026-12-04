@@ -110,6 +110,7 @@ READ_COMMANDS = frozenset(
             "models.library",
             "models.roles",
             "network.status",
+            "features.status",
             "catalog.status",
             "memory.policy_get",
         }
@@ -171,9 +172,31 @@ REAUTH = frozenset(
         "copilot.save",
         "copilot.template",
         "branding.save",
+        "features.set",
+        "security.lockdown",
+        "security.breakglass",
+        "security.rotate",
+        "security.domain",
+        "security.uninstall",
+        "security.advanced",
     }
 )
-SERVICES = ("caddy", "chat-gate", "open-webui", "db", "ollama", "vllm", "docling", "ingest", "admin")
+SERVICES = (
+    "caddy",
+    "chat-gate",
+    "open-webui",
+    "db",
+    "ollama",
+    "vllm",
+    "docling",
+    "docling-vlm",
+    "ingest",
+    "admin",
+    "speech",
+    "whisper",
+    "skillspector",
+    "n8n",
+)
 ENGINES = ("ollama", "vllm", "both")
 EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 HIDDEN = {"password", "totp", "token", "secret", "client_secret", "secret_access_key", "private_key"}
@@ -219,7 +242,14 @@ LONG_JOBS = {
     "backups.run",
     "backups.restore",
     "updates.apply",
+    "features.set",
+    "security.lockdown",
+    "security.rotate",
+    "security.domain",
+    "security.uninstall",
 }
+
+_JOB = threading.local()
 
 
 def write_job_file(path: Path, payload: dict) -> None:
@@ -365,6 +395,23 @@ class AdminAgent:
             "branding.get": self.branding_get,
             "branding.save": self.branding_save,
             "logs.tail": self.logs_tail,
+            "features.status": self.features_status,
+            "features.set": self.features_set,
+            "features.speech_test": self.features_speech_test,
+            "network.hosts": self.network_hosts,
+            "access.invite": self.access_invite,
+            "access.group": self.access_group,
+            "access.grant": self.access_grant,
+            "access.snapshot": self.access_snapshot,
+            "security.lockdown": self.security_lockdown,
+            "security.breakglass": self.security_breakglass,
+            "security.rotate": self.security_rotate,
+            "security.domain": self.security_domain,
+            "security.uninstall": self.security_uninstall,
+            "security.advanced": self.security_advanced,
+            "settings.advanced": self.settings_advanced,
+            "updates.advanced": self.updates_advanced,
+            "sources.sync": self.sources_sync,
             "auth.login": self.auth_login,
             "auth.logout": self.auth_logout,
             "auth.who": self.auth_who,
@@ -1119,16 +1166,21 @@ class AdminAgent:
         def write(payload: dict) -> None:
             write_job_file(path, payload)
 
-        write({"id": job_id, "command": command, "state": "running"})
+        write({"id": job_id, "command": command, "state": "running", "phase": "queued"})
 
         def work() -> None:
+            _JOB.path = path
+            _JOB.id = job_id
+            _JOB.command = command
             try:
                 result = self._commands[command](args, actor)
-                write({"id": job_id, "command": command, "state": "done", "result": result})
+                write({"id": job_id, "command": command, "state": "done", "phase": "on", "result": result})
             except AgentError as exc:
                 write({"id": job_id, "command": command, "state": "error", "error": str(exc)})
             except Exception as exc:
                 write({"id": job_id, "command": command, "state": "error", "error": str(exc)})
+            finally:
+                _JOB.path = None
 
         threading.Thread(target=work, name=f"wingman-job-{job_id[:8]}", daemon=True).start()
         return {"job_id": job_id, "state": "running"}
@@ -3070,15 +3122,387 @@ class AdminAgent:
         del actor
         service = str(args.get("service", "")).strip()
         if service not in SERVICES:
-            raise AgentError("That service is not in the log list.")
+            raise AgentError("That service is not in the log list. Pick one from the menu.")
+        query = str(args.get("q") or "").strip().lower()
+        try:
+            offset = int(args.get("offset") or 0)
+        except (TypeError, ValueError):
+            offset = 0
+        if offset < 0:
+            offset = 0
+        lines = self._log_lines(service)
+        if query:
+            lines = [line for line in lines if query in line.lower()]
+        if not lines:
+            return {
+                "service": service,
+                "text": "No lines yet. The service may still be starting, or it is not installed.",
+                "offset": 0,
+                "waiting": True,
+            }
+        chunk = lines[offset:]
+        shown = chunk if offset else lines[-80:]
+        return {
+            "service": service,
+            "text": "\n".join(shown),
+            "offset": len(lines),
+            "waiting": not chunk,
+        }
+
+    def _log_lines(self, service: str) -> list[str]:
         path = self.data / "logs" / f"{service}.log"
         if path.exists():
-            lines = path.read_text().splitlines()[-80:]
-            return {"service": service, "text": "\n".join(lines)}
+            return path.read_text().splitlines()
         if shutil.which("docker") is None:
-            return {"service": service, "text": "No log file is on disk, and Docker is not available."}
+            return []
         text = self._run(self._compose_argv("logs", "--tail", "80", service))
-        return {"service": service, "text": text or "That service has no log lines yet."}
+        if not text or text.startswith("No log"):
+            return []
+        return text.splitlines()
+
+    def _phase(self, phase: str) -> None:
+        path = getattr(_JOB, "path", None)
+        if path is None:
+            return
+        write_job_file(
+            path,
+            {"id": _JOB.id, "command": _JOB.command, "state": "running", "phase": phase},
+        )
+
+    def _office_server(self) -> bool:
+        return self.execute and self.state == Path("/etc/wingman")
+
+    def features_status(self, args: dict, actor: str) -> dict:
+        del args, actor
+        from lib.gui_actions import GuiError, feature_rows
+
+        try:
+            rows = feature_rows(self.state)
+        except GuiError as exc:
+            raise AgentError(str(exc)) from exc
+        return {"features": rows}
+
+    def features_set(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.gui_actions import GuiError, set_feature
+
+        module = str(args.get("id") or "")
+        turning_on = bool(args.get("on"))
+        self._confirm(args, "ON" if turning_on else "OFF")
+        self._phase("queued")
+        if module == "docling-v2" and turning_on:
+            self._phase("downloading")
+        try:
+            row = set_feature(self.state, module, turning_on)
+        except GuiError as exc:
+            raise AgentError(str(exc)) from exc
+        if self._office_server() and module == "docling-v2":
+            self._phase("starting")
+            self._apply_docling(turning_on)
+            row["status"] = "running" if turning_on else "off"
+            row["phase"] = "on" if turning_on else "off"
+        elif self._office_server() and module in {"searxng", "n8n", "m365"}:
+            self._phase("starting")
+            from lib.cli import _toggle
+
+            _toggle(module, turning_on)
+        return row
+
+    def _apply_docling(self, on: bool) -> None:
+        from lib.docling_v2 import disable, enable
+
+        try:
+            enable() if on else disable()
+        except SystemExit as exc:
+            raise AgentError(str(exc) or "Granite Docling V2 did not finish. Press the switch again to retry.") from exc
+
+    def features_speech_test(self, args: dict, actor: str) -> dict:
+        del args, actor
+        from lib.admin.helptext import _speech_model_installed
+        from lib.gate_http import BUSY_MARKER
+
+        if not _speech_model_installed():
+            raise AgentError("model.bin is not on disk yet. Transcription cannot run until that file is here.")
+        return {
+            "ok": True,
+            "note": "model.bin is on this server. If a recording is already running, the page says: " + BUSY_MARKER + ".",
+        }
+
+    def network_hosts(self, args: dict, actor: str) -> dict:
+        from lib.gui_actions import GuiError, read_extra_hosts, save_extra_hosts
+
+        path = self.state / "egress-extra.txt"
+        if "hosts" not in args:
+            return {"hosts": read_extra_hosts(path)}
+        self._confirm(args, "HOSTS")
+        self._reauth(args, actor)
+        try:
+            saved = save_extra_hosts(path, str(args.get("hosts") or ""))
+        except GuiError as exc:
+            raise AgentError(str(exc)) from exc
+        return {
+            "hosts": "\n".join(saved),
+            "note": "Saved. These names are read the next time the allowlist is applied.",
+        }
+
+    def access_invite(self, args: dict, actor: str) -> dict:
+        del actor
+        email = str(args.get("email") or "").strip()
+        if "@" not in email or " " in email:
+            raise AgentError("Type a work email.")
+        name = str(args.get("name") or "").strip() or email.split("@")[0]
+        client = getattr(self, "webui", None)
+        if client is None:
+            raise AgentError("Chat is not answering yet. Wait until Overview shows the chat service up, then press Invite again.")
+        from lib.retrieval import enroll_totp
+        from lib.webui import WebUIError, join_default_chat_group
+
+        user_id = ""
+        try:
+            client.signin()
+            password = os.urandom(9).hex()
+            created = client.request(
+                "POST",
+                "/api/v1/auths/add",
+                {"name": name, "email": email, "password": password, "role": "user"},
+            )
+            created = created if isinstance(created, dict) else {}
+            user_id = str(created.get("id") or "")
+            if not user_id:
+                raise AgentError("The chat service did not return an account id. Press Invite again.")
+            if str(created.get("role") or "") != "user":
+                client.request(
+                    "POST",
+                    f"/api/v1/users/{user_id}/update",
+                    {"role": "user", "name": name, "email": email, "password": password},
+                )
+            group = join_default_chat_group(client, self._env(), email)
+            secret = enroll_totp(self.state / "secrets", email)
+        except WebUIError as exc:
+            raise AgentError("The account was not created. " + str(exc)) from exc
+        return {
+            "email": email,
+            "password": password,
+            "totp_secret": secret,
+            "group": group,
+            "note": "Shown once on this page. It is not written to the audit log. Put the authenticator secret in an app before the first sign-in.",
+        }
+
+    def access_group(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.gui_actions import GuiError, group_folder
+
+        try:
+            folder = group_folder(self.shared, str(args.get("name") or ""))
+        except GuiError as exc:
+            raise AgentError(str(exc)) from exc
+        return {"path": str(folder), "note": "Drop files in that folder. They are added to that group's documents."}
+
+    def access_grant(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.gui_actions import GuiError, grant_group
+
+        try:
+            return grant_group(self.state, str(args.get("group") or ""), str(args.get("resource") or ""))
+        except GuiError as exc:
+            raise AgentError(str(exc)) from exc
+
+    def access_snapshot(self, args: dict, actor: str) -> dict:
+        from lib.gui_actions import GuiError, preview_snapshot
+
+        try:
+            preview = preview_snapshot(args.get("map"))
+        except GuiError as exc:
+            raise AgentError(str(exc)) from exc
+        path = self.state / "group-map.json"
+        payload = args.get("map")
+        if isinstance(payload, str):
+            path.write_text(payload)
+        else:
+            path.write_text(json.dumps(payload, indent=2) + "\n")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        if not args.get("apply"):
+            preview["note"] = "Preview only. Press Apply after you check the names."
+            return preview
+        self._confirm(args, "APPLY")
+        self._reauth(args, actor)
+        client = getattr(self, "webui", None)
+        if client is None:
+            raise AgentError("Chat is not answering yet. The snapshot is saved. Press Apply again when chat is up.")
+        from lib.gui_actions import apply_snapshot
+
+        try:
+            apply_snapshot(client, self._env(), payload if isinstance(payload, dict) else json.loads(path.read_text()))
+        except GuiError as exc:
+            raise AgentError(str(exc)) from exc
+        preview["applied"] = True
+        preview["note"] = "Directory membership now matches this snapshot."
+        return preview
+
+    def security_lockdown(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.security.controls import write_lockdown
+
+        self._confirm(args, "LOCKDOWN")
+        self._phase("starting")
+        write_lockdown(self.state / "lockdown")
+        write_lockdown(self.state / "runtime" / "lockdown")
+        return {
+            "note": "Ordinary chat sign-in stops. The break-glass account still signs in. Logs were kept. The office firewall was not changed.",
+        }
+
+    def security_breakglass(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.security.controls import new_breakglass
+
+        self._confirm(args, "ROTATE")
+        creds = new_breakglass()
+        secret_dir = self.state / "secrets"
+        secret_dir.mkdir(parents=True, exist_ok=True)
+        password_path = secret_dir / "breakglass.password"
+        totp_path = secret_dir / "breakglass.totp"
+        password_path.write_text(creds["password"] + "\n")
+        totp_path.write_text(creds["totp_secret"] + "\n")
+        password_path.chmod(0o600)
+        totp_path.chmod(0o600)
+        email = "admin"
+        admin = self.state / "admin-credentials"
+        if admin.exists():
+            for line in admin.read_text().splitlines():
+                if line.startswith("email="):
+                    email = line.split("=", 1)[1]
+        admin.write_text(f"email={email}\npassword={creds['password']}\n")
+        admin.chmod(0o600)
+        return {
+            "email": email,
+            "password": creds["password"],
+            "totp_secret": creds["totp_secret"],
+            "note": "Shown once on this page. Restart Wingman from Updates so chat reads the new password.",
+        }
+
+    def security_rotate(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.security.controls import fresh_secrets
+
+        self._confirm(args, "ROTATE")
+        self._phase("starting")
+        generated = fresh_secrets()
+        secret_dir = self.state / "secrets"
+        secret_dir.mkdir(parents=True, exist_ok=True)
+        from lib.gui_actions import set_env_keys
+
+        set_env_keys(self.state, generated)
+        for key, value in generated.items():
+            path = secret_dir / key.lower()
+            path.write_text(value + "\n")
+            path.chmod(0o600)
+        return {"note": "Service secrets were rotated and were not shown. Chat will restart when you apply updates."}
+
+    def security_domain(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.gui_actions import GuiError, check_domain, domain_note, load_answers, save_answers
+
+        self._confirm(args, "DOMAIN")
+        try:
+            host = check_domain(str(args.get("name") or ""))
+        except GuiError as exc:
+            raise AgentError(str(exc)) from exc
+        self._phase("starting")
+        answers = load_answers(self.state)
+        answers["domain"] = host
+        answers["webui_url"] = f"https://{host}"
+        save_answers(self.state, answers)
+        if self._office_server():
+            from lib.setup import set_domain
+
+            try:
+                result = set_domain(host)
+            except SystemExit as exc:
+                raise AgentError(str(exc) or "The hostname was saved, but the certificate step did not finish. Press Set domain again.") from exc
+            return {"host": host, "note": result.get("domain_help") or domain_note(host), "url": result.get("url", "")}
+        return {"host": host, "note": domain_note(host)}
+
+    def security_uninstall(self, args: dict, actor: str) -> dict:
+        del actor
+        purge = bool(args.get("purge"))
+        self._confirm(args, "PURGE" if purge else "UNINSTALL")
+        self._phase("starting")
+        volumes: list[str] = []
+        try:
+            from lib.volumes import kept_volume_message, list_kept_volumes
+
+            volumes = list(list_kept_volumes())
+            note = kept_volume_message(volumes) if purge else "These volumes would stay: " + (", ".join(volumes) or "none listed")
+        except Exception:
+            note = "Docker volumes could not be listed from here."
+        if not self._office_server():
+            return {
+                "ran": False,
+                "purge": purge,
+                "volumes": volumes,
+                "note": note + " On the office server this stops Wingman.",
+            }
+        from lib.cli import cmd_uninstall
+
+        class _Args:
+            yes = True
+            purge = purge
+
+        try:
+            cmd_uninstall(_Args())
+        except SystemExit as exc:
+            raise AgentError(str(exc) or "Uninstall did not finish.") from exc
+        return {"ran": True, "purge": purge, "volumes": volumes, "note": note}
+
+    def security_advanced(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.gui_actions import GuiError, save_advanced
+
+        self._confirm(args, "ADVANCED")
+        try:
+            return save_advanced(
+                self.state,
+                {
+                    "skip_firewall": args.get("skip_firewall"),
+                    "skip_egress": args.get("skip_egress"),
+                    "apply_cis": args.get("apply_cis"),
+                },
+            )
+        except GuiError as exc:
+            raise AgentError(str(exc)) from exc
+
+    def settings_advanced(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.gui_actions import GuiError, save_advanced
+
+        try:
+            return save_advanced(
+                self.state,
+                {"max_upload_bytes": args.get("max_upload_bytes"), "student_id_regex": args.get("student_id_regex")},
+            )
+        except GuiError as exc:
+            raise AgentError(str(exc)) from exc
+
+    def updates_advanced(self, args: dict, actor: str) -> dict:
+        del actor
+        from lib.gui_actions import GuiError, save_advanced
+
+        try:
+            return save_advanced(self.state, {"manifest_url": args.get("manifest_url")})
+        except GuiError as exc:
+            raise AgentError(str(exc)) from exc
+
+    def sources_sync(self, args: dict, actor: str) -> dict:
+        del args, actor
+        from lib.sources import Store
+
+        rows = Store(self.state).sync_due()
+        if not rows:
+            return {"note": "No knowledge source was due.", "rows": []}
+        return {"note": "Checked the sources that were due.", "rows": rows}
 
     def _env(self) -> dict:
         path = self.state / "env"

@@ -614,6 +614,8 @@ def publish_local_model_settings(env: dict) -> dict:
     env["HF_HUB_OFFLINE"] = "1"
     speech = str(env.get("WINGMAN_ROLE_SPEECH") or "")
     speech_path = verified_model_path(speech) if speech == FASTER_WHISPER else ""
+    if str(env.get("WINGMAN_SPEECH") or "1") == "0":
+        speech_path = ""
     env["WHISPER_MODEL_AUTO_UPDATE"] = "false"
     env["AUDIO_STT_ENGINE"] = ""
     if speech_path:

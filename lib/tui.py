@@ -117,6 +117,10 @@ class Installer:
         """
         engine = self.values.get("engine") or self.profile.get("engine") or "ollama"
         hidden = {"four_bit", "quant"} if engine == "ollama" else set()
+        if self.values.get("m365") != "on":
+            hidden.update({"m365_tenant", "m365_client"})
+        if self.values.get("alerts") != "smtp":
+            hidden.add("alert_to")
         return [section for section in self.sections if section.kind in {"choice", "text"} and section.id not in hidden]
 
     def step_count(self) -> int:
@@ -255,7 +259,17 @@ class Installer:
             addons.append("searxng")
         if self.values.get("web") == "off":
             addons = [name for name in addons if name != "searxng"]
+        if self.values.get("n8n") == "on" and "n8n" not in addons:
+            addons.append("n8n")
+        if self.values.get("n8n") == "off":
+            addons = [name for name in addons if name != "n8n"]
+        if self.values.get("m365") == "on" and "m365" not in addons:
+            addons.append("m365")
+        typed_groups = [part.strip() for part in str(self.values.get("groups") or "").replace("\n", ",").split(",") if part.strip()]
+        if typed_groups:
+            groups = typed_groups
         storage = str(self.values.get("storage_root") or "").strip()
+        users = self.values.get("users") or "4"
         return {
             "org_name": self.values.get("org_name") or "Wingman",
             "admin_email": self.values.get("admin_email") or "",
@@ -277,6 +291,18 @@ class Installer:
             "us_only": us_only,
             "role_map": role_map,
             "network_mode": self.values.get("network") or preset.get("network_mode") or "airgap",
+            "concurrent_users": int(users) if str(users).isdigit() else 4,
+            "vision": self.values.get("vision") == "on",
+            "docling_vlm": self.values.get("docling") == "on",
+            "ocr": "on",
+            "m365": self.values.get("m365") == "on",
+            "ms365_tenant_id": self.values.get("m365_tenant") or "",
+            "ms365_client_id": self.values.get("m365_client") or "",
+            "alert_channel": self.values.get("alerts") or "dashboard",
+            "smtp_to": self.values.get("alert_to") or "",
+            "pull_only": self.values.get("finish") == "pull",
+            "reset_volumes": self.values.get("volumes") == "reset",
+            "branding_choice": self.values.get("branding") or "skip",
         }
 
     def render(self, width: int = 78) -> str:
@@ -417,6 +443,19 @@ def build_installer(hardware, *, existing: dict | None = None, lspci: str = "", 
         "admin_email": existing.get("admin_email") or "",
         "storage_root": existing.get("storage_root") or "",
         "chat_retention_days": str(existing.get("chat_retention_days") or "365"),
+        "users": str(existing.get("concurrent_users") or "4"),
+        "vision": "on" if existing.get("vision") else "off",
+        "docling": "on" if str(existing.get("docling_vlm") or "").lower() in {"1", "true", "on"} else "off",
+        "n8n": "on" if "n8n" in (existing.get("addons") or []) else "off",
+        "m365": "on" if existing.get("m365") or "m365" in (existing.get("addons") or []) else "off",
+        "m365_tenant": existing.get("ms365_tenant_id") or "",
+        "m365_client": existing.get("ms365_client_id") or "",
+        "groups": ", ".join(existing.get("groups") or []),
+        "branding": existing.get("branding_choice") or "skip",
+        "alerts": existing.get("alert_channel") or "dashboard",
+        "alert_to": existing.get("smtp_to") or "",
+        "finish": "pull" if existing.get("pull_only") else "install",
+        "volumes": "reset" if existing.get("reset_volumes") else "keep",
     }
     if not existing.get("memory_enabled") and not existing:
         preset = PRESETS[values["preset"]]
@@ -606,6 +645,132 @@ def build_installer(hardware, *, existing: dict | None = None, lspci: str = "", 
             "Optional storage path (blank keeps the local folders)",
             "text",
             help_text="Leave blank for this server's disk. Or type an absolute path such as a mounted NAS. The same per-person rules apply there.",
+        ),
+        _choice_section(
+            "users",
+            "People chatting at once",
+            [
+                Choice("1", "1 person", "The smallest model is enough.", "A team would wait on one another.", ("Fits a laptop.",), ("A classroom will feel slow.",), recommended=profile.get("tier") in {"small-laptop", "cpu"}),
+                Choice("4", "About 4", "A small team can chat together.", "A large class will queue.", ("The usual office size.",), ("A bigger model needs more memory.",), recommended=True),
+                Choice("10", "About 10", "A class or a department can share the server.", "The model has to be larger, or people wait.", ("Right for a school lab.",), ("Needs more memory than a laptop.",)),
+                Choice("25", "About 25", "A busy office shares one server.", "This computer may not keep up.", ("Plans for a bigger machine.",), ("Answers get slower as more people type.",)),
+            ],
+            "This only sizes the model. It does not create accounts.",
+        ),
+        _choice_section(
+            "vision",
+            "Scanned documents",
+            [
+                Choice(
+                    "off",
+                    "Typed documents only",
+                    "OCR stays on. Tesseract reads English in a scan when a page needs it.",
+                    "A photo of a page may be incomplete without a vision model.",
+                    ("No extra vision download.", "English OCR is already the standard reader."),
+                    ("Handwriting and pictures are weaker.",),
+                    recommended=True,
+                ),
+                Choice(
+                    "on",
+                    "Also use a vision model",
+                    "A vision model helps when a page is a picture.",
+                    "You stay with OCR only.",
+                    ("Better on photos of pages.",),
+                    ("The vision model is another download.",),
+                ),
+            ],
+            "OCR is on. Tesseract, English, is the standard reader.",
+        ),
+        _choice_section(
+            "docling",
+            "Granite Docling V2",
+            [
+                Choice(
+                    "off",
+                    "Off",
+                    "Scanned PDFs use the standard reader. Nothing extra is downloaded.",
+                    "Pages with no font stay on the standard reader.",
+                    ("No extra weights.", "Install stays smaller."),
+                    ("A scan with no font is less accurate.",),
+                    recommended=True,
+                ),
+                Choice(
+                    "on",
+                    "On",
+                    "Only scanned PDFs with no font use Granite Docling V2. A GPU is recommended. On a CPU a page can take 74 to 110 seconds, and the document timeout is 600 seconds.",
+                    "Those pages stay on the standard reader and nothing is downloaded.",
+                    ("Better on scans that have no font.", "Weights stay on this server."),
+                    ("The download is large.", "A CPU is slow enough that a long PDF can hit the timeout."),
+                ),
+            ],
+            "Off is the default. Turn it on later from Admin, Features, if you are not sure.",
+        ),
+        _choice_section(
+            "branding",
+            "Branding",
+            [
+                Choice("skip", "Skip", "The organization name is the only mark.", "Logos stay unset.", ("Enough for a first install.",), ("The browser wizard can add a logo later.",), recommended=True),
+                Choice("name", "Use the organization name", "The name you type is the mark on the admin pages.", "No logo file is uploaded here.", ("No extra files.",), ("A logo still needs the browser wizard.",)),
+            ],
+            "Logo files are collected in the browser wizard. This screen does not ask you to type a path.",
+        ),
+        Section(
+            "groups",
+            "Groups and shared folders",
+            "text",
+            help_text="Type group names separated by commas. Each name gets a folder under the shared documents path. Blank keeps the preset groups.",
+        ),
+        _choice_section(
+            "m365",
+            "Microsoft 365",
+            [
+                Choice("off", "Off", "No Microsoft 365 connection is configured.", "Mail and calendar stay out of the assistant.", ("Nothing leaves for Microsoft.",), ("Drafts from mail are not available.",), recommended=True),
+                Choice("on", "On", "The next screens ask for the tenant and the app id.", "You can add it later from Admin, Features.", ("Staff can draft from their own mail.",), ("Needs an app registration.",)),
+            ],
+        ),
+        Section("m365_tenant", "Microsoft 365 tenant ID", "text", help_text="The tenant ID from the app registration. Leave blank to fill it in later under Connections."),
+        Section("m365_client", "Microsoft 365 application ID", "text", help_text="The application ID. The secret is entered later in Admin, not on this screen."),
+        _choice_section(
+            "n8n",
+            "Workflows (n8n)",
+            [
+                Choice("off", "Off", "No workflow tool is installed.", "Automations stay off.", ("One less service.",), ("No local workflows.",), recommended=True),
+                Choice(
+                    "on",
+                    "On",
+                    "n8n runs on this server for an administrator. It is not on the public chat address.",
+                    "Workflows stay off.",
+                    ("Internal use is allowed under the Sustainable Use License.",),
+                    ("Reselling n8n or offering it as a hosted product is not allowed.", "Workflows can move data."),
+                ),
+            ],
+        ),
+        _choice_section(
+            "alerts",
+            "Security alerts",
+            [
+                Choice("dashboard", "This admin console", "Alerts stay on the Alerts page.", "Nobody is emailed.", ("Nothing leaves the server.",), ("Someone has to open the page.",), recommended=True),
+                Choice("smtp", "Email an administrator", "The next screen asks where to send mail.", "Alerts stay on the page only.", ("A person hears about a full disk.",), ("Needs a mail relay.",)),
+                Choice("syslog", "Syslog", "Alerts go to the office log server.", "They stay on this page only.", ("Fits a school log server.",), ("The log server has to be reachable.",)),
+            ],
+        ),
+        Section("alert_to", "Alert email address", "text", help_text="The address that receives alerts. The mail relay is filled in later on the Alerts page."),
+        _choice_section(
+            "finish",
+            "What to do now",
+            [
+                Choice("install", "Install", "Setup finishes and the admin console opens when you are done.", "Images stay undownloaded.", ("The usual choice.",), ("Needs the images and the model.",), recommended=True),
+                Choice("pull", "Download images only", "Images are downloaded and setup can be finished later.", "Chat does not start yet.", ("Useful when you want the files first.",), ("You still have to finish setup.",)),
+            ],
+        ),
+        _choice_section(
+            "volumes",
+            "Earlier data",
+            [
+                Choice("keep", "Keep existing data", "An earlier database is left in place.", "A leftover volume can block a clean start.", ("The usual choice.",), ("A half-finished install may still be there.",), recommended=True),
+                Choice("reset", "Remove leftover volumes", "You will be asked to type delete before anything is removed.", "Existing chats in those volumes are deleted.", ("Starts empty.",), ("This cannot be undone.",)),
+            ],
+            "This only matters when leftover Docker volumes exist.",
         ),
         Section("install", "Install", "action", help_text="Writes the answers and runs the same setup the package already uses. Run it again later to change settings."),
     ]

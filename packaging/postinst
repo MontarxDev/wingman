@@ -24,6 +24,10 @@ usermod -aG wingman wingman-download
 if [[ -d /opt/wingman ]]; then
   chgrp -R wingman /opt/wingman
 fi
+if [[ -f /opt/wingman/share/wingman-admin.desktop && -d /usr/share/applications ]]; then
+  install -m 0644 /opt/wingman/share/wingman-admin.desktop /usr/share/applications/wingman-admin.desktop || true
+fi
+
 if [[ -d /opt/wingman/supply/hf-wheels ]]; then
   install -d -m 0755 /usr/lib/wingman
   PYTHONPATH=/opt/wingman python3 - <<'PY' || echo "Wingman could not unpack the Hugging Face download library. Model downloads will say a component is missing until this is fixed."
@@ -98,7 +102,7 @@ fi
 
 if [[ -f /etc/wingman/env || -f /etc/localdesk/env ]]; then
   echo "Wingman is already configured. The setup wizard was not started."
-  echo "Change it later with: sudo wingman settings"
+  echo "Open Wingman Admin from the desktop menu, or the address ending in /admin."
   if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload || true
     systemctl try-restart wingman-admin-agent.service || true

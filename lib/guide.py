@@ -302,7 +302,7 @@ _TOPICS: tuple[Topic, ...] = (
             "n8n uses the Sustainable Use License, which is not a standard open-source license. Internal use at your organization is allowed. Reselling it or offering it as a hosted product is not. "
             "Workflows can move data, and n8n has had serious security bugs, so only an administrator who can sign in on the server itself should open it. "
             "It sits on its own network, away from the database and the models, and it is not exposed through the public chat address. "
-            "You can enable it later with sudo wingman enable n8n."
+            "You can turn it on later from Admin, Features."
         ),
         aliases=("workflows",),
     ),
@@ -311,7 +311,7 @@ _TOPICS: tuple[Topic, ...] = (
         title="A hostname and HTTPS",
         what="At first, people open the server by its address. A hostname plus HTTPS gives them a normal lock icon and a name they can remember.",
         when="Add a name when the network team can point assistant.example.edu at this server. You can do that after setup.",
-        tip="Run: sudo wingman domain assistant.example.edu. Leave ports 80 and 443 open so the certificate can be issued.",
+        tip="Open Wingman Admin, go to Security, and set Domain and HTTPS. Leave ports 80 and 443 open so the certificate can be issued.",
         more=(
             "Caddy requests the certificate by itself once the name points here. "
             "Update the Entra redirect to https://assistant.example.edu/oauth/microsoft/callback. "

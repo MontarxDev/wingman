@@ -52,6 +52,8 @@
       <nav aria-label="Admin pages">
         <p class="nav-label">Home</p>
         <button type="button" data-page="overview">Overview</button>
+        <button type="button" data-page="features">Features</button>
+        <button type="button" data-page="network">Network</button>
         <button type="button" data-page="alerts">Alerts</button>
         <p class="nav-label">People</p>
         <button type="button" data-page="access">Users and access</button>
@@ -77,6 +79,8 @@
         <button type="button" data-page="branding">Branding</button>
       </nav>
       <button type="button" id="theme-toggle" class="secondary">Dark theme</button>
+      <button type="button" id="contrast-toggle" class="secondary">High contrast</button>
+      <button type="button" id="size-toggle" class="secondary">Larger text</button>
     </aside>
     <div class="main-col">
     <header class="topbar">
@@ -160,6 +164,35 @@
         <div id="audit-results"></div>
       </section>
 
+      <section id="page-features" data-page-panel="features" hidden>
+        <h2>Features</h2>
+        <p class="note">Turn a module on or off. A long change shows its progress here. A failure names the step and leaves a Retry on the same card.</p>
+        <div id="feature-list"></div>
+      </section>
+
+      <section id="page-network" data-page-panel="network" hidden>
+        <h2>Network</h2>
+        <p id="network-summary" class="note">Loading the current mode.</p>
+        <label for="network-reason">Reason</label>
+        <input id="network-reason" type="text" autocomplete="off">
+        <div class="actions">
+          <button type="button" id="network-airgap" class="secondary">Stay air-gapped</button>
+          <button type="button" id="network-online">Go online (allowlist only)</button>
+        </div>
+        <h3>Open an online window</h3>
+        <label for="network-hours">Hours (1 to 24)</label>
+        <input id="network-hours" type="number" min="1" max="24" value="2">
+        <div class="actions">
+          <button type="button" id="network-window">Open an online window</button>
+          <button type="button" id="network-close" class="secondary">Close now</button>
+        </div>
+        <p id="network-countdown" class="note"></p>
+        <h3>Extra allowed hostnames</h3>
+        <p class="note">One hostname per line. These are names, not firewall rules.</p>
+        <textarea id="network-hosts" rows="4"></textarea>
+        <div class="actions"><button type="button" id="network-hosts-save" class="secondary">Save hostnames</button></div>
+      </section>
+
       <section id="page-access" data-page-panel="access" hidden>
         <h2 data-help="access-save">Users and access</h2>
         <p class="note" id="default-group-note">New people are placed in the first group that can use the default chat model, so they can chat before you add them to another group. Remove them from that group, or take the group off the model, to restrict them.</p>
@@ -186,6 +219,37 @@
         <input id="check-upn" type="email">
         <div class="actions"><button type="button" id="access-check" class="secondary">Check</button></div>
         <div id="access-result"></div>
+        <h3>Invite or add a person</h3>
+        <p class="note">The one-time password and authenticator secret are shown once on this page. They are not written to the audit log.</p>
+        <label for="invite-email">Work email</label>
+        <input id="invite-email" type="email" autocomplete="off">
+        <label for="invite-name">Name, optional</label>
+        <input id="invite-name" type="text" autocomplete="off">
+        <div class="actions"><button type="button" id="access-invite">Invite</button></div>
+        <div id="invite-result"></div>
+        <h3>Create a group folder</h3>
+        <label for="group-name">Group name</label>
+        <input id="group-name" type="text" autocomplete="off">
+        <div class="actions"><button type="button" id="access-group" class="secondary">Create the folder</button></div>
+        <h3>Grant this group</h3>
+        <label for="grant-group">Group</label>
+        <input id="grant-group" type="text" autocomplete="off">
+        <label for="grant-resource">Right</label>
+        <select id="grant-resource">
+          <option value="model">Model</option>
+          <option value="code">Code</option>
+          <option value="search">Search</option>
+          <option value="m365">Microsoft 365</option>
+        </select>
+        <div class="actions"><button type="button" id="access-grant" class="secondary">Grant</button></div>
+        <h3>Apply a directory snapshot</h3>
+        <p class="note">Paste JSON of email addresses to group names. An empty list removes that person from every group Wingman manages. Re-check directory membership is the live refresh.</p>
+        <textarea id="snapshot-json" rows="5" placeholder='{"ada@example.edu": ["staff"]}'></textarea>
+        <div class="actions">
+          <button type="button" id="snapshot-preview" class="secondary">Preview</button>
+          <button type="button" id="snapshot-apply">Apply snapshot</button>
+        </div>
+        <div id="snapshot-result"></div>
         <h3>Directory and sessions</h3>
         <div class="actions">
           <button type="button" id="access-sync" class="secondary" data-help="access-sync">Re-check directory membership</button>
@@ -579,6 +643,7 @@
           <button type="button" id="source-pause" class="secondary">Pause</button>
           <button type="button" id="source-resume" class="secondary">Resume</button>
           <button type="button" id="source-reindex" class="secondary">Reindex</button>
+          <button type="button" id="source-sync" class="secondary">Sync now</button>
           <button type="button" id="source-remove" class="danger">Remove</button>
         </div>
         <p id="source-message" class="note"></p>
@@ -609,6 +674,11 @@
         <h3>Pinned set</h3>
         <div id="update-body"></div>
         <div class="actions"><button type="button" id="updates-apply" data-help="updates-apply">Apply pinned set</button></div>
+        <h3>Scanner publishing address</h3>
+        <p class="note">Optional. Leave blank to keep the address already on this server.</p>
+        <label for="manifest-url">HTTPS address</label>
+        <input id="manifest-url" type="url" autocomplete="off">
+        <div class="actions"><button type="button" id="updates-advanced" class="secondary">Save publishing address</button></div>
       </section>
 
       <section id="page-backups" data-page-panel="backups" hidden>
@@ -623,6 +693,36 @@
       <section id="page-security" data-page-panel="security" hidden>
         <h2 data-help="security-posture">Security</h2>
         <div id="security-body"></div>
+        <div class="danger-zone">
+          <h3>Actions</h3>
+          <p class="note">Each action asks you to type a word and a fresh authenticator code. A long action shows progress on this page.</p>
+          <label for="security-reason">Reason</label>
+          <input id="security-reason" type="text" autocomplete="off">
+          <div class="actions">
+            <button type="button" id="security-lockdown" class="danger">Lock down</button>
+            <button type="button" id="security-breakglass" class="danger">Rotate break-glass</button>
+            <button type="button" id="security-rotate" class="danger">Rotate service secrets</button>
+          </div>
+          <div id="security-secret"></div>
+          <h3>Domain and HTTPS</h3>
+          <label for="security-domain">Hostname</label>
+          <input id="security-domain" type="text" placeholder="assistant.example.edu" autocomplete="off">
+          <div class="actions"><button type="button" id="security-domain-save">Set domain</button></div>
+          <p id="security-domain-note" class="note"></p>
+          <h3>Advanced</h3>
+          <p class="note">Leave these off unless you were told to. Skipping the firewall or the allowlist leaves the server more open. CIS notes are extra checks, not a replacement for the report above.</p>
+          <label class="check"><input type="checkbox" id="skip-firewall"> Skip the firewall</label>
+          <label class="check"><input type="checkbox" id="skip-egress"> Skip the outbound allowlist</label>
+          <label class="check"><input type="checkbox" id="apply-cis"> Apply CIS notes</label>
+          <div class="actions"><button type="button" id="security-advanced" class="secondary">Save advanced</button></div>
+          <h3>Uninstall or remove Wingman</h3>
+          <p class="note">Stop and keep data leaves the files. Remove data too deletes the service data and lists the volumes that go with it.</p>
+          <div class="actions">
+            <button type="button" id="security-uninstall" class="danger">Stop and keep data</button>
+            <button type="button" id="security-purge" class="danger">Remove data too</button>
+          </div>
+          <div id="security-uninstall-note"></div>
+        </div>
       </section>
 
       <section id="page-alerts" data-page-panel="alerts" hidden>
@@ -715,6 +815,12 @@
           <button type="button" id="hold-release" class="danger" data-help="hold-release">Release the hold</button>
         </div>
         <div id="holds"></div>
+        <h3>Advanced</h3>
+        <label for="max-upload">Largest upload, in bytes</label>
+        <input id="max-upload" type="number" min="1048576" max="524288000" placeholder="104857600">
+        <label for="student-regex">Student ID pattern, optional</label>
+        <input id="student-regex" type="text" autocomplete="off">
+        <div class="actions"><button type="button" id="settings-advanced" class="secondary">Save advanced</button></div>
       </section>
 
       <section id="page-compliance" data-page-panel="compliance" hidden>
@@ -734,11 +840,24 @@
           <option>ollama</option>
           <option>vllm</option>
           <option>docling</option>
+          <option>docling-vlm</option>
           <option>ingest</option>
           <option>chat-gate</option>
           <option>admin</option>
+          <option>speech</option>
+          <option>whisper</option>
+          <option>skillspector</option>
+          <option>n8n</option>
         </select>
-        <div class="actions"><button type="button" id="logs-tail">Show the latest lines</button></div>
+        <label for="log-query">Search</label>
+        <input id="log-query" type="text" autocomplete="off">
+        <div class="actions">
+          <button type="button" id="logs-tail">Show the latest lines</button>
+          <button type="button" id="logs-follow" class="secondary">Follow</button>
+          <button type="button" id="logs-pause" class="secondary">Pause</button>
+          <button type="button" id="logs-download" class="secondary">Download</button>
+        </div>
+        <p id="log-state" class="note">Choose a service.</p>
         <pre id="log-text">Choose a service.</pre>
       </section>
     </main>
