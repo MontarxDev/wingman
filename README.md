@@ -1,23 +1,34 @@
 # Wingman
 
-Wingman turns an Ubuntu 24.04 server into a private chat assistant for a team of about 10 to 50 people. Models run on the machine you install it on. Staff sign in with Microsoft Entra ID or on-premises Active Directory. A shared folder for each directory group is searchable only by that group.
+**A private AI assistant server for a team of about 10 to 50 people, on a machine you control.**
 
-Two installers share one setup program (`lib/setup.py`):
+Models run on the computer you install it on. Staff sign in with Microsoft Entra ID or on-premises Active Directory. A shared folder for each directory group is searchable only by that group.
 
-- The supported path is the `.deb` attached to a GitHub Release on the public [wingman-download](https://github.com/MontarxDev/wingman-download) repository. The source repository is private, so a raw `install.sh` one-liner returns 404.
-- `sudo wingman install --config answers.json` after that package is installed
-- `sudo apt install ./wingman_<version>_amd64.deb`, then a browser wizard at `http://127.0.0.1:8790/setup` on the server (SSH tunnel from another computer). The wizard exits when install finishes. A failed install stays on that port and says it is still waiting.
+![The Wingman admin console: models and engine](docs/images/admin-models.png)
+
+## What you get
+
+- Open WebUI with Ollama or optional vLLM, and Docling for office documents
+- Group-gated knowledge: drop folders and optional SharePoint, OneDrive, SMB, NFS, WebDAV, or S3 sources
+- MFA, an audit log, and an admin console — the web page itself has no shell and no Docker socket
+- Encrypted restic backups, ClamAV in front of document conversion, and a `.deb` for Ubuntu 24.04, Debian 13, and other noble or bookworm-family systems
+
+*Built with Grok: designed and developed with Grok Bot and Grok-powered coding agents.*
+
+## Try it
+
+The supported install is the `.deb` on [wingman-download](https://github.com/MontarxDev/wingman-download/releases). The latest published release is **1.0.2**.
 
 ## Quick start
 
-Download `wingman_1.0.9_amd64.deb` and `SHA256SUMS` from the [public GitHub Release](https://github.com/MontarxDev/wingman-download/releases), check the hash, and install:
+Download `wingman_1.0.2_amd64.deb` and `SHA256SUMS` from the [latest GitHub Release](https://github.com/MontarxDev/wingman-download/releases), check the hash, and install:
 
 ```bash
 sha256sum -c SHA256SUMS
-sudo apt install ./wingman_1.0.9_amd64.deb
+sudo apt install ./wingman_1.0.2_amd64.deb
 ```
 
-See `docs/QUICKSTART.md`. The Release `.deb` is the supported install. `https://raw.githubusercontent.com/MontarxDev/wingman/main/install.sh` is the script on `main` after this branch is merged. That address returns 404 while the source repository is private, and it is not the supported install. You can also build that file with `bash packaging/build-deb.sh` and install `wingman_1.0.9_amd64.deb`. The build requires the 66 locked wheels already staged in `supply/wheels`. It checks them against `supply/skillspector.lock.json` and does not download them.
+See `docs/QUICKSTART.md`. The Release `.deb` is the supported install. You can also build a package with `bash packaging/build-deb.sh`. The build requires the 66 locked wheels already staged in `supply/wheels`. It checks them against `supply/skillspector.lock.json` and does not download them.
 
 The package includes those locked SkillSpector wheels. The scanner image is built from that copy and does not download wheels. The install still downloads apt packages (Docker and the other host tools), container images, and the chat and embedding models. It is not a fully offline install.
 
